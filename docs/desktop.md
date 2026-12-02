@@ -6,6 +6,10 @@
 
 ## 本机构建
 
+macOS 本机可以运行 `python scripts/build_local_desktop.py`，从当前源码构建并安装到 `/Applications/BUAA Learn.app`。通过桌面冒烟测试后，命令会退出正在运行的 BUAA Learn，用新版替换原应用，并将旧版移入废纸篓。
+
+### 生成分发安装包
+
 在**目标系统及目标架构**运行，使用 Python 3.12+、Node.js 24+：
 
 ```sh
