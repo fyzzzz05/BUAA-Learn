@@ -37,10 +37,13 @@ def main():
         print("BUAA_BROWSER_OK", flush=True)
         # Exercise dynamic Pillow / ReportLab resources in the frozen distribution.
         import io
+        from base64 import b64encode
 
         import httpx
         from PIL import Image
 
+        from buaa_agent.replay_attachments import AttachmentUpload, extract_attachments
+        from buaa_agent.replay_index import word_converter
         from buaa_agent.slide_export import export_slides
 
         encoded = io.BytesIO()
@@ -54,7 +57,13 @@ def main():
             result = export_slides(material, {"course_name": "合成课程", "title": "打包测试"},
                                    output, client=client)
         assert result["slide_count"] == 1 and result["duplicate_count"] == 1
-        assert output.read_bytes().startswith(b"%PDF")
+        pdf = output.read_bytes()
+        assert pdf.startswith(b"%PDF")
+        attachment = AttachmentUpload(name="synthetic.pdf", data=b64encode(pdf).decode("ascii"))
+        page, text = extract_attachments([attachment])["A1"]["pages"][0]
+        assert page == 1 and "00:00:10" in text
+        convert, _ = word_converter()
+        assert convert and convert("交通信号") == "jiaotongxinhao"
         output.unlink()
         print("BUAA_PDF_OK", flush=True)
         return

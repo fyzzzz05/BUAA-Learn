@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from buaa_agent import replay_index
 from buaa_agent.portal import LoginRequired, PortalError
 from buaa_agent.service import Service
 from buaa_agent.store import Store
@@ -20,6 +21,62 @@ def service(tmp_path, monkeypatch):
 def test_accounts_have_separate_course_records(service):
     service.store.put("alice", "course", "demo", {"id": "demo", "name": "Alice's course"})
     assert service.store.list("bob", "course") == []
+
+
+def test_fetching_materials_builds_an_account_scoped_replay_index(service, tmp_path, monkeypatch):
+    index = tmp_path / "replay-index.sqlite3"
+    service.replay_database = index
+    service.store.put("alice", "course", "a", {"id": "a", "name": "交通工程"})
+    service.store.put("alice", "lesson", "1", {"id": "1", "course_id": "a", "has_recording": True})
+    service.auth.require = lambda: SimpleNamespace(owner="alice", establish_recording=lambda _: None)
+    data = {"segments": [{"id": "s1", "start": 2, "end": 5, "text": "交通信号"}],
+            "slides": [{"start": 0, "url": "https://resource.msa.buaa.edu.cn/ppt.png"}], "duration": 10}
+    monkeypatch.setattr("buaa_agent.materials.load_materials", lambda *_: data)
+
+    service.fetch_materials("alice", "1")
+    assert service.store.get("alice", "replay_index", "1")["status"] == "ready"
+    assert replay_index.search(index, "1", "交通信号")[0]["captures"] == [1]
+    assert [row["id"] for row in replay_index.indexed_lessons(index, owner="alice")] == ["1"]
+    assert replay_index.indexed_lessons(index, owner="bob") == []
+
+    data["segments"] = [{"id": "s2", "start": 2, "end": 5, "text": "交通控制"}]
+    service.fetch_materials("alice", "1")
+    assert replay_index.search(index, "1", "交通控制") and not replay_index.search(index, "1", "交通信号")
+
+    replay_index.import_lesson(index, "1", [{"id": "m", "start": 2, "end": 5, "text": "手动导入"}], 10)
+    service.fetch_materials("alice", "1")
+    assert service.store.get("alice", "replay_index", "1")["status"] == "manual"
+    assert replay_index.search(index, "1", "手动导入") and not replay_index.search(index, "1", "交通控制")
+
+
+def test_optional_school_chapter_failure_keeps_only_matching_cached_material(service, monkeypatch):
+    service.store.put("alice", "course", "a", {"id": "a", "name": "交通工程"})
+    service.store.put("alice", "lesson", "1", {"id": "1", "course_id": "a", "has_recording": True})
+    service.auth.require = lambda: SimpleNamespace(owner="alice", establish_recording=lambda _: None)
+    chapters = [{"start": 1, "end": 4, "title": "概念", "summary": "课堂摘要。"}]
+    service.store.put("alice", "materials", "1", {"digest": "same", "platform_chapters": chapters})
+    material = {"digest": "same", "segments": [], "slides": []}
+    monkeypatch.setattr("buaa_agent.materials.load_materials", lambda *_: dict(material))
+    assert service.fetch_materials("alice", "1")["platform_chapters"] == chapters
+    material["digest"] = "changed"
+    assert "platform_chapters" not in service.fetch_materials("alice", "1")
+
+
+def test_existing_materials_are_backfilled_without_a_live_school_session(service, tmp_path):
+    index = tmp_path / "replay-index.sqlite3"
+    service.replay_database = index
+    service.store.put("alice", "course", "a", {"id": "a", "name": "交通工程"})
+    service.store.put("alice", "lesson", "1", {"id": "1", "course_id": "a"})
+    service.store.put("alice", "materials", "1", {
+        "digest": "saved-materials", "duration": 10,
+        "segments": [{"id": "s1", "start": 2, "end": 5, "text": "已缓存的交通信号"}],
+    })
+    service.auth.require = lambda: pytest.fail("本地索引不应要求登录")
+    service.enqueue_replay_backfill("alice")
+    job, = service.store.list("alice", "job")
+    assert service._execute("alice", job) == "已检查 1 讲本地课堂索引。"
+    assert replay_index.search(index, "1", "交通信号")
+    assert service.store.pending_replay_materials("alice") == []
 
 
 def test_duplicate_running_jobs_are_not_enqueued_twice(service):
