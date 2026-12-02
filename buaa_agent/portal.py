@@ -138,14 +138,15 @@ class Session:
             except httpx.HTTPError:
                 raise PortalError("录播系统连接失败，请稍后重试") from None
 
-    def classroom(self, path, params=None, host=CLASSROOM):
+    def classroom(self, path, params=None, host=CLASSROOM, *, timeout=None):
         with self.lock:
             token = self.recording_token()
             if not token:
                 raise LoginRequired("录播授权未完成，请重新登录并等待录播系统连接")
             try:
+                options = {"timeout": timeout} if timeout is not None else {}
                 response = self.client.get(host + path, params=params,
-                                           headers={"Authorization": "Bearer " + token})
+                                           headers={"Authorization": "Bearer " + token}, **options)
                 body = response.json()
             except (httpx.HTTPError, ValueError):
                 raise PortalError("课堂材料接口暂时不可用") from None

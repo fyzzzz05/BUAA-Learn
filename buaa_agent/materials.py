@@ -99,6 +99,35 @@ def coverage(segments, duration):
             "gaps": gaps, "note": "时间区间覆盖率不代表识别准确率；空白可能是静音、练习或漏识别。"}
 
 
+def parse_platform_chapters(body, duration):
+    result = body.get("result") if isinstance(body, dict) and body.get("success") is True else None
+    if not isinstance(result, dict) or result.get("code") != 200 or not isinstance(result.get("data"), list):
+        return None
+    chapters = {}
+    for group in result["data"]:
+        if not isinstance(group, dict) or group.get("type") != "AutoChapters":
+            continue
+        rows = group.get("content")
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            start, end = row.get("start"), row.get("end")
+            title, summary = row.get("headline"), row.get("summary")
+            if (type(start) not in (int, float) or type(end) not in (int, float)
+                    or not 0 <= start < end < math.inf
+                    or not isinstance(title, str) or not isinstance(summary, str)):
+                continue
+            left, right = start / 1000, end / 1000
+            if duration:
+                right = min(right, duration)
+            title, summary = " ".join(title.split())[:80], summary.strip()[:1200]
+            if left < right and title and summary:
+                chapters.setdefault((left, right), {"start": left, "end": right, "title": title, "summary": summary})
+    return [chapters[key] for key in sorted(chapters)]
+
+
 def load_materials(session, lesson):
     params = {"course_id": lesson["recording_course_id"], "sub_id": lesson["id"]}
     body = session.classroom("/courseapi/v3/portal-home-setting/get-sub-info", params)
@@ -141,9 +170,17 @@ def load_materials(session, lesson):
                "duration": int(row.get("duration") or 0)}
               for row in video_rows if isinstance(row, dict)]
     duration = int(info.get("duration") or lesson.get("duration") or 0)
+    # The platform may not generate chapters for every recording. Existing material reads remain usable.
+    try:
+        chapter_body = session.classroom("/courseapi/v2/intelligent-summary/detail",
+                                         {"sub_id": lesson["id"], "resource_guid": guid}, timeout=5)
+        chapters = parse_platform_chapters(chapter_body, duration)
+    except PortalError:
+        chapters = None
     digest = hashlib.sha256(json.dumps({"segments": segments, "slides": slides},
                                        sort_keys=True).encode()).hexdigest()
     return {"lesson_id": lesson["id"], "segments": segments, "slides": slides,
+            **({"platform_chapters": chapters} if chapters is not None else {}),
             "videos": videos, "duration": duration, "coverage": coverage(segments, duration),
             "digest": digest, "fetched_at": now(),
             "limitations": ["自动识别存在错词与漏字。", "当前未对 PPT 图像做 OCR，也未自动核听原声。"]}

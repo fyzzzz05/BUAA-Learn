@@ -12,8 +12,11 @@ dependencies = ["fastapi>=0.157,<0.158", "uvicorn>=0.54,<0.55", "httpx>=0.28,<0.
 [project.optional-dependencies]
 dev = ["pytest>=9,<10", "ruff>=0.17,<0.18"]
 
+replay = ["pypdfium2>=5,<6", "pypinyin>=0.55,<1"]
+
 [project.scripts]
 buaa-agent = "buaa_agent.__main__:main"
+buaa-replay = "buaa_agent.replay_index:main"
 
 [tool.setuptools.package-data]
 buaa_agent = ["static/*", "static/icons/*", "static/fonts/*"]
