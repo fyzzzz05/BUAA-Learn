@@ -14,3 +14,6 @@ User chose the dark blue horizontal lecture-timeline mock on 2026-11-16. Preserv
 The landing header uses the existing desktop blue-book/orange-dot SVG icon (desktop/assets/icon.svg), copied to public/images/buaa-learn-icon.svg. Keep the user’s product icon instead of a generic paper-plane mark.
 
 User approved the first screen on 2026-11-17; preserve it during lower-page updates. Lower sections now demonstrate an orchestrated BUAA Learn review workflow using crisp DOM animation, polished fictional class content, and user-selectable recap, knowledge-point lookup, and homework scenes.
+
+## Latest feedback — 2026-11-17
+Remove the header background-pause button and the download-area SSO/runtime/model-cost sentence as explicitly requested. Keep reduced-motion and offscreen background behavior. The hero note card/timeline is now under reconsideration; do not infer deletion from its red outline alone. The next lower-page animation must begin by selecting a course from the timetable and follow a continuous student review workflow, with purposeful keyframed camera zooms. Current scope: write the storyboard only; do not implement the replacement animation yet. See docs/product-demo-storyboard.md.
