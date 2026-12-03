@@ -306,7 +306,7 @@ function renderAnswer(record, lessonTitle, dockedMaterialId) {
     </div>
     ${record.material_receipt?.length ? `<p class="muted">回放平台暂未提供完整资料：${escape(record.material_receipt.join('；'))}。</p>` : ''}
     <div class="replay-answer-actions">
-      ${needsSchoolLogin ? '<button type="button" data-action="login">登录学校</button>' : ''}
+      ${needsSchoolLogin ? '<button type="button" data-open-school-login>登录学校</button>' : ''}
       ${!summariesEmpty || answer.sections.length ? '<button type="button" data-copy-answer>复制</button>' : ''}
       <button type="button" data-retry-answer>重新回答</button>
     </div>`}
@@ -471,6 +471,22 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
     <dialog class="replay-history" aria-labelledby="replay-history-title">
       <header><h2 id="replay-history-title">对话历史</h2><button value="close">关闭</button></header>
       <div class="replay-history-list"></div>
+    </dialog>
+    <dialog class="replay-school-login" aria-labelledby="replay-school-login-title"
+      aria-describedby="replay-school-login-description">
+      <section class="replay-school-login-card">
+        <header>
+          <h2 id="replay-school-login-title">登录学校</h2>
+          <button type="button" class="replay-school-login-close" aria-label="关闭" data-dismiss-school-login>
+            <img src="/icons/x.svg" alt="" width="16" height="16">
+          </button>
+        </header>
+        <p id="replay-school-login-description">登录北航统一身份认证后，可以重试获取这门课的智能摘要。</p>
+        <div class="replay-school-login-actions">
+          <button type="button" data-dismiss-school-login autofocus>稍后</button>
+          <button type="button" class="replay-school-login-primary" data-action="login">去登录</button>
+        </div>
+      </section>
     </dialog>`;
   const chat = root.querySelector('.replay-conversation');
   const materialDock = root.querySelector('.replay-material-dock');
@@ -486,7 +502,8 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
   const fileInput = composer.querySelector('input[type=file]');
   const fileList = composer.querySelector('.replay-files');
   const errorMessage = composer.querySelector('.replay-error');
-  const history = root.querySelector('dialog');
+  const history = root.querySelector('.replay-history');
+  const schoolLogin = root.querySelector('.replay-school-login');
   const historyList = history.querySelector('.replay-history-list');
   const usageStrip = root.querySelector('.replay-usage');
   const totalUsage = usageStrip.querySelector('.replay-usage-total');
@@ -927,6 +944,18 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
     if (!input.disabled) input.focus({preventScroll: true});
   });
   history.querySelector('header button').addEventListener('click', () => history.close());
+  function openSchoolLogin(keyboard = false) {
+    if (schoolLogin.open) return;
+    schoolLogin.toggleAttribute('data-pointer', !keyboard);
+    schoolLogin.showModal();
+  }
+  schoolLogin.addEventListener('pointerdown', () => schoolLogin.setAttribute('data-pointer', ''));
+  schoolLogin.addEventListener('keydown', () => schoolLogin.removeAttribute('data-pointer'));
+  schoolLogin.addEventListener('click', event => {
+    if (event.target === schoolLogin || event.target.closest('[data-dismiss-school-login], [data-action="login"]')) {
+      schoolLogin.close();
+    }
+  });
   historyList.addEventListener('click', event => {
     const run = event.target.closest('[data-history-run]');
     const record = event.target.closest('[data-history-id]');
@@ -982,6 +1011,10 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
   }
   materialDock.addEventListener('click', handleMaterialChoice);
   chat.addEventListener('click', event => {
+    if (event.target.closest('[data-open-school-login]')) {
+      openSchoolLogin(event.detail === 0);
+      return;
+    }
     if (handleMaterialChoice(event)) return;
     const command = event.target.closest('[data-copy-answer], [data-retry-answer]');
     if (command) {
@@ -1146,6 +1179,7 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
     const progressFocused = showConversation({preservePosition: true});
     void refreshUsage();
     if (!history.open && !progressFocused) input.focus({preventScroll: true});
+    if (!history.open && run.result?.summary_coverage?.login_required) openSchoolLogin();
   }
 
   function clearRunWatch() {
@@ -1367,6 +1401,7 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
       for (const {handle} of summaryMounts.values()) handle.unmount();
       summaryMounts.clear();
       if (history.open) history.close();
+      if (schoolLogin.open) schoolLogin.close();
       actions.hidden = true;
       actions.replaceChildren();
     },
