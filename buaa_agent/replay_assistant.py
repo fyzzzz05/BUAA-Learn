@@ -2532,7 +2532,7 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
             answer = platform_answer
         else:
             engine = run_model
-            if (os.environ.get("BUAA_ASSISTANT_ENGINE") == "pi" and body.scope.startswith("lesson:")
+            if (os.environ.get("BUAA_ASSISTANT_ENGINE") == "pi" and focus and len(scope["lessons"]) == 1
                     and not (attachments or recent or resume_record or checkpoint or turn.replay_window
                              or turn.avoid_quotes or asks_for_verbatim(effective_question)
                              or PRACTICE_REQUEST.search(effective_question) or OUTLINE_QUESTION.search(effective_question)

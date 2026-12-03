@@ -3051,8 +3051,8 @@ def test_model_can_request_scoped_materials_and_user_can_decline(tmp_path, monke
     assert not app.state.store.list("alice", "job")
 
 
-@pytest.mark.parametrize("responses", [False, True])
-def test_pi_engine_searches_and_only_publishes_verified_citations(tmp_path, monkeypatch, responses):
+@pytest.mark.parametrize("responses,course_entry", [(False, False), (True, False), (False, True)])
+def test_pi_engine_searches_and_only_publishes_verified_citations(tmp_path, monkeypatch, responses, course_entry):
     import shutil
     from pathlib import Path
 
@@ -3081,9 +3081,11 @@ def test_pi_engine_searches_and_only_publishes_verified_citations(tmp_path, monk
         assert '不应公开的回答' not in json.dumps(messages, ensure_ascii=False)
         return name, {"answer_complete": True}
 
-    requests = install_model(monkeypatch, script=script, script_reviews=True, responses=responses)
+    requests = install_model(monkeypatch, script=script, script_reviews=True, responses=responses,
+                             route="single_lesson")
     client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"})
-    response = client.post("/api/assistant", json={"scope": "lesson:101", "question": "交通信号起什么作用？"})
+    body = {"scope": "course:c1", "entry_lesson": "101"} if course_entry else {"scope": "lesson:101"}
+    response = client.post("/api/assistant", json={**body, "question": "交通信号起什么作用？"})
     assert response.status_code == 200, response.text
     record = response.json()
     assert record["answer"]["sections"][0]["text"] == "交通信号用于组织车流。"
@@ -3091,7 +3093,8 @@ def test_pi_engine_searches_and_only_publishes_verified_citations(tmp_path, monk
     assert record["citations"]["E1"]["lesson_id"] == "101"
     assert record["steps"][0]["parameters"]["query"] == "交通信号"
     trace = app.state.store.get("alice", "replay_request", record["id"])
-    assert trace["engine"] == "pi" and [item["phase"] for item in trace["model_requests"]] == [
+    assert trace["engine"] == "pi"
+    assert [item["phase"] for item in trace["model_requests"]] == (["routing"] if course_entry else []) + [
         "answer", "answer", "answer", "review",
     ]
     assert len(requests) == 4

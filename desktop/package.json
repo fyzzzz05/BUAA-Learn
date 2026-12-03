@@ -28,7 +28,8 @@
     "files": ["main.cjs", "navigation.cjs", "settings-preload.cjs", "settings.cjs", "updates.cjs", "package.json", "LICENSE", "THIRD_PARTY_NOTICES.md"],
     "extraResources": [
       { "from": "../dist/backend/buaa-backend", "to": "backend", "filter": ["**/*"] },
-      { "from": "../pi-runtime", "to": "pi-runtime", "filter": ["worker.mjs", "LICENSE", "node_modules/**/*", "!node_modules/.bin"] }
+      { "from": "../pi-runtime", "to": "pi-runtime", "filter": ["worker.mjs", "LICENSE"] },
+      { "from": "../pi-runtime/node_modules", "to": "pi-runtime/node_modules", "filter": ["**/*", "!.bin/**"] }
     ],
     "asar": true,
     "mac": {
