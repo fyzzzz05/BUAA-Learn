@@ -99,33 +99,72 @@ def coverage(segments, duration):
             "gaps": gaps, "note": "时间区间覆盖率不代表识别准确率；空白可能是静音、练习或漏识别。"}
 
 
-def parse_platform_chapters(body, duration):
+def parse_platform_summary(body, duration):
     result = body.get("result") if isinstance(body, dict) and body.get("success") is True else None
     if not isinstance(result, dict) or result.get("code") != 200 or not isinstance(result.get("data"), list):
         return None
+    groups = {row.get("type"): row.get("content") for row in result["data"]
+              if isinstance(row, dict) and isinstance(row.get("type"), str)}
+    summary = groups.get("Summarization")
+    keywords = groups.get("Keywords")
+    review = groups.get("QA") or groups.get("Q&A")
+    chapters = groups.get("AutoChapters")
+    return {
+        "summary": summary.strip() if isinstance(summary, str) else "",
+        "keywords": list(dict.fromkeys(word.strip() for word in keywords
+                                       if isinstance(word, str) and word.strip())) if isinstance(keywords, list) else [],
+        "chapters": parse_platform_chapters(chapters, duration),
+        "review": parse_platform_review(review, duration),
+    }
+
+
+def parse_platform_review(rows, duration):
+    review = []
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict):
+            continue
+        start = row.get("start")
+        question, answer = row.get("question"), row.get("answer")
+        if (type(start) not in (int, float) or not 0 <= start < math.inf
+                or (duration and start / 1000 >= duration)
+                or not isinstance(question, str) or not question.strip()
+                or not isinstance(answer, str) or not answer.strip()):
+            continue
+        review.append({"start": start / 1000, "question": question.strip(), "answer": answer.strip()})
+    return sorted(review, key=lambda row: row["start"])
+
+
+def parse_platform_chapters(rows, duration):
     chapters = {}
-    for group in result["data"]:
-        if not isinstance(group, dict) or group.get("type") != "AutoChapters":
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict):
             continue
-        rows = group.get("content")
-        if not isinstance(rows, list):
+        start, end = row.get("start"), row.get("end")
+        title, summary = row.get("headline"), row.get("summary")
+        if (type(start) not in (int, float) or type(end) not in (int, float)
+                or not 0 <= start < end < math.inf
+                or not isinstance(title, str) or not isinstance(summary, str)):
             continue
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            start, end = row.get("start"), row.get("end")
-            title, summary = row.get("headline"), row.get("summary")
-            if (type(start) not in (int, float) or type(end) not in (int, float)
-                    or not 0 <= start < end < math.inf
-                    or not isinstance(title, str) or not isinstance(summary, str)):
-                continue
-            left, right = start / 1000, end / 1000
-            if duration:
-                right = min(right, duration)
-            title, summary = " ".join(title.split())[:80], summary.strip()[:1200]
-            if left < right and title and summary:
-                chapters.setdefault((left, right), {"start": left, "end": right, "title": title, "summary": summary})
+        left, right = start / 1000, end / 1000
+        if duration:
+            right = min(right, duration)
+        title, summary = " ".join(title.split())[:80], summary.strip()[:1200]
+        if left < right and title and summary:
+            chapters.setdefault((left, right), {"start": left, "end": right, "title": title, "summary": summary})
     return [chapters[key] for key in sorted(chapters)]
+
+
+def load_platform_summary(session, lesson, *, info=None):
+    if info is None:
+        body = session.classroom("/courseapi/v3/portal-home-setting/get-sub-info", {
+            "course_id": lesson["recording_course_id"], "sub_id": lesson["id"],
+        }, timeout=5)
+        info = body.get("data") if body.get("code") == 0 else None
+    if not isinstance(info, dict) or not (guid := info.get("resource_guid")):
+        return None
+    body = session.classroom("/courseapi/v2/intelligent-summary/detail",
+                             {"sub_id": lesson["id"], "resource_guid": guid}, timeout=5)
+    return parse_platform_summary(body, int(info.get("duration") or lesson.get("duration") or 0))
 
 
 def load_materials(session, lesson):
@@ -172,15 +211,14 @@ def load_materials(session, lesson):
     duration = int(info.get("duration") or lesson.get("duration") or 0)
     # The platform may not generate chapters for every recording. Existing material reads remain usable.
     try:
-        chapter_body = session.classroom("/courseapi/v2/intelligent-summary/detail",
-                                         {"sub_id": lesson["id"], "resource_guid": guid}, timeout=5)
-        chapters = parse_platform_chapters(chapter_body, duration)
+        platform_summary = load_platform_summary(session, lesson, info=info)
     except PortalError:
-        chapters = None
+        platform_summary = None
     digest = hashlib.sha256(json.dumps({"segments": segments, "slides": slides},
                                        sort_keys=True).encode()).hexdigest()
     return {"lesson_id": lesson["id"], "segments": segments, "slides": slides,
-            **({"platform_chapters": chapters} if chapters is not None else {}),
+            **({"platform_chapters": platform_summary["chapters"], "platform_summary": platform_summary}
+               if platform_summary is not None else {}),
             "videos": videos, "duration": duration, "coverage": coverage(segments, duration),
             "digest": digest, "fetched_at": now(),
             "limitations": ["自动识别存在错词与漏字。", "当前未对 PPT 图像做 OCR，也未自动核听原声。"]}

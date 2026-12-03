@@ -598,6 +598,7 @@ class ReplayTurn:
     follows_replay_reference: bool = False
     course_route: str = "question"
     lesson_sections: dict[int, dict] = field(default_factory=dict)
+    summary_coverage: dict = field(default_factory=dict)
     phase: str = "retrieval"
     avoid_quotes: bool = False
 
@@ -2322,7 +2323,7 @@ async def run_cancellable(execution, stop):
 
 
 def answer_question(store, owner, database, configuration, body, *, resume_record=None, prepared_attachments=None,
-                    stop=None, checkpoint=None, on_checkpoint=None):
+                    stop=None, checkpoint=None, on_checkpoint=None, platform_summaries=None):
     scope = next((item for item in assistant_scopes(store, owner, database)
                   if item["id"] == body.scope), None)
     if not scope:
@@ -2424,7 +2425,10 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
         entry_lesson = None
         if use_pi and body.scope.startswith("course:"):
             catalog = [row for row in store.list(owner, "lesson") if row.get("course_id") == scope["course_id"]]
-            scope = {**scope, "unindexed_lessons": len(catalog) - len(scope["lessons"])}
+            indexed_ids = {row["id"] for row in scope["lessons"]}
+            recordings = {row["id"]: row for row in catalog if row.get("has_recording") or row["id"] in indexed_ids}
+            scope = {**scope, "unindexed_lessons": len(catalog) - len(scope["lessons"]),
+                     "recordings": recordings}
             if body.entry_lesson:
                 entry_lesson = next((row for row in catalog if row["id"] == body.entry_lesson), None)
                 if entry_lesson is None:
@@ -2538,7 +2542,7 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
                          or (len(scope["lessons"]) == 1 or required_lessons or course_overview)
                          and "PPT" in row["missing"] and re.search(r"PPT|课件|截图|幻灯片", effective_question, re.I)]):
             answer = turn.request_course_materials(needed)
-        elif not scope["lessons"] and not (use_pi and attachments):
+        elif not scope["lessons"] and not (use_pi and (attachments or scope.get("recordings"))):
             answer = Answer(sections=[], insufficient="目前没有可用于回答的课堂资料。")
             turn.partial = True
             turn.retrieval_stop = "missing_lesson_material"
@@ -2548,10 +2552,19 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
         elif use_pi:
             from .replay_pi import run_pi
 
-            def load_chapters(lesson_id):
-                return store.get(owner, "materials", lesson_id, {}).get("platform_chapters", [])
+            def load_platform(lesson_id):
+                school = store.get(owner, "platform_summary", lesson_id, {})
+                return {**school, "chapters": school.get("chapters") or store.get(
+                    owner, "materials", lesson_id, {},
+                ).get("platform_chapters", [])}
 
-            execution = run_pi(turn, configuration, question, entry_lesson=entry_lesson, load_chapters=load_chapters)
+            def load_summaries(lesson_ids):
+                if platform_summaries:
+                    return platform_summaries(owner, scope["course_id"], lesson_ids)
+                return {lesson_id: load_platform(lesson_id) for lesson_id in lesson_ids}, False
+
+            execution = run_pi(turn, configuration, question, entry_lesson=entry_lesson,
+                               load_platform=load_platform, load_summaries=load_summaries)
             answer, hide = asyncio.run(run_cancellable(execution, stop) if stop else execution)
         elif platform_answer := platform_lesson_answer(store, owner, turn, effective_question):
             answer = platform_answer
@@ -2606,6 +2619,15 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
             record["course_route"] = turn.course_route
         if course_overview:
             record["course_overview"] = True
+        if summary_coverage := turn.summary_coverage:
+            record["course_overview"] = True
+            record["summary_coverage"] = summary_coverage
+            read, total = summary_coverage["read"], summary_coverage["total"]
+            if read < total:
+                notice = f"已读取 {read}/{total} 讲的智学北航内容摘要。"
+                if summary_coverage["login_required"]:
+                    notice += "登录学校后可补取缺少的摘要。"
+                record["coverage_notice"] = notice
         if clarification:
             record["needs_lesson"] = True
         if effective_question != question:
@@ -2684,7 +2706,7 @@ def assistant_diagnostics(store, owner):
 
 def citation_ppt(source, materials):
     start = source.get("start")
-    if start is None or source["type"] == "platform_chapter":
+    if start is None or source["type"] in {"platform_chapter", "platform_review"}:
         return source
     screenshot_time = source.get("screenshot_time") if source["type"] in {"transcript", "ppt_ocr"} else start
     images = {
@@ -2765,8 +2787,9 @@ def make_answer_record(store, owner, turn, scope_id, question, answer, record_id
              if start is not None and (not item.get("duration") or start < item["duration"])
              if (url := media_url(item.get("url"), video=True))), None,
         )
+        lesson = turn.lesson(lesson_id) or scope.get("recordings", {})[lesson_id]
         citations[source_id] = citation_ppt({
-            **source, "lesson": turn.lesson(lesson_id)["title"], "video": video,
+            **source, "lesson": lesson["title"], "video": video,
             "course_id": scope["course_id"], "image": None,
         }, materials)
     record = {

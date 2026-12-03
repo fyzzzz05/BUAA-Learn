@@ -17,11 +17,13 @@ const sameReplayRange = (left, right) => left?.start === right?.start && left?.e
 const renderQuestionRange = range => range
   ? `<span class="replay-question-range">${escape(rangeLabel(range))}</span>` : '';
 const sourceTypes = {courseware: '课件', diagram_ocr: '图表 OCR', transcript: '字幕',
-  ppt_ocr: 'PPT 截图 OCR', platform_chapter: '智学北航智能摘要'};
+  ppt_ocr: 'PPT 截图 OCR', platform_chapter: '智学北航段落总结', platform_summary: '智学北航内容摘要',
+  platform_review: '智学北航重点回顾'};
 const steps = {search: '搜索课程资料', slide: '读取课件', transcript: '读取字幕',
   outline: '读取整讲提纲', lesson_sections: '读取课堂分段', platform_chapters: '读取学校段落总结',
   attachment: '读取附件', lessons: '查询课次目录', ppt: '核对 PPT 截图',
-  course_outline: '读取课程提纲', evidence: '恢复引用原文', request_course_materials: '请求补充课程资料'};
+  course_outline: '读取课程提纲', course_summaries: '读取各讲的学校摘要',
+  evidence: '恢复引用原文', request_course_materials: '请求补充课程资料'};
 
 function filePayload(file) {
   return new Promise((resolve, reject) => {
@@ -42,7 +44,8 @@ function citationLabel(source) {
   if (source.type === 'attachment') {
     return source.filename + (source.page ? ' · 第 ' + source.page + ' 页' : '');
   }
-  const location = ['transcript', 'ppt_ocr', 'platform_chapter'].includes(source.type)
+  if (source.type === 'platform_summary') return sourceTypes[source.type] + ' · ' + source.lesson;
+  const location = ['transcript', 'ppt_ocr', 'platform_chapter', 'platform_review'].includes(source.type)
     ? time(source.start) : '第 ' + source.slide + ' 页';
   const screenshot = source.screenshot_page ? ' · 截图第 ' + source.screenshot_page + ' 页' : '';
   return sourceTypes[source.type] + ' · ' + location + screenshot + (source.nearby ? ' · 相邻截图' : '');
@@ -127,7 +130,7 @@ function progressRows(progress, lessonTitle) {
       target.missing ? `${count(target.missing)} 讲缺资料` : ''].filter(Boolean).join(' · '),
   ) : '';
   const retrieval = progress.steps.map((step, index) => {
-    const lessonCount = ['lessons', 'course_outline', 'request_course_materials'].includes(step.tool);
+    const lessonCount = ['lessons', 'course_outline', 'course_summaries', 'request_course_materials'].includes(step.tool);
     const unit = lessonCount ? '讲' : ['lesson_sections', 'platform_chapters'].includes(step.tool) ? '段' : '条';
     const suffix = step.truncated ? '，本次仅读取部分结果' : '';
     const fields = [['结果', `${count(step.count)} ${unit}${suffix}`]];
@@ -146,6 +149,11 @@ function progressRows(progress, lessonTitle) {
       const start = step.offset ?? 0;
       const end = step.count > 1 ? '–' + count(start + step.count) : '';
       fields.push(['课次范围', `第 ${count(start + 1)}${end} / ${count(step.total)} 讲`]);
+    }
+    if (step.tool === 'course_summaries') {
+      fields.push(...(step.lessons || []).map(lesson => [
+        lesson.summary_missing ? '缺摘要' : '已读取', lesson.title,
+      ]));
     }
     return progressRow(`step-${index}`, steps[step.tool] || '读取资料',
       step.elapsed_ms == null ? '' : elapsed(step.elapsed_ms), fields, step.parameters);
@@ -649,7 +657,8 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
       {name: '课件', ids: sectionSources.filter(item => ['courseware', 'diagram_ocr'].includes(item.type))},
       {name: 'PPT 截图', ids: sectionSources.filter(item => item.type === 'ppt_ocr')},
       {name: '字幕', ids: sectionSources.filter(item => item.type === 'transcript')},
-      {name: '智学北航智能摘要', ids: sectionSources.filter(item => item.type === 'platform_chapter')},
+      {name: '智学北航智能摘要', ids: sectionSources.filter(item =>
+        ['platform_chapter', 'platform_summary', 'platform_review'].includes(item.type))},
       {name: '附件', ids: sectionSources.filter(item => item.type === 'attachment')},
     ].filter(group => group.ids.length);
     const active = groups.find(group => group.ids.includes(source));

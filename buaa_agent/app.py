@@ -71,7 +71,7 @@ def create_app(directory=None, *, desktop_token=None):
         protector = macos_secrets
     model = Model(store, protector)
     service = Service(store, auth, model, replay_database)
-    replay_runs = ReplayRuns(store, replay_database)
+    replay_runs = ReplayRuns(store, replay_database, platform_summaries=service.course_platform_summaries)
 
     def on_connected(account):
         service.enqueue("sync", owner=account)
@@ -183,7 +183,8 @@ def create_app(directory=None, *, desktop_token=None):
 
     @app.post("/api/assistant")
     def assistant_ask(body: Question) -> dict:
-        return answer_question(store, owner(), replay_database, assistant_configuration(body.model), body)
+        return answer_question(store, owner(), replay_database, assistant_configuration(body.model), body,
+                               platform_summaries=service.course_platform_summaries)
 
     @app.get("/api/assistant/runs")
     def assistant_runs() -> dict:
