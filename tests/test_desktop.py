@@ -1,6 +1,33 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from buaa_agent.app import create_app
+from scripts.build_local_desktop import replace_installation
+
+
+@pytest.mark.parametrize("trash_available", [True, False])
+def test_local_app_replacement_retires_previous_bundle_or_restores_it(tmp_path, trash_available):
+    target = tmp_path / "BUAA Learn.app"
+    candidate = tmp_path / "candidate.app"
+    backup = tmp_path / "backup.app"
+    trash = tmp_path / "trash"
+    retired = trash / "BUAA Learn.app"
+    target.mkdir()
+    (target / "build").write_text("old")
+    candidate.mkdir()
+    (candidate / "build").write_text("new")
+
+    if trash_available:
+        trash.mkdir()
+        replace_installation(candidate, target, backup, retired)
+        assert (target / "build").read_text() == "new"
+        assert (retired / "build").read_text() == "old"
+    else:
+        with pytest.raises(FileNotFoundError):
+            replace_installation(candidate, target, backup, retired)
+        assert (target / "build").read_text() == "old"
+        assert (candidate / "build").read_text() == "new"
+    assert not backup.exists()
 
 
 def test_desktop_requires_launch_token_for_static_and_read_requests(tmp_path):
