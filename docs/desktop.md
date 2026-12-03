@@ -1,15 +1,21 @@
 # 桌面版构建
 
-桌面版使用 Electron 窗口和独立 Python 服务，保留 Web 版的全部功能。Python、Node.js 和登录用 Chromium 随安装包提供；用户无需另行安装。Windows 构建 x64 安装 EXE，macOS 分别构建 Apple Silicon 和 Intel DMG。
+桌面版使用 Electron 窗口和本地 Python 服务。安装包内置 Python 运行环境和登录用 Chromium。Windows 构建 x64 安装 EXE，macOS 分别构建 Apple Silicon 和 Intel DMG。
+
+[安装和使用桌面版](getting-started.md) · [本地开发指南](development.md)
 
 ## 本机构建
+
+macOS 本机可以运行 `python scripts/build_local_desktop.py`，从当前源码构建并安装到 `/Applications/BUAA Learn.app`。通过桌面冒烟测试后，命令会退出正在运行的 BUAA Learn，用新版替换原应用，并将旧版移入废纸篓。
+
+### 生成分发安装包
 
 在**目标系统及目标架构**运行，使用 Python 3.12+、Node.js 24+：
 
 ```sh
 python -m venv .venv
 # 激活虚拟环境后：
-python -m pip install -e ".[dev]" pyinstaller==6.22.3
+python -m pip install -e ".[dev,replay]" pyinstaller==6.22.3
 python scripts/build_desktop_backend.py
 python scripts/smoke_desktop_backend.py
 cd desktop
