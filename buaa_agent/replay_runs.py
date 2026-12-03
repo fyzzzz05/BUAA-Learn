@@ -16,9 +16,10 @@ class ReplayRuns:
     active = frozenset({"queued", "running", "cancelling"})
     recoverable = frozenset({"interrupted", "failed", "cancelled"})
 
-    def __init__(self, store, database):
+    def __init__(self, store, database, *, platform_summaries=None):
         self.store = store
         self.database = database
+        self.platform_summaries = platform_summaries
         self.lock = RLock()
         self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="course-question")
         self.running = {}
@@ -184,7 +185,8 @@ class ReplayRuns:
             body = Question(**run["question"], request_id=identifier)
             prepared = self.store.get(owner, "replay_attachment", identifier, {})
             result = answer_question(self.store, owner, self.database, configuration, body, prepared_attachments=prepared,
-                                     stop=stop.is_set, checkpoint=previous, on_checkpoint=checkpoint)
+                                     stop=stop.is_set, checkpoint=previous, on_checkpoint=checkpoint,
+                                     platform_summaries=self.platform_summaries)
             status = result["progress"]["status"]
             if not result.get("material_request"):
                 self.store.remove(owner, "replay_checkpoint", identifier)

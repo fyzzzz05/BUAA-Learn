@@ -3073,6 +3073,9 @@ def test_pi_engine_searches_and_only_publishes_verified_citations(tmp_path, monk
 
     def script(step, name, request):
         messages = request.get("input", request.get("messages"))
+        if course_entry and step == 1:
+            return "use_detailed_sources", {}
+        step -= int(course_entry)
         if step == 1:
             assert name == "submit_answer"
             return "search_lesson", {"query": "交通信号", "read_matches": True}
@@ -3097,18 +3100,25 @@ def test_pi_engine_searches_and_only_publishes_verified_citations(tmp_path, monk
     assert record["steps"][0]["parameters"]["query"] == "交通信号"
     trace = app.state.store.get("alice", "replay_request", record["id"])
     assert trace["engine"] == "pi"
-    assert [item["phase"] for item in trace["model_requests"]] == [
-        "answer", "answer", "answer", "review",
-    ]
-    assert len(requests) == 4
+    assert [item["phase"] for item in trace["model_requests"]] == ["answer"] * (3 + int(course_entry)) + ["review"]
+    assert len(requests) == 4 + int(course_entry)
 
 
 def test_pi_course_scope_keeps_the_entry_as_a_hint_for_cross_lesson_followup(tmp_path, monkeypatch, enable_pi):
     app = seeded_app(tmp_path)
     seed_other_lessons(app, tmp_path)
+    app.state.store.put("alice", "platform_summary", "101", {"summary": "交通信号组织车流。"})
+    app.state.store.put("alice", "platform_summary", "103", {"summary": "路口规划考虑行人过街。"})
     client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"})
     body = {"scope": "course:c1", "entry_lesson": "101", "conversation": "a" * 36}
-    install_model(monkeypatch)
+    def first_turn(step, name, request):
+        if step == 1:
+            return "use_detailed_sources", {}
+        if step == 2:
+            return "get_transcript", {"lesson_id": "101", "start": 0, "end": 5}
+        return name, {"sections": [{"text": "交通信号组织车流。", "evidence_ids": ["E1"]}], "insufficient": ""}
+
+    install_model(monkeypatch, script=first_turn)
     first_question = "交通信号起什么作用？"
     initial = client.post("/api/assistant", json={**body, "question": first_question})
     assert initial.status_code == 200, initial.text
@@ -3125,10 +3135,12 @@ def test_pi_course_scope_keeps_the_entry_as_a_hint_for_cross_lesson_followup(tmp
         assert previous["question"] == replay_assistant.clean_text(first_question)
         assert previous["references"][0]["lesson_id"] == "101"
         if step == 1:
-            return "get_course_outline", {}
+            return "use_detailed_sources", {}
         if step == 2:
-            return "get_transcript", {"lesson_id": "103", "start": 0, "end": 5}
+            return "get_course_outline", {}
         if step == 3:
+            return "get_transcript", {"lesson_id": "103", "start": 0, "end": 5}
+        if step == 4:
             sources = [source for item in messages if item.get("role") == "tool"
                        for source in json.loads(item["content"]).get("replay_evidence", [])]
             by_lesson = {source["lesson_id"]: source["id"] for source in sources}
@@ -3144,7 +3156,7 @@ def test_pi_course_scope_keeps_the_entry_as_a_hint_for_cross_lesson_followup(tmp
     record = response.json()
     assert record["engine"] == "pi"
     assert {source["lesson_id"] for source in record["citations"].values()} == {"101", "103"}
-    assert [step["tool"] for step in record["steps"]] == ["course_outline", "transcript"]
+    assert [step["tool"] for step in record["steps"]] == ["course_summaries", "transcript"]
     invalid = client.post("/api/assistant", json={**body, "entry_lesson": "102", "question": followup})
     assert invalid.status_code == 400
 
@@ -3187,6 +3199,77 @@ def test_pi_can_use_ppt_and_attachments_within_a_selected_replay_range(tmp_path,
     assert record["citations"]["E2"]["type"] == "attachment"
 
 
+def test_pi_course_overview_only_fetches_school_summaries_without_an_index(tmp_path, monkeypatch, enable_pi):
+    app = seeded_app(tmp_path)
+    store = app.state.store
+    store.put("alice", "course", "summary-course", {"id": "summary-course", "name": "控制工程"})
+    for i in range(10, 1, -1):
+        store.put("alice", "lesson", str(i), {
+            "id": str(i), "course_id": "summary-course", "has_recording": True,
+            "recording_course_id": "demo", "title": f"课次 {i}", "date": f"2026-11-{i:02}",
+        })
+    calls = []
+
+    class SchoolSession:
+        owner = "alice"
+
+        def establish_recording(self, course):
+            assert course["id"] == "summary-course"
+
+        def classroom(self, path, params, *, timeout):
+            calls.append((path, params["sub_id"]))
+            if path.endswith("get-sub-info"):
+                return {"code": 0, "data": {"resource_guid": "fixture", "duration": 3600}}
+            assert path.endswith("intelligent-summary/detail")
+            lesson_id = params["sub_id"]
+            groups = [] if lesson_id == "10" else [
+                {"type": "Summarization", "content": f"课次 {lesson_id} 的学校摘要。"},
+                {"type": "Keywords", "content": ["仅存到本地的关键词"]},
+                {"type": "AutoChapters", "content": [
+                    {"start": 1000, "end": 3000, "headline": "分段", "summary": "本轮不该读的分段"},
+                ]},
+            ]
+            return {"success": True, "result": {"code": 200, "data": groups}}
+
+    monkeypatch.setattr(app.state.service, "_session", lambda owner: SchoolSession())
+    store.put("alice", "platform_summary", "2", {"summary": "课次 2 的已缓存摘要。"})
+
+    def script(step, name, request):
+        messages = request["messages"]
+        if step == 1:
+            assert [tool["function"]["name"] for tool in request["tools"]] == [
+                "get_course_outline", "use_detailed_sources", "submit_answer",
+            ]
+            return "get_course_outline", {}
+        assert [tool["function"]["name"] for tool in request["tools"]] == ["get_course_outline", "submit_answer"]
+        result = json.loads(messages[-1]["content"])
+        assert "本轮不该读的分段" not in json.dumps(messages, ensure_ascii=False)
+        assert "仅存到本地的关键词" not in json.dumps(messages, ensure_ascii=False)
+        if step == 2:
+            assert result["next_offset"] == 8
+            assert [row["id"] for row in result["lessons"]] == list(map(str, range(2, 10)))
+            return "get_course_outline", {"offset": 8}
+        assert result["next_offset"] is None and result["lessons"][0]["summary_missing"]
+        return name, {"sections": [
+            {"text": "按课次组织的课程概览。", "evidence_ids": ["E1", "E8"]},
+        ], "insufficient": ""}
+
+    requests = install_model(monkeypatch, script=script)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"})
+    response = client.post("/api/assistant", json={"scope": "course:summary-course", "question": "这门课讲了什么？"})
+    assert response.status_code == 200, response.text
+    record = response.json()
+    assert len(requests) == 3 and record["engine"] == "pi"
+    assert [step["tool"] for step in record["steps"]] == ["course_summaries", "course_summaries"]
+    assert record["summary_coverage"] == {"read": 8, "total": 9, "login_required": False}
+    assert record["progress"]["status"] == "partial"
+    assert record["citations"]["E8"]["lesson"] == "课次 9"
+    assert all(source["type"] == "platform_summary" for source in record["citations"].values())
+    assert [key for path, key in calls if path.endswith("/detail")] == list(map(str, range(3, 11)))
+    assert store.get("alice", "platform_summary", "9")["chapters"][0]["summary"] == "本轮不该读的分段"
+    assert not store.get("bob", "platform_summary", "9")
+
+
 def test_pi_can_display_the_complete_school_timeline(tmp_path, monkeypatch, enable_pi):
     app = seeded_app(tmp_path)
     database = tmp_path / "replay-index.sqlite3"
@@ -3196,7 +3279,9 @@ def test_pi_can_display_the_complete_school_timeline(tmp_path, monkeypatch, enab
         {"start": 100 * i, "end": 100 * i + 20, "title": f"第{i + 1}段", "summary": f"内容{i + 1}。"}
         for i in range(28)
     ]})
-    requests = install_model(monkeypatch, script=lambda *_: ("show_platform_timeline", {"lesson_id": "101"}))
+    requests = install_model(monkeypatch, script=lambda step, *_: (
+        ("use_detailed_sources", {}) if step == 1 else ("show_platform_timeline", {"lesson_id": "101"})
+    ))
     client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"})
     response = client.post("/api/assistant", json={
         "scope": "course:c1", "entry_lesson": "101", "question": "查看学校的段落总结",
@@ -3204,7 +3289,7 @@ def test_pi_can_display_the_complete_school_timeline(tmp_path, monkeypatch, enab
     assert response.status_code == 200, response.text
     record = response.json()
     assert record["engine"] == "pi"
-    assert len(requests) == 1
+    assert len(requests) == 2
     assert len(record["lesson_sections"]) == len(record["answer"]["sections"]) == 28
     assert record["citations"]["E28"]["start"] == 2700
 

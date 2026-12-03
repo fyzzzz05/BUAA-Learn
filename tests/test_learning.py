@@ -54,6 +54,12 @@ def test_materials_fetch_school_chapters_as_optional_timed_data(unavailable):
                 raise PortalError("暂时无法读取学校的智能摘要")
             return {"success": True, "result": {"code": 200, "data": [
                 {"type": "Asr", "content": []},
+                {"type": "Summarization", "content": "整讲主要讲了交通信号。"},
+                {"type": "Keywords", "content": ["交通信号", "相位", "相位"]},
+                {"type": "QA", "content": [
+                    {"start": 436_000, "end": 0, "question": "不在本讲范围？", "answer": "忽略。"},
+                    {"start": 2_000, "end": 0, "question": "信号起什么作用？", "answer": "组织车流。"},
+                ]},
                 {"type": "AutoChapters", "content": [
                     {"start": 141_000, "end": 219_000, "headline": "第二个主题", "summary": "第二段摘要。"},
                     {"start": 2_000, "end": 8_500, "headline": "第一个主题", "summary": "第一段摘要。"},
@@ -72,6 +78,11 @@ def test_materials_fetch_school_chapters_as_optional_timed_data(unavailable):
             {"start": 2, "end": 8.5, "title": "第一个主题", "summary": "第一段摘要。"},
             {"start": 141, "end": 200, "title": "第二个主题", "summary": "第二段摘要。"},
         ]
+        assert material["platform_summary"] == {
+            "summary": "整讲主要讲了交通信号。", "keywords": ["交通信号", "相位"],
+            "chapters": material["platform_chapters"],
+            "review": [{"start": 2, "question": "信号起什么作用？", "answer": "组织车流。"}],
+        }
 
 
 def test_all_segments_are_analyzed_without_truncating_the_lesson():

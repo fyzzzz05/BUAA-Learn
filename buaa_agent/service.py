@@ -199,6 +199,8 @@ class Service:
         # Refresh the signed cross-system session before authenticated material reads.
         session.establish_recording(self.owned_course(owner, lesson["course_id"]))
         data = materials.load_materials(session, lesson)
+        if summary := data.pop("platform_summary", None):
+            self.save_platform_summary(owner, identifier, summary)
         if "platform_chapters" not in data:
             previous = self.store.get(owner, "materials", identifier, {})
             if data.get("digest") and previous.get("digest") == data["digest"] and previous.get("platform_chapters"):
@@ -210,6 +212,41 @@ class Service:
         if self.replay_database is not None:
             self.index_replay_materials(owner, lesson, data)
         return data
+
+    def save_platform_summary(self, owner, lesson_id, data):
+        with self.lock:
+            cached = self.store.get(owner, "platform_summary", lesson_id, {})
+            summary = {**cached, **{key: value for key, value in data.items() if value}}
+            if summary != cached:
+                self.store.put(owner, "platform_summary", lesson_id, summary)
+
+    def course_platform_summaries(self, owner, course_id, lesson_ids):
+        course = self.owned_course(owner, course_id)
+        rows = [self.owned_lesson(owner, lesson_id) for lesson_id in lesson_ids]
+        if any(row["course_id"] != course_id for row in rows):
+            raise learning.LearningError("智能摘要须来自当前课程")
+        result = {row["id"]: self.store.get(owner, "platform_summary", row["id"], {}) for row in rows}
+        missing = [row for row in rows if row.get("has_recording") and not result[row["id"]].get("summary")]
+        if not missing:
+            return result, False
+        try:
+            session = self._session(owner)
+            session.establish_recording(course)
+        except LoginRequired:
+            return result, True
+        except PortalError:
+            return result, False
+        for row in missing:
+            try:
+                data = materials.load_platform_summary(session, row)
+            except LoginRequired:
+                return result, True
+            except PortalError:
+                continue
+            if data:
+                self.save_platform_summary(owner, row["id"], data)
+                result[row["id"]] = self.store.get(owner, "platform_summary", row["id"], {})
+        return result, False
 
     def index_replay_materials(self, owner, lesson, data):
         try:
