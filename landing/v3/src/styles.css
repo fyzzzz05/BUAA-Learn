@@ -67,15 +67,12 @@
 .glyph-backdrop{position:absolute;inset:0;z-index:-1;pointer-events:none;overflow:hidden;color:#9bb6db;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .glyph-backdrop canvas{display:block;position:absolute;inset:0;pointer-events:none}
 .footer-tools{display:flex;align-items:center;gap:22px}
-.background-toggle{display:grid;place-items:center;width:28px;height:28px;background:transparent;color:#9cb3d0;border:1px solid #34455e;border-radius:50%}
-.background-toggle:hover{color:#fff;border-color:#6e95c4}
-.background-toggle:disabled{opacity:.45;cursor:default}
 
 /* Keep the animated opening scene separate from the reading sections. */
 .first-screen{position:relative;isolation:isolate;overflow:hidden;min-height:100svh;padding-bottom:24px;border-bottom:1px solid #30425c;background:#080f1a}
 .first-screen .hero-backdrop{height:100%;background-size:cover}
 .first-screen .glyph-backdrop{mask-image:linear-gradient(to bottom,#000 0%,#000 80%,transparent 100%)}
 .nav nav{align-items:center}
-@media(max-width:700px){.first-screen{min-height:0;padding-bottom:16px}.nav nav{gap:14px}.nav .background-toggle{width:25px;height:25px}}
+@media(max-width:700px){.first-screen{min-height:0;padding-bottom:16px}.nav nav{gap:14px}}
 
 .brand-icon{display:block;flex-shrink:0;object-fit:contain}
