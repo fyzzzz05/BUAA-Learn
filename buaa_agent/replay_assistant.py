@@ -2191,7 +2191,7 @@ def select_conversation_history(history, question):
     return [*chosen, *recent], {row["id"] for row in chosen}
 
 
-def conversation_context(store, owner, scope, body):
+def conversation_context(store, owner, scope, body, *, select_older=True):
     lesson_ids = {row["id"] for row in scope["lessons"]}
     scope_ids = [body.scope, *(f"lesson:{lesson_id}" for lesson_id in sorted(lesson_ids))]
     retry = body.retry_of or body.reuse_attachments_from
@@ -2203,8 +2203,10 @@ def conversation_context(store, owner, scope, body):
     if body.conversation and body.scope.startswith("lesson:"):
         related_course = f"course:{scope['course_id']}"
         lesson = scope["lessons"][0]["id"]
-    looks_back = body.conversation and (EARLY_CONVERSATION.search(body.question)
-                                        or PAST_CONVERSATION.search(body.question) or is_replay_followup(body.question))
+    looks_back = select_older and body.conversation and (
+        EARLY_CONVERSATION.search(body.question) or PAST_CONVERSATION.search(body.question)
+        or is_replay_followup(body.question)
+    )
     history = store.replay_turns(owner, scope_ids, body.conversation, before=retry,
                                  related_course=related_course, lesson=lesson, limit=40 if looks_back else 3)
     if len(history) == 40 and EARLY_CONVERSATION.search(body.question):
@@ -2216,7 +2218,7 @@ def conversation_context(store, owner, scope, body):
         original = store.get(owner, "replay_question", body.continue_from, {})
         if original.get("scope") in scope_ids and original.get("conversation") is None:
             history = [original]
-    history, earlier = select_conversation_history(history, body.question)
+    history, earlier = select_conversation_history(history, body.question) if select_older else (history, set())
     context = []
     for row in history:
         if row.get("model_info"):
@@ -2331,6 +2333,10 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
     if not question:
         raise LearningError("请输入课程问题")
     record_id = body.request_id or uuid4().hex
+    previous_trace = store.get(owner, "replay_request", record_id, {}) if checkpoint is not None else {}
+    use_pi = not resume_record and (
+        previous_trace.get("engine") == "pi" or (not previous_trace and os.environ.get("BUAA_ASSISTANT_ENGINE") == "pi")
+    )
     attachment_set = record_id
     if body.reuse_attachments_from:
         previous = store.get(owner, "replay_question", body.reuse_attachments_from, {})
@@ -2343,14 +2349,15 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
             raise LearningError("找不到本次对话中的原附件，请重新添加文件")
     else:
         attachments = prepared_attachments if prepared_attachments is not None else extract_attachments(body.attachments)
-    recent = conversation_context(store, owner, scope, body)
+    recent = conversation_context(store, owner, scope, body, select_older=not use_pi)
     previous = recent[-1] if recent else {}
     earlier_reference = next((item for item in recent if item.get("earlier_reference")), None)
-    explicitly_earlier = bool(earlier_reference and (EARLY_CONVERSATION.search(question) or PAST_CONVERSATION.search(question)))
+    explicitly_earlier = bool(not use_pi and earlier_reference
+                              and (EARLY_CONVERSATION.search(question) or PAST_CONVERSATION.search(question)))
     if explicitly_earlier:
         previous = earlier_reference
     inherited_attachments = False
-    if not attachments and not body.attachments and not body.reuse_attachments_from:
+    if not use_pi and not attachments and not body.attachments and not body.reuse_attachments_from:
         if (inherited := conversation_attachment(store, owner, body, question, previous))[0]:
             attachment_set, attachments = inherited
             inherited_attachments = True
@@ -2365,7 +2372,7 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
     unavailable = []
     focus = scope["lessons"][0]["id"] if body.scope.startswith("lesson:") else None
     local_reply = None if attachments else assistant_reply(question, configuration[1])
-    course_question = body.scope.startswith("course:") and not (attachments or local_reply or reveal)
+    course_question = not use_pi and body.scope.startswith("course:") and not (attachments or local_reply or reveal)
     original = store.get(owner, "replay_question", resume_record, {}) if resume_record else {}
     turn = ReplayTurn(database, scope, attachments=attachments,
                       recent_turns=[{key: value for key, value in entry.items()
@@ -2378,13 +2385,15 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
              "provider": urlsplit(configuration[0]).hostname, "history_turns": len(turn.recent_turns),
              "target": {"label": scope["label"], "mode": "lesson" if focus else "course",
                         "indexed": len(scope["lessons"]), "missing": scope.get("unindexed_lessons", 0)}}
+    if use_pi:
+        trace["engine"] = "pi"
     if body.conversation:
         trace["conversation"] = body.conversation
     old_trace = {}
     if not store.put_if_absent(owner, "replay_request", record_id, trace):
         if checkpoint is None:
             raise LearningError("该问答请求已提交，请勿重复发送")
-        old_trace = store.get(owner, "replay_request", record_id, {})
+        old_trace = previous_trace
         trace["started_at"] = old_trace.get("started_at", trace["started_at"])
         turn.steps.extend(old_trace.get("steps", []))
         turn.outgoing.extend(old_trace.get("requests", []))
@@ -2412,7 +2421,15 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
     try:
         if stop and stop():
             raise ReplayCancelled("已停止问答")
-        if course_question:
+        entry_lesson = None
+        if use_pi and body.scope.startswith("course:"):
+            catalog = [row for row in store.list(owner, "lesson") if row.get("course_id") == scope["course_id"]]
+            scope = {**scope, "unindexed_lessons": len(catalog) - len(scope["lessons"])}
+            if body.entry_lesson:
+                entry_lesson = next((row for row in catalog if row["id"] == body.entry_lesson), None)
+                if entry_lesson is None:
+                    raise LearningError("指定的课次不属于所选课程")
+        elif course_question:
             available = {row["id"]: row for row in scope["lessons"]}
             catalog = sorted((row for row in store.list(owner, "lesson") if row.get("course_id") == scope["course_id"]),
                              key=lambda row: row.get("date") or "", reverse=True)
@@ -2481,7 +2498,7 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
         turn.required_lessons = required_lessons
         course_overview = turn.course_overview
         trace["course_route"] = turn.course_route
-        turn.avoid_quotes = avoids_verbatim(effective_question)
+        turn.avoid_quotes = not use_pi and avoids_verbatim(effective_question)
         if (checkpoint is not None or on_checkpoint or scope.get("fetchable")) and scope["lessons"]:
             with closing(readonly(database)) as index:
                 turn.index_keys = dict(index.execute(
@@ -2492,7 +2509,7 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
             lesson, = scope["lessons"]
             start, end = body.replay_range.start, body.replay_range.end
             turn.replay_window = ReplayTimeWindow(start, min(end, lesson["duration"]), True)
-        elif not (attachments or course_overview) and len(scope["lessons"]) == 1:
+        elif not (use_pi or attachments or course_overview) and len(scope["lessons"]) == 1:
             lesson = scope["lessons"][0]
             turn.replay_window = question_replay_window(effective_question, lesson["duration"])
             if not turn.replay_window and previous:
@@ -2505,7 +2522,7 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
             trace["replay_window"] = turn.replay_window.as_dict()
         if turn.follows_replay_reference:
             trace["follows_replay_reference"] = True
-        if checkpoint:
+        if checkpoint and not use_pi:
             turn.restore(checkpoint)
         hide = False
         if local_reply:
@@ -2515,33 +2532,31 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
         elif clarification:
             answer = Answer(sections=[], insufficient=clarification)
             turn.retrieval_stop = "clarify_lesson"
-        elif (needed := [row["id"] for row in scope.get("fetchable", []) if not scope["lessons"]
+        elif not use_pi and (needed := [row["id"] for row in scope.get("fetchable", []) if not scope["lessons"]
                          or "字幕" in row["missing"] and (
                              required_lessons or turn.course_route == "course_lessons")
                          or (len(scope["lessons"]) == 1 or required_lessons or course_overview)
                          and "PPT" in row["missing"] and re.search(r"PPT|课件|截图|幻灯片", effective_question, re.I)]):
             answer = turn.request_course_materials(needed)
-        elif not scope["lessons"]:
+        elif not scope["lessons"] and not (use_pi and attachments):
             answer = Answer(sections=[], insufficient="目前没有可用于回答的课堂资料。")
             turn.partial = True
             turn.retrieval_stop = "missing_lesson_material"
         elif turn.replay_window and turn.replay_window.start >= turn.replay_window.end:
             answer = Answer(sections=[], insufficient="所指定的时间与这讲的回放没有交集，请核对回放时间。")
             turn.retrieval_stop = "missing_replay_time"
+        elif use_pi:
+            from .replay_pi import run_pi
+
+            def load_chapters(lesson_id):
+                return store.get(owner, "materials", lesson_id, {}).get("platform_chapters", [])
+
+            execution = run_pi(turn, configuration, question, entry_lesson=entry_lesson, load_chapters=load_chapters)
+            answer, hide = asyncio.run(run_cancellable(execution, stop) if stop else execution)
         elif platform_answer := platform_lesson_answer(store, owner, turn, effective_question):
             answer = platform_answer
         else:
-            engine = run_model
-            if (os.environ.get("BUAA_ASSISTANT_ENGINE") == "pi" and focus and len(scope["lessons"]) == 1
-                    and not (attachments or recent or resume_record or checkpoint or turn.replay_window
-                             or turn.avoid_quotes or asks_for_verbatim(effective_question)
-                             or PRACTICE_REQUEST.search(effective_question) or OUTLINE_QUESTION.search(effective_question)
-                             or LESSON_SECTIONS.search(effective_question) or PPT_VERIFICATION.search(effective_question))):
-                from .replay_pi import run_pi
-
-                engine = run_pi
-                trace["engine"] = "pi"
-            execution = engine(turn, configuration, effective_question)
+            execution = run_model(turn, configuration, effective_question)
             answer = asyncio.run(run_cancellable(execution, stop) if stop else execution)
             hide = hides_practice_answers(effective_question)
             if hide:
@@ -2710,11 +2725,16 @@ def platform_lesson_answer(store, owner, turn, question):
         if re.search(r"学校|智学北航", question):
             return Answer(sections=[], insufficient="这节课还没有读取到学校的段落总结。可在课次页面刷新材料。")
         return None
-    turn.record_step("platform_chapters", len(chapters), perf_counter(), lesson_id=lesson["id"])
+    return platform_chapter_answer(turn, lesson["id"], chapters)
+
+
+def platform_chapter_answer(turn, lesson_id, chapters):
+    turn.record_step("platform_chapters", len(chapters), perf_counter(), lesson_id=lesson_id,
+                     parameters={"lesson_id": lesson_id})
     sections = []
     for number, chapter in enumerate(chapters, 1):
         start, end = chapter["start"], chapter["end"]
-        source = turn.add_evidence(lesson["id"], "platform_chapter", chapter["summary"], start=start, end=end)
+        source = turn.add_evidence(lesson_id, "platform_chapter", chapter["summary"], start=start, end=end)
         section = AnswerSection(text=f"{chapter['title']}\n{source['text']}", evidence_ids=[source["id"]])
         section._lesson_part = number
         sections.append(section)
