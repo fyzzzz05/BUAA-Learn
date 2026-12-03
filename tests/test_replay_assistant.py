@@ -3216,7 +3216,8 @@ def test_pi_can_use_ppt_and_attachments_within_a_selected_replay_range(tmp_path,
     assert record["citations"]["E2"]["type"] == "attachment"
 
 
-def test_pi_course_overview_only_fetches_school_summaries_without_an_index(tmp_path, monkeypatch, enable_pi):
+@pytest.mark.parametrize("oversized", [False, True])
+def test_pi_course_overview_only_fetches_school_summaries_without_an_index(tmp_path, monkeypatch, enable_pi, oversized):
     app = seeded_app(tmp_path)
     store = app.state.store
     store.put("alice", "course", "summary-course", {"id": "summary-course", "name": "控制工程"})
@@ -3266,7 +3267,14 @@ def test_pi_course_overview_only_fetches_school_summaries_without_an_index(tmp_p
             assert result["next_offset"] == 8
             assert [row["id"] for row in result["lessons"]] == list(map(str, range(2, 10)))
             return "get_course_outline", {"offset": 8}
-        assert result["next_offset"] is None and result["lessons"][0]["summary_missing"]
+        if step == 3:
+            assert result["next_offset"] is None and result["lessons"][0]["summary_missing"]
+            if oversized:
+                return name, {"sections": [
+                    {"text": "详细展开。" * 80, "evidence_ids": ["E1"]},
+                ], "insufficient": ""}
+        else:
+            assert oversized and "320 字" in result["error"]
         return name, {"sections": [
             {"text": "按课次组织的课程概览。", "evidence_ids": ["E1", "E8"]},
         ], "insufficient": ""}
@@ -3276,12 +3284,17 @@ def test_pi_course_overview_only_fetches_school_summaries_without_an_index(tmp_p
     response = client.post("/api/assistant", json={"scope": "course:summary-course", "question": "这门课讲了什么？"})
     assert response.status_code == 200, response.text
     record = response.json()
-    assert len(requests) == 3 and record["engine"] == "pi"
-    assert record["progress"]["model_requests"] == 3 and record["progress"]["review_requests"] == 0
+    assert len(requests) == 3 + oversized and record["engine"] == "pi"
+    assert record["progress"]["model_requests"] == len(requests) and record["progress"]["review_requests"] == 0
+    assert record["answer"]["sections"][0]["text"] == "按课次组织的课程概览。"
     assert [step["tool"] for step in record["steps"]] == ["course_summaries", "course_summaries"]
     assert record["summary_coverage"] == {"read": 8, "total": 9, "login_required": False}
     assert record["progress"]["status"] == "partial"
     assert record["citations"]["E8"]["lesson"] == "课次 9"
+    assert [row["id"] for row in record["course_summaries"]] == list(map(str, range(2, 11)))
+    assert record["course_summaries"][0]["summary"] == "课次 2 的已缓存摘要。"
+    assert record["course_summaries"][-1]["summary"] is None
+    assert client.get("/api/assistant").json()["history"][0]["course_summaries"] == record["course_summaries"]
     assert all(source["type"] == "platform_summary" for source in record["citations"].values())
     assert [key for path, key in calls if path.endswith("/detail")] == list(map(str, range(3, 11)))
     assert store.get("alice", "platform_summary", "9")["chapters"][0]["summary"] == "本轮不该读的分段"

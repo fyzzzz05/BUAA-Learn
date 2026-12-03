@@ -45,13 +45,16 @@ MODEL_LIMIT = 16
 RUN_TIMEOUT = 90
 PIPE_LIMIT = 1024 * 1024
 SUMMARY_PAGE_SIZE = 8
+OVERVIEW_SECTION_LIMIT = 3
+OVERVIEW_CHARACTER_LIMIT = 320
 PROMPT = """你是课程学习助手。根据用户本轮的完整问题决定要查哪些资料，用简体中文直接回答。
 “这门课讲了什么”“课程主要内容”等课程概览用 get_course_outline。它按授课顺序读取学校为每讲发布的内容摘要。
-顺着 next_offset 读完各页再概括课程主线。只有用户需要逐讲呈现时才逐讲列出。某讲缺摘要只报告缺口。
+顺着 next_offset 读完各页。正文最多三小段、共 320 字，只概括课程主线与主题之间的关系。
+界面会按授课顺序折叠展示每讲的学校摘要，包括用户要求逐讲时。正文不复述逐讲摘要，不展开公式、推导、参数或例题。某讲缺摘要只报告缺口。
 指定单讲或问具体知识点、例题、原话、附件时先开启 use_detailed_sources。若同时要概览和具体细节，也先开启它，再读整门课摘要，之后只查用户指定的细节。
 scope 是用户在界面选定的范围。current_lesson 是入口课次，可以帮助理解指代；在整门课范围内仍可查其他课次。
 recent_turns 只用于理解指代和追问。历史回答不能当作本轮证据。用户从界面选定的 replay_window 是硬边界。
-单讲概览先看 get_lesson_outline，课中分段可读 list_lesson_sections。若用户只想查看学校发布的分段总结，可用 show_platform_timeline；
+单讲概览先看 get_lesson_outline，只给短提纲。课中分段可读 list_lesson_sections。若用户只想查看学校发布的分段总结，可用 show_platform_timeline；
 若要结合学校的分段或重点问答，可用 read_platform_chapters 分页读取。
 具体知识点和跨讲查找用短术语搜索，可先定位再读 PPT 或字幕。要求原话时用字幕原文和 quotes，按用户要求控制引用。
 用户只要求某类资料时遵守限制。读取附件用 read_attachment。已经有足够证据时提交，不重复检索。
@@ -127,6 +130,7 @@ async def run_pi(turn, configuration, question, *, entry_lesson, load_platform, 
     prompt = json.dumps(context, ensure_ascii=False)
     timelines = {}
     summary_pages = {}
+    lesson_summaries = {}
     covered_lessons = set()
     login_needed = False
     detailed = selected
@@ -147,7 +151,9 @@ async def run_pi(turn, configuration, question, *, entry_lesson, load_platform, 
         for row in page:
             lesson_id = row["id"]
             lesson = {"id": lesson_id, "title": row["title"], "date": row.get("date")}
-            if text := summaries.get(lesson_id, {}).get("summary"):
+            text = summaries.get(lesson_id, {}).get("summary")
+            lesson_summaries[lesson_id] = {"id": lesson_id, "title": row["title"], "summary": text or None}
+            if text:
                 source = turn.add_evidence(lesson_id, "platform_summary", text)
                 entries.append(source)
                 lesson["evidence_id"] = source["id"]
@@ -267,6 +273,8 @@ async def run_pi(turn, configuration, question, *, entry_lesson, load_platform, 
                     if summary_pages:
                         turn.summary_coverage = {"read": len(covered_lessons), "total": len(recordings),
                                                  "login_required": login_needed}
+                        turn.course_summaries = [lesson_summaries[row["id"]] for row in recordings
+                                                 if row["id"] in lesson_summaries]
                         turn.partial |= len(covered_lessons) < len(recordings)
                     return answer, hide
                 if event["type"] == "model":
@@ -355,6 +363,11 @@ async def run_pi(turn, configuration, question, *, entry_lesson, load_platform, 
                             draft = submit_lesson_sections(payload.sections, payload.insufficient)
                         else:
                             draft = payload
+                        if summary_pages and not detailed and (
+                            len(draft.sections) > OVERVIEW_SECTION_LIMIT
+                            or sum(len(section.text) for section in draft.sections) > OVERVIEW_CHARACTER_LIMIT
+                        ):
+                            raise ValueError("界面会展示逐讲摘要。请用最多 3 小段、共 320 字概括课程主线。")
                         sources = validate_answer(turn, draft)
                     except ValueError as error:
                         result = {"error": str(error) if type(error) is ValueError else "请按提交工具要求给出回答。"}

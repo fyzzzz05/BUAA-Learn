@@ -599,6 +599,7 @@ class ReplayTurn:
     course_route: str = "question"
     lesson_sections: dict[int, dict] = field(default_factory=dict)
     summary_coverage: dict = field(default_factory=dict)
+    course_summaries: list[dict] = field(default_factory=list)
     phase: str = "retrieval"
     avoid_quotes: bool = False
 
@@ -2622,6 +2623,7 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
         if summary_coverage := turn.summary_coverage:
             record["course_overview"] = True
             record["summary_coverage"] = summary_coverage
+            record["course_summaries"] = turn.course_summaries
             read, total = summary_coverage["read"], summary_coverage["total"]
             if read < total:
                 notice = f"已读取 {read}/{total} 讲的智学北航内容摘要。"

@@ -216,6 +216,41 @@ summary.replay-step-heading::after {
   .replay-run-meta { grid-column: 1 / -1; }
 }
 .replay-answer { font-size: 15px; line-height: 1.85; }
+.replay-course-summaries { margin-block: 18px; }
+.replay-course-summaries h3 { margin: 0 0 7px; font-size: 14px; font-weight: 600; }
+.replay-summary-accordion { border-block: 1px solid var(--replay-border); }
+.replay-summary-item + .replay-summary-item { border-top: 1px solid var(--replay-border); }
+.replay-course-summaries .replay-summary-header { margin: 0; }
+.replay-summary-trigger, .replay-summary-missing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: start;
+}
+.replay-summary-accordion .replay-summary-trigger {
+  --focus-outline-width: 0px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  outline: none;
+  box-shadow: none;
+}
+.replay-summary-accordion .replay-summary-trigger:hover { background: var(--replay-tint); }
+.replay-conversation:not([data-progress-pointer]) .replay-summary-trigger:focus-visible { background: #e2ebf2; }
+@media (forced-colors: active) {
+  .replay-conversation:not([data-progress-pointer]) .replay-summary-trigger:focus-visible { --focus-outline-width: 2px; }
+}
+.replay-summary-trigger svg { flex: none; color: var(--replay-muted); }
+.replay-summary-trigger[aria-expanded="true"] svg { transform: rotate(180deg); }
+.replay-summary-panel { padding: 2px 10px 14px; white-space: pre-wrap; }
+.replay-summary-missing span:last-child { flex: none; color: var(--replay-muted); font-size: 13px; }
 .replay-answer-text { white-space: pre-wrap; }
 .replay-answer p + p { margin-top: 13px; }
 .replay-outline-row {
