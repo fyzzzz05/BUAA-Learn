@@ -187,6 +187,43 @@ def test_protected_key_persistence_and_removal(tmp_path, monkeypatch):
     store.close()
 
 
+def test_macos_model_startup_treats_keychain_interaction_as_unavailable(monkeypatch):
+    from buaa_agent import macos_secrets
+
+    calls = []
+    interaction_allowed = 1
+
+    def get_interaction(state):
+        state._obj.value = interaction_allowed
+        return 0
+
+    def set_interaction(allowed):
+        nonlocal interaction_allowed
+        interaction_allowed = allowed
+        calls.append(allowed)
+        return 0
+
+    def find_password(*_args):
+        assert interaction_allowed == 0
+        return -25308
+
+    security = SimpleNamespace(
+        SecKeychainGetUserInteractionAllowed=get_interaction,
+        SecKeychainSetUserInteractionAllowed=set_interaction,
+        SecKeychainFindGenericPassword=find_password,
+    )
+    monkeypatch.setattr(macos_secrets, "_frameworks", lambda: (security, None))
+    monkeypatch.delenv("BUAA_LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("BUAA_LLM_MODEL", raising=False)
+    endpoint = "https://example.invalid"
+    reference = "keychain:" + "a" * 32
+    config = {"base_url": endpoint, "model": "sample", "protected_keys": {endpoint: reference}}
+    model = Model(SimpleNamespace(setting=lambda *_: config), macos_secrets)
+    assert calls == [0, 1]
+    assert not model.ready and model.public()["key_state"] == "unavailable"
+    assert model.keys[endpoint] == reference
+
+
 def test_chunk_retries_timeout_with_the_same_prompt(model, monkeypatch):
     prompts = []
 

@@ -2,10 +2,13 @@
 import ctypes as c
 import hashlib
 import re
+import threading
 import uuid
+from contextlib import contextmanager
 
 _SERVICE = b"io.github.fyzzzz05.buaa-learn.desktop.model"
 _NOT_FOUND = -25300
+_interaction_lock = threading.Lock()
 
 
 def _frameworks():
@@ -15,6 +18,8 @@ def _frameworks():
     uint_pointer = c.POINTER(c.c_uint32)
     identity = [c.c_void_p, c.c_uint32, c.c_char_p, c.c_uint32, c.c_char_p]
     signatures = {
+        "SecKeychainGetUserInteractionAllowed": [c.POINTER(c.c_ubyte)],
+        "SecKeychainSetUserInteractionAllowed": [c.c_ubyte],
         "SecKeychainAddGenericPassword": [*identity, c.c_uint32, c.c_char_p, pointer],
         "SecKeychainFindGenericPassword": [*identity, uint_pointer, pointer, pointer],
         "SecKeychainItemFreeContent": [c.c_void_p, c.c_void_p],
@@ -41,35 +46,50 @@ def _check(status):
         raise OSError(status, "Keychain operation failed")
 
 
+@contextmanager
+def _noninteractive_keychain():
+    security, foundation = _frameworks()
+    with _interaction_lock:
+        allowed = c.c_ubyte()
+        _check(security.SecKeychainGetUserInteractionAllowed(c.byref(allowed)))
+        if allowed.value:
+            _check(security.SecKeychainSetUserInteractionAllowed(0))
+        try:
+            yield security, foundation
+        finally:
+            if allowed.value:
+                _check(security.SecKeychainSetUserInteractionAllowed(1))
+
+
 def protect(key, endpoint):
-    security, _ = _frameworks()
     reference = "keychain:" + uuid.uuid4().hex
     data = key.encode()
-    _check(security.SecKeychainAddGenericPassword(
-        *_identity(reference, endpoint), len(data), data, None))
+    with _noninteractive_keychain() as (security, _):
+        _check(security.SecKeychainAddGenericPassword(
+            *_identity(reference, endpoint), len(data), data, None))
     return reference
 
 
 def unprotect(reference, endpoint):
-    security, _ = _frameworks()
-    size, data = c.c_uint32(), c.c_void_p()
-    _check(security.SecKeychainFindGenericPassword(
-        *_identity(reference, endpoint), c.byref(size), c.byref(data), None))
-    try:
-        return c.string_at(data, size.value).decode()
-    finally:
-        security.SecKeychainItemFreeContent(None, data)
+    with _noninteractive_keychain() as (security, _):
+        size, data = c.c_uint32(), c.c_void_p()
+        _check(security.SecKeychainFindGenericPassword(
+            *_identity(reference, endpoint), c.byref(size), c.byref(data), None))
+        try:
+            return c.string_at(data, size.value).decode()
+        finally:
+            security.SecKeychainItemFreeContent(None, data)
 
 
 def discard(reference, endpoint):
-    security, foundation = _frameworks()
-    item = c.c_void_p()
-    status = security.SecKeychainFindGenericPassword(
-        *_identity(reference, endpoint), None, None, c.byref(item))
-    if status == _NOT_FOUND:
-        return
-    _check(status)
-    try:
-        _check(security.SecKeychainItemDelete(item))
-    finally:
-        foundation.CFRelease(item)
+    with _noninteractive_keychain() as (security, foundation):
+        item = c.c_void_p()
+        status = security.SecKeychainFindGenericPassword(
+            *_identity(reference, endpoint), None, None, c.byref(item))
+        if status == _NOT_FOUND:
+            return
+        _check(status)
+        try:
+            _check(security.SecKeychainItemDelete(item))
+        finally:
+            foundation.CFRelease(item)
