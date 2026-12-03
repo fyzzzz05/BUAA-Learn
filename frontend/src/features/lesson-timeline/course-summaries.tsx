@@ -25,7 +25,7 @@ export function mountCourseSummaries(container: HTMLElement, rows: CourseSummary
             <Accordion.Panel className="replay-summary-panel">{row.summary}</Accordion.Panel>
           </Accordion.Item>
         : <div key={row.id} className="replay-summary-item replay-summary-missing">
-            <span>{row.title}</span><span>暂无摘要</span>
+            <span>{row.title}</span><span>未取到摘要</span>
           </div>)}
     </Accordion.Root>,
   ))

@@ -2248,6 +2248,8 @@ def conversation_context(store, owner, scope, body, *, select_older=True):
             if (text := text.strip()):
                 parts.append(text)
         answer_summary = "\n".join(parts) or row["answer"]["insufficient"]
+        if not parts and row.get("summary_coverage", {}).get("read") == 0:
+            answer_summary = "上次问答未获取到学校智能摘要。"
         previous_question = clean_text(row.get("resolved_question") or row["question"])
         entry = {"question": previous_question[:400],
                  "answer_summary": clean_text(answer_summary)[:1000],
@@ -2625,7 +2627,12 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
             record["summary_coverage"] = summary_coverage
             record["course_summaries"] = turn.course_summaries
             read, total = summary_coverage["read"], summary_coverage["total"]
-            if read < total:
+            if read == 0:
+                record["coverage_notice"] = (
+                    "学校连接未就绪，登录后可重新获取智能摘要。" if summary_coverage["login_required"]
+                    else "本次未获取到这门课的学校智能摘要。"
+                )
+            elif read < total:
                 notice = f"已读取 {read}/{total} 讲的智学北航内容摘要。"
                 if summary_coverage["login_required"]:
                     notice += "登录学校后可补取缺少的摘要。"

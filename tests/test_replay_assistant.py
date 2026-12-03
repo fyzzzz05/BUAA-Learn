@@ -3301,6 +3301,39 @@ def test_pi_course_overview_only_fetches_school_summaries_without_an_index(tmp_p
     assert not store.get("bob", "platform_summary", "9")
 
 
+@pytest.mark.parametrize("needs_login", [True, False])
+def test_pi_empty_course_summaries_stop_without_a_model_explanation(tmp_path, monkeypatch, enable_pi, needs_login):
+    app = seeded_app(tmp_path)
+    store = app.state.store
+    lesson = store.get("alice", "lesson", "101")
+    store.put("alice", "lesson", "101", {**lesson, "has_recording": True})
+    if not needs_login:
+        class SessionWithoutSummary:
+            owner = "alice"
+
+            def establish_recording(self, course):
+                pass
+
+            def classroom(self, path, params, *, timeout):
+                if path.endswith("get-sub-info"):
+                    return {"code": 0, "data": {"resource_guid": "fixture", "duration": 15}}
+                return {"success": True, "result": {"code": 200, "data": []}}
+
+        lesson = store.get("alice", "lesson", "101")
+        store.put("alice", "lesson", "101", {**lesson, "recording_course_id": "c1"})
+        monkeypatch.setattr(app.state.service, "_session", lambda owner: SessionWithoutSummary())
+
+    requests = install_model(monkeypatch, script=lambda *_: ("get_course_outline", {}), script_reviews=True)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"})
+    response = client.post("/api/assistant", json={"scope": "course:c1", "question": "这门课讲了什么"})
+    assert response.status_code == 200, response.text
+    record = response.json()
+    assert record["summary_coverage"] == {"read": 0, "total": 1, "login_required": needs_login}
+    assert record["answer"] == {"sections": [], "insufficient": ""}
+    assert ("登录" in record["coverage_notice"]) is needs_login
+    assert record["progress"]["model_requests"] == len(requests) == 1
+
+
 def test_pi_can_display_the_complete_school_timeline(tmp_path, monkeypatch, enable_pi):
     app = seeded_app(tmp_path)
     database = tmp_path / "replay-index.sqlite3"
