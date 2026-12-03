@@ -47,3 +47,9 @@ Windows 原生版随包保留已解析 NuGet 运行时的许可证及声明。Wi
 ## Arc UI
 
 The course workspace uses MIT-licensed [Arc UI components](https://github.com/kuratlielia/arc-library), copyright (c) 2026 Elia Kuratli. The [license](buaa_agent/static/LICENSE-UIArc.txt) is bundled with the frontend.
+
+## Pi experimental runtime
+
+The optional course-assistant runtime uses [pi-agent-core and pi-ai](https://github.com/earendil-works/pi)
+1.7.0 (MIT), see `pi-runtime/LICENSE`. Dependency versions are locked in `pi-runtime/package-lock.json`.
+The desktop package includes the installed dependencies and their supplied license files.

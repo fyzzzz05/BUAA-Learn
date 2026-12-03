@@ -110,7 +110,7 @@ def install_verified_bundle(app, target, expected_id):
 
 
 def build(stage):
-    for name in ("buaa_agent", "frontend", "desktop"):
+    for name in ("buaa_agent", "frontend", "desktop", "pi-runtime"):
         shutil.copytree(ROOT / name, stage / name, ignore=IGNORED)
     (stage / "scripts").mkdir()
     for name in ("build_desktop_backend.py", "smoke_desktop_backend.py", "smoke_desktop_app.py"):
@@ -122,6 +122,7 @@ def build(stage):
         if not (modules / marker).exists():
             run("npm", "ci", cwd=ROOT / name)
         (stage / name / "node_modules").symlink_to(modules, target_is_directory=True)
+    run("npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", cwd=stage / "pi-runtime")
     run("npm", "run", "build", "--", "--desktop-only", cwd=stage / "frontend")
     env = {**os.environ, "PYTHONPATH": str(stage), "CSC_IDENTITY_AUTO_DISCOVERY": "false"}
     run(sys.executable, "scripts/build_desktop_backend.py", cwd=stage, env=env)

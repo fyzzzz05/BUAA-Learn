@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 import sqlite3
 from collections import Counter
@@ -2530,7 +2531,17 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
         elif platform_answer := platform_lesson_answer(store, owner, turn, effective_question):
             answer = platform_answer
         else:
-            execution = run_model(turn, configuration, effective_question)
+            engine = run_model
+            if (os.environ.get("BUAA_ASSISTANT_ENGINE") == "pi" and body.scope.startswith("lesson:")
+                    and not (attachments or recent or resume_record or checkpoint or turn.replay_window
+                             or turn.avoid_quotes or asks_for_verbatim(effective_question)
+                             or PRACTICE_REQUEST.search(effective_question) or OUTLINE_QUESTION.search(effective_question)
+                             or LESSON_SECTIONS.search(effective_question) or PPT_VERIFICATION.search(effective_question))):
+                from .replay_pi import run_pi
+
+                engine = run_pi
+                trace["engine"] = "pi"
+            execution = engine(turn, configuration, effective_question)
             answer = asyncio.run(run_cancellable(execution, stop) if stop else execution)
             hide = hides_practice_answers(effective_question)
             if hide:
@@ -2563,6 +2574,8 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
                                 "insufficient": "部分练习缺少可核对的资料。" if answer.insufficient else ""}
             record["citations"] = {}
         record["model"] = configuration[1]
+        if "engine" in trace:
+            record["engine"] = trace["engine"]
         if local_reply:
             record["model_info"] = True
         if body.entry_lesson:
@@ -2639,6 +2652,7 @@ def assistant_diagnostics(store, owner):
             "scope": audit.get("scope_label") or audit["scope"],
             "status": status, "elapsed_ms": audit.get("elapsed_ms"),
             "model": audit.get("model"), "provider": audit.get("provider"),
+            **({"engine": audit["engine"]} if "engine" in audit else {}),
             "context_window": audit.get("context_window"),
             "history_turns": audit.get("history_turns", 0),
             "characters": audit.get("characters", 0), "steps": audit.get("steps", []),

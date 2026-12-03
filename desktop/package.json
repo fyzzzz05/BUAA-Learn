@@ -26,7 +26,10 @@
     "productName": "BUAA Learn",
     "directories": { "output": "../dist/desktop", "buildResources": "assets" },
     "files": ["main.cjs", "navigation.cjs", "settings-preload.cjs", "settings.cjs", "updates.cjs", "package.json", "LICENSE", "THIRD_PARTY_NOTICES.md"],
-    "extraResources": [{ "from": "../dist/backend/buaa-backend", "to": "backend", "filter": ["**/*"] }],
+    "extraResources": [
+      { "from": "../dist/backend/buaa-backend", "to": "backend", "filter": ["**/*"] },
+      { "from": "../pi-runtime", "to": "pi-runtime", "filter": ["worker.mjs", "LICENSE", "node_modules/**/*", "!node_modules/.bin"] }
+    ],
     "asar": true,
     "mac": {
       "category": "public.app-category.education",

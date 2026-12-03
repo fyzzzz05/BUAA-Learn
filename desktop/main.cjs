@@ -73,9 +73,16 @@ async function startBackend() {
   const executable = app.isPackaged
     ? path.join(process.resourcesPath, 'backend', exe)
     : path.resolve(__dirname, '../dist/backend/buaa-backend', exe);
+  const piRuntime = process.argv.includes('--pi-assistant') ? {
+    BUAA_ASSISTANT_ENGINE: 'pi',
+    BUAA_PI_NODE: process.execPath,
+    BUAA_PI_NODE_MODE: 'electron',
+    BUAA_PI_WORKER: path.join(app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '..'),
+      'pi-runtime', 'worker.mjs'),
+  } : {};
   backend = spawn(executable, ['--user-data', app.getPath('userData')], {
     cwd: app.getPath('userData'), windowsHide: true,
-    env: { ...process.env, BUAA_DESKTOP_TOKEN: token, PYTHONUNBUFFERED: '1' },
+    env: { ...process.env, ...piRuntime, BUAA_DESKTOP_TOKEN: token, PYTHONUNBUFFERED: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   // Only service diagnostics, never access logs or configuration values.
