@@ -3065,8 +3065,8 @@ def enable_pi(monkeypatch):
     monkeypatch.delenv("BUAA_PI_WORKER", raising=False)
 
 
-@pytest.mark.parametrize("responses,course_entry", [(False, False), (True, False), (False, True)])
-def test_pi_engine_searches_and_only_publishes_verified_citations(tmp_path, monkeypatch, enable_pi, responses, course_entry):
+@pytest.mark.parametrize("responses,course_entry,review", [(False, False, False), (True, False, True), (False, True, False)])
+def test_pi_validates_citations_and_reviews_when_requested(tmp_path, monkeypatch, enable_pi, responses, course_entry, review):
     app = seeded_app(tmp_path)
     if responses:
         app.state.model.configure("https://api.deepseek.com/v1", "deepseek-flash", "fixture-key")
@@ -3083,25 +3083,42 @@ def test_pi_engine_searches_and_only_publishes_verified_citations(tmp_path, monk
             return name, {"sections": [{"text": "不应公开的回答", "evidence_ids": ["E99"]}], "insufficient": ""}
         if step == 3:
             assert "只能引用本轮" in json.dumps(messages, ensure_ascii=False)
-            return name, {"sections": [{"text": "交通信号用于组织车流。", "evidence_ids": ["E1"]}], "insufficient": ""}
-        assert step == 4 and name == "review_evidence"
-        assert '不应公开的回答' not in json.dumps(messages, ensure_ascii=False)
+            return name, {
+                "sections": [{"text": "交通信号用于组织车流。", "evidence_ids": ["E1"]}],
+                "insufficient": "", "review_evidence": review,
+            }
+        if step == 4 and review:
+            assert name == "review_evidence"
+            assert "交通信号用于组织车流。" in json.dumps(messages, ensure_ascii=False)
+            assert "不应公开的回答" not in json.dumps(messages, ensure_ascii=False)
+            return name, {"unverified_sections": [{"section": 1, "reason": "请明确说明根据字幕。"}]}
+        if step == 5 and review:
+            assert "出处核对未通过" in json.dumps(messages, ensure_ascii=False)
+            return name, {
+                "sections": [{"text": "字幕提到交通信号用于组织车流。", "evidence_ids": ["E1"]}],
+                "insufficient": "",
+            }
+        assert step == 6 and review and name == "review_evidence"
         return name, {"answer_complete": True}
 
     requests = install_model(monkeypatch, script=script, script_reviews=True, responses=responses)
     client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"})
     body = {"scope": "course:c1", "entry_lesson": "101"} if course_entry else {"scope": "lesson:101"}
-    response = client.post("/api/assistant", json={**body, "question": "交通信号起什么作用？"})
+    question = "交通信号起什么作用？请核对出处。" if review else "交通信号起什么作用？"
+    response = client.post("/api/assistant", json={**body, "question": question})
     assert response.status_code == 200, response.text
     record = response.json()
-    assert record["answer"]["sections"][0]["text"] == "交通信号用于组织车流。"
+    expected = "字幕提到交通信号用于组织车流。" if review else "交通信号用于组织车流。"
+    assert record["answer"]["sections"][0]["text"] == expected
+    assert "review_evidence" not in record["answer"]
     assert list(record["citations"]) == ["E1"]
     assert record["citations"]["E1"]["lesson_id"] == "101"
     assert record["steps"][0]["parameters"]["query"] == "交通信号"
     trace = app.state.store.get("alice", "replay_request", record["id"])
     assert trace["engine"] == "pi"
-    assert [item["phase"] for item in trace["model_requests"]] == ["answer"] * (3 + int(course_entry)) + ["review"]
-    assert len(requests) == 4 + int(course_entry)
+    phases = ["answer"] * (3 + int(course_entry)) + (["review", "answer", "review"] if review else [])
+    assert [item["phase"] for item in trace["model_requests"]] == phases
+    assert len(requests) == len(phases)
 
 
 def test_pi_course_scope_keeps_the_entry_as_a_hint_for_cross_lesson_followup(tmp_path, monkeypatch, enable_pi):
@@ -3260,6 +3277,7 @@ def test_pi_course_overview_only_fetches_school_summaries_without_an_index(tmp_p
     assert response.status_code == 200, response.text
     record = response.json()
     assert len(requests) == 3 and record["engine"] == "pi"
+    assert record["progress"]["model_requests"] == 3 and record["progress"]["review_requests"] == 0
     assert [step["tool"] for step in record["steps"]] == ["course_summaries", "course_summaries"]
     assert record["summary_coverage"] == {"read": 8, "total": 9, "login_required": False}
     assert record["progress"]["status"] == "partial"
