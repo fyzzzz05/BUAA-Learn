@@ -3051,19 +3051,23 @@ def test_model_can_request_scoped_materials_and_user_can_decline(tmp_path, monke
     assert not app.state.store.list("alice", "job")
 
 
-@pytest.mark.parametrize("responses,course_entry", [(False, False), (True, False), (False, True)])
-def test_pi_engine_searches_and_only_publishes_verified_citations(tmp_path, monkeypatch, responses, course_entry):
+@pytest.fixture
+def enable_pi(monkeypatch):
     import shutil
     from pathlib import Path
 
     runtime = Path(__file__).resolve().parents[1] / "pi-runtime"
     if not shutil.which("node") or not (runtime / "node_modules/@earendil-works/pi-agent-core").exists():
         pytest.skip("Run npm ci --prefix pi-runtime to enable the Pi integration test")
-    app = seeded_app(tmp_path)
     monkeypatch.setenv("BUAA_ASSISTANT_ENGINE", "pi")
     monkeypatch.delenv("BUAA_PI_NODE", raising=False)
     monkeypatch.delenv("BUAA_PI_NODE_MODE", raising=False)
     monkeypatch.delenv("BUAA_PI_WORKER", raising=False)
+
+
+@pytest.mark.parametrize("responses,course_entry", [(False, False), (True, False), (False, True)])
+def test_pi_engine_searches_and_only_publishes_verified_citations(tmp_path, monkeypatch, enable_pi, responses, course_entry):
+    app = seeded_app(tmp_path)
     if responses:
         app.state.model.configure("https://api.deepseek.com/v1", "deepseek-flash", "fixture-key")
 
@@ -3081,8 +3085,7 @@ def test_pi_engine_searches_and_only_publishes_verified_citations(tmp_path, monk
         assert '不应公开的回答' not in json.dumps(messages, ensure_ascii=False)
         return name, {"answer_complete": True}
 
-    requests = install_model(monkeypatch, script=script, script_reviews=True, responses=responses,
-                             route="single_lesson")
+    requests = install_model(monkeypatch, script=script, script_reviews=True, responses=responses)
     client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"})
     body = {"scope": "course:c1", "entry_lesson": "101"} if course_entry else {"scope": "lesson:101"}
     response = client.post("/api/assistant", json={**body, "question": "交通信号起什么作用？"})
@@ -3094,21 +3097,144 @@ def test_pi_engine_searches_and_only_publishes_verified_citations(tmp_path, monk
     assert record["steps"][0]["parameters"]["query"] == "交通信号"
     trace = app.state.store.get("alice", "replay_request", record["id"])
     assert trace["engine"] == "pi"
-    assert [item["phase"] for item in trace["model_requests"]] == (["routing"] if course_entry else []) + [
+    assert [item["phase"] for item in trace["model_requests"]] == [
         "answer", "answer", "answer", "review",
     ]
     assert len(requests) == 4
 
 
-def test_pi_background_run_can_cancel_during_a_provider_request(tmp_path, monkeypatch):
-    import shutil
-    from pathlib import Path
-
-    runtime = Path(__file__).resolve().parents[1] / "pi-runtime"
-    if not shutil.which("node") or not (runtime / "node_modules/@earendil-works/pi-agent-core").exists():
-        pytest.skip("Run npm ci --prefix pi-runtime to enable the Pi integration test")
+def test_pi_course_scope_keeps_the_entry_as_a_hint_for_cross_lesson_followup(tmp_path, monkeypatch, enable_pi):
     app = seeded_app(tmp_path)
-    monkeypatch.setenv("BUAA_ASSISTANT_ENGINE", "pi")
+    seed_other_lessons(app, tmp_path)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"})
+    body = {"scope": "course:c1", "entry_lesson": "101", "conversation": "a" * 36}
+    install_model(monkeypatch)
+    first_question = "交通信号起什么作用？"
+    initial = client.post("/api/assistant", json={**body, "question": first_question})
+    assert initial.status_code == 200, initial.text
+    followup = "别只看课末，概括整门课，再补充 00:12 的例子。"
+
+    def script(step, name, request):
+        messages = request["messages"]
+        prompt, = [json.loads(item["content"]) for item in messages if item.get("role") == "user"]
+        assert prompt["scope"]["type"] == "course" and prompt["scope"]["indexed_lessons"] == 2
+        assert prompt["scope"]["unindexed_lessons"] == 1 and prompt["replay_window"] is None
+        assert prompt["current_lesson"]["id"] == "101"
+        assert prompt["question"] == replay_assistant.clean_text(followup)
+        previous, = prompt["recent_turns"]
+        assert previous["question"] == replay_assistant.clean_text(first_question)
+        assert previous["references"][0]["lesson_id"] == "101"
+        if step == 1:
+            return "get_course_outline", {}
+        if step == 2:
+            return "get_transcript", {"lesson_id": "103", "start": 0, "end": 5}
+        if step == 3:
+            sources = [source for item in messages if item.get("role") == "tool"
+                       for source in json.loads(item["content"]).get("replay_evidence", [])]
+            by_lesson = {source["lesson_id"]: source["id"] for source in sources}
+            assert set(by_lesson) == {"101", "103"}
+            return name, {"sections": [
+                {"text": "课堂介绍了交通信号如何组织车流。", "evidence_ids": [by_lesson["101"]]},
+                {"text": "路口规划要求为行人过街预留空间。", "evidence_ids": [by_lesson["103"]]},
+            ], "insufficient": ""}
+
+    install_model(monkeypatch, script=script)
+    response = client.post("/api/assistant", json={**body, "question": followup})
+    assert response.status_code == 200, response.text
+    record = response.json()
+    assert record["engine"] == "pi"
+    assert {source["lesson_id"] for source in record["citations"].values()} == {"101", "103"}
+    assert [step["tool"] for step in record["steps"]] == ["course_outline", "transcript"]
+    invalid = client.post("/api/assistant", json={**body, "entry_lesson": "102", "question": followup})
+    assert invalid.status_code == 400
+
+
+def test_pi_can_use_ppt_and_attachments_within_a_selected_replay_range(tmp_path, monkeypatch, enable_pi):
+    app = seeded_app(tmp_path)
+    with closing(writable_index(tmp_path / "replay-index.sqlite3")) as db, db:
+        db.execute("UPDATE captures SET ocr='信号灯有不同相位。' WHERE lesson='101'")
+    replay_range = {"start": 1, "end": 4}
+    note = "复习笔记也记录了信号灯的相位。"
+
+    def script(step, name, request):
+        messages = request["messages"]
+        prompt, = [json.loads(item["content"]) for item in messages if item.get("role") == "user"]
+        assert prompt["scope"]["lesson"]["id"] == "101"
+        assert prompt["replay_window"] == {**replay_range, "strict": True}
+        if step == 1:
+            assert prompt["attachments"] == [{"id": "A1", "name": "笔记.txt"}]
+            assert note not in json.dumps(messages, ensure_ascii=False)
+            return "get_ppt_at", {"lesson_id": "101", "time": 0}
+        if step == 2:
+            assert "指定的回放时间" in messages[-1]["content"]
+            return "get_ppt_at", {"lesson_id": "101", "time": 2}
+        if step == 3:
+            return "read_attachment", {"attachment_id": "A1"}
+        return name, {"sections": [
+            {"text": "课件和笔记都提到了信号灯的相位。", "evidence_ids": ["E1", "E2"]},
+        ], "insufficient": ""}
+
+    install_model(monkeypatch, script=script)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"})
+    response = client.post("/api/assistant", json={
+        "scope": "lesson:101", "question": "结合这段 PPT 和笔记，说说它们讲了什么。",
+        "replay_range": replay_range, "attachments": [{"name": "笔记.txt", "data": b64encode(note.encode()).decode()}],
+    })
+    assert response.status_code == 200, response.text
+    record = response.json()
+    assert record["engine"] == "pi" and record["replay_range"] == replay_range
+    assert record["citations"]["E1"]["type"] == "ppt_ocr" and record["citations"]["E1"]["start"] == 1
+    assert record["citations"]["E2"]["type"] == "attachment"
+
+
+def test_pi_can_display_the_complete_school_timeline(tmp_path, monkeypatch, enable_pi):
+    app = seeded_app(tmp_path)
+    database = tmp_path / "replay-index.sqlite3"
+    import_lesson(database, "101", [{"id": "cue", "start": 1, "end": 4, "text": "课堂原始字幕。"}], 6000)
+    store = app.state.store
+    store.put("alice", "materials", "101", {"platform_chapters": [
+        {"start": 100 * i, "end": 100 * i + 20, "title": f"第{i + 1}段", "summary": f"内容{i + 1}。"}
+        for i in range(28)
+    ]})
+    requests = install_model(monkeypatch, script=lambda *_: ("show_platform_timeline", {"lesson_id": "101"}))
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"})
+    response = client.post("/api/assistant", json={
+        "scope": "course:c1", "entry_lesson": "101", "question": "查看学校的段落总结",
+    })
+    assert response.status_code == 200, response.text
+    record = response.json()
+    assert record["engine"] == "pi"
+    assert len(requests) == 1
+    assert len(record["lesson_sections"]) == len(record["answer"]["sections"]) == 28
+    assert record["citations"]["E28"]["start"] == 2700
+
+
+def test_pi_practice_tool_controls_hidden_answers(tmp_path, monkeypatch, enable_pi):
+    app = seeded_app(tmp_path)
+    solution = "交通信号用于组织车流。"
+
+    def script(step, name, request):
+        if step == 1:
+            return "get_transcript", {"lesson_id": "101", "start": 0, "end": 5}
+        return "submit_practice", {
+            "sections": [{"question": "交通信号有什么作用？", "answer": solution, "evidence_ids": ["E1"]}],
+            "insufficient": "", "hide_answers": True,
+        }
+
+    requests = install_model(monkeypatch, script=script)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"})
+    body = {"scope": "lesson:101", "conversation": "b" * 36}
+    quiz = client.post("/api/assistant", json={**body, "question": "考我一下，答案下一轮揭晓。"})
+    assert quiz.status_code == 200, quiz.text
+    assert quiz.json()["practice_answers_hidden"] and not quiz.json()["citations"]
+    assert solution not in quiz.text and quiz.json()["engine"] == "pi"
+    revealed = client.post("/api/assistant", json={**body, "question": "显示答案"})
+    assert revealed.status_code == 200, revealed.text
+    assert solution in revealed.json()["answer"]["sections"][0]["text"] and len(requests) == 2
+
+
+def test_pi_background_run_can_cancel_during_a_provider_request(tmp_path, monkeypatch, enable_pi):
+    app = seeded_app(tmp_path)
     install_model(monkeypatch, stall_after_evidence=True)
     body = {"scope": "lesson:101", "question": "交通信号的作用是什么？", "request_id": "f" * 32}
     path = "/api/assistant/runs/" + body["request_id"]
