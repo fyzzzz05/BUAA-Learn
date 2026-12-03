@@ -51,3 +51,17 @@ macOS 关闭窗口后应用仍运行，自动化可继续；使用菜单退出�
 当前构建未配置 Apple Developer ID、公证或 Windows 代码签名证书，属于未签名测试版。系统可能显示来源或信誉提示；面向广泛分发前需要维护者配置自己的签名身份。在 **模型与设置 → 应用更新** 手动检查 GitHub Releases 的对应平台安装包。应用校验 SHA-256 后，Windows 可退出并启动安装程序，macOS 可退出并打开 DMG，随后在 Finder 中替换应用。卸载默认保留本机学习数据。
 
 macOS 的最低系统要求由 Electron 及随附 Chromium 决定；构建与冒烟测试不等同于每个系统版本的实机兼容测试。Windows 暂提供 x64，暂不提供 Windows ARM64 原生包。
+
+## 试用 Pi 学习助手
+
+退出正在运行的桌面应用，然后在 macOS 终端启动：
+
+```sh
+open -a "BUAA Learn" --args --pi-assistant
+```
+
+Windows Electron 版可在可执行文件后追加 `--pi-assistant`。从课次详情点「向学习助手提问」，在新对话中问一个可以用课堂字幕回答的问题。Pi 会搜索并提交有出处的回答，工具参数和引用沿用现有界面。通过现有「模型与设置」配置模型即可。
+
+首阶段试用覆盖单讲字幕问答。多讲、追问、附件、显式回放时段、课件、提纲、小测和审批仍走原有入口。退出应用后普通启动即可恢复默认引擎。
+
+运行源码时，可先执行 `npm ci --prefix pi-runtime --ignore-scripts`，再为 Python 服务设置 `BUAA_ASSISTANT_ENGINE=pi`。

@@ -3049,3 +3049,91 @@ def test_model_can_request_scoped_materials_and_user_can_decline(tmp_path, monke
     assert client.post(path, json={"approve": False}).json()["material_request"]["status"] == "declined"
     assert client.post(path, json={"approve": True}).json()["material_request"]["status"] == "declined"
     assert not app.state.store.list("alice", "job")
+
+
+@pytest.mark.parametrize("responses,course_entry", [(False, False), (True, False), (False, True)])
+def test_pi_engine_searches_and_only_publishes_verified_citations(tmp_path, monkeypatch, responses, course_entry):
+    import shutil
+    from pathlib import Path
+
+    runtime = Path(__file__).resolve().parents[1] / "pi-runtime"
+    if not shutil.which("node") or not (runtime / "node_modules/@earendil-works/pi-agent-core").exists():
+        pytest.skip("Run npm ci --prefix pi-runtime to enable the Pi integration test")
+    app = seeded_app(tmp_path)
+    monkeypatch.setenv("BUAA_ASSISTANT_ENGINE", "pi")
+    monkeypatch.delenv("BUAA_PI_NODE", raising=False)
+    monkeypatch.delenv("BUAA_PI_NODE_MODE", raising=False)
+    monkeypatch.delenv("BUAA_PI_WORKER", raising=False)
+    if responses:
+        app.state.model.configure("https://api.deepseek.com/v1", "deepseek-flash", "fixture-key")
+
+    def script(step, name, request):
+        messages = request.get("input", request.get("messages"))
+        if step == 1:
+            assert name == "submit_answer"
+            return "search_lesson", {"query": "交通信号", "read_matches": True}
+        if step == 2:
+            return name, {"sections": [{"text": "不应公开的回答", "evidence_ids": ["E99"]}], "insufficient": ""}
+        if step == 3:
+            assert "只能引用本轮" in json.dumps(messages, ensure_ascii=False)
+            return name, {"sections": [{"text": "交通信号用于组织车流。", "evidence_ids": ["E1"]}], "insufficient": ""}
+        assert step == 4 and name == "review_evidence"
+        assert '不应公开的回答' not in json.dumps(messages, ensure_ascii=False)
+        return name, {"answer_complete": True}
+
+    requests = install_model(monkeypatch, script=script, script_reviews=True, responses=responses,
+                             route="single_lesson")
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"})
+    body = {"scope": "course:c1", "entry_lesson": "101"} if course_entry else {"scope": "lesson:101"}
+    response = client.post("/api/assistant", json={**body, "question": "交通信号起什么作用？"})
+    assert response.status_code == 200, response.text
+    record = response.json()
+    assert record["answer"]["sections"][0]["text"] == "交通信号用于组织车流。"
+    assert list(record["citations"]) == ["E1"]
+    assert record["citations"]["E1"]["lesson_id"] == "101"
+    assert record["steps"][0]["parameters"]["query"] == "交通信号"
+    trace = app.state.store.get("alice", "replay_request", record["id"])
+    assert trace["engine"] == "pi"
+    assert [item["phase"] for item in trace["model_requests"]] == (["routing"] if course_entry else []) + [
+        "answer", "answer", "answer", "review",
+    ]
+    assert len(requests) == 4
+
+
+def test_pi_background_run_can_cancel_during_a_provider_request(tmp_path, monkeypatch):
+    import shutil
+    from pathlib import Path
+
+    runtime = Path(__file__).resolve().parents[1] / "pi-runtime"
+    if not shutil.which("node") or not (runtime / "node_modules/@earendil-works/pi-agent-core").exists():
+        pytest.skip("Run npm ci --prefix pi-runtime to enable the Pi integration test")
+    app = seeded_app(tmp_path)
+    monkeypatch.setenv("BUAA_ASSISTANT_ENGINE", "pi")
+    install_model(monkeypatch, stall_after_evidence=True)
+    body = {"scope": "lesson:101", "question": "交通信号的作用是什么？", "request_id": "f" * 32}
+    path = "/api/assistant/runs/" + body["request_id"]
+    with TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"}) as client:
+        assert client.post("/api/assistant/runs", json=body).status_code == 202
+        wait_for_assistant_run(client, path, lambda run: run.get("progress", {}).get("model_requests") == 3)
+        client.post(path + "/cancel").raise_for_status()
+        cancelled = wait_for_assistant_run(client, path, lambda run: run["status"] == "cancelled")
+        assert "result" not in cancelled
+    trace = app.state.store.get("alice", "replay_request", body["request_id"])
+    assert trace["engine"] == "pi" and trace["status"] == "cancelled"
+
+
+def test_pi_worker_exit_reports_an_error_without_running_the_old_engine(tmp_path, monkeypatch):
+    import shutil
+
+    if not shutil.which("node"):
+        pytest.skip("Node is required to exercise worker exit")
+    app = seeded_app(tmp_path)
+    worker = tmp_path / "exit.mjs"
+    worker.write_text("process.exit(1);\n")
+    monkeypatch.setenv("BUAA_PI_WORKER", str(worker))
+    monkeypatch.setenv("BUAA_ASSISTANT_ENGINE", "pi")
+    requests = install_model(monkeypatch)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-BUAA-Local": "1"})
+    response = client.post("/api/assistant", json={"scope": "lesson:101", "question": "交通信号起什么作用？"})
+    assert response.status_code == 400 and "Pi" in response.json()["detail"]
+    assert requests == []

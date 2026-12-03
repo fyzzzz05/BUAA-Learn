@@ -13,6 +13,12 @@ if sys.platform == "darwin":
     executable = root / "dist/desktop" / folder / "BUAA Learn.app/Contents/MacOS/BUAA Learn"
 else:
     executable = root / "dist/desktop/win-unpacked/BUAA Learn.exe"
+resources = executable.parent.parent / "Resources" if sys.platform == "darwin" else executable.parent / "resources"
+worker = subprocess.run([str(executable), str(resources / "pi-runtime/worker.mjs"), "--check"],
+                        env={**os.environ, "ELECTRON_RUN_AS_NODE": "1"}, capture_output=True, text=True, timeout=15)
+if worker.returncode or "BUAA_PI_WORKER_OK" not in worker.stdout:
+    raise SystemExit("Packaged Pi worker could not start: " + worker.stderr)
+print(worker.stdout.strip())
 with tempfile.TemporaryDirectory(prefix="buaa-app-test-") as directory:
     env = {k: v for k, v in os.environ.items() if not k.startswith("BUAA_")}
     env.update(BUAA_SMOKE_USER_DATA=directory,
