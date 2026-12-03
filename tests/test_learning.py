@@ -9,7 +9,8 @@ from buaa_agent.learning import (
     grounded_points,
     task_records,
 )
-from buaa_agent.materials import coverage, parse_segments
+from buaa_agent.materials import coverage, load_materials, parse_segments
+from buaa_agent.portal import PortalError
 
 
 def chapter_payload(summary="摘要", **kwargs):
@@ -33,6 +34,44 @@ def test_missing_or_invalid_asr_does_not_become_a_fake_transcript():
     ]}]})
     assert len(result) == 1
     assert result[0]["text"] == "A valid sentence"
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_materials_fetch_school_chapters_as_optional_timed_data(unavailable):
+    class Session:
+        def classroom(self, path, params, host=None, *, timeout=None):
+            if path.endswith("get-sub-info"):
+                return {"code": 0, "data": {"resource_guid": "fixture", "duration": 200}}
+            if path.endswith("search-trans-result"):
+                return {"code": 0, "list": [{"all_content": [
+                    {"BeginSec": 1, "EndSec": 3, "Text": "课堂字幕。"},
+                ]}]}
+            if path.endswith("search-ppt"):
+                return {"code": 0, "list": [], "total": 0}
+            assert path == "/courseapi/v2/intelligent-summary/detail"
+            assert params == {"sub_id": "101", "resource_guid": "fixture"} and timeout == 5
+            if unavailable:
+                raise PortalError("暂时无法读取学校的智能摘要")
+            return {"success": True, "result": {"code": 200, "data": [
+                {"type": "Asr", "content": []},
+                {"type": "AutoChapters", "content": [
+                    {"start": 141_000, "end": 219_000, "headline": "第二个主题", "summary": "第二段摘要。"},
+                    {"start": 2_000, "end": 8_500, "headline": "第一个主题", "summary": "第一段摘要。"},
+                    {"start": 2_000, "end": 8_500, "headline": "重复主题", "summary": "重复摘要。"},
+                    {"start": 10_000, "end": 9_000, "headline": "无效范围", "summary": "忽略。"},
+                    {"start": 10_000, "end": 12_000, "headline": "  ", "summary": "忽略。"},
+                ]},
+            ]}}
+
+    material = load_materials(Session(), {"id": "101", "recording_course_id": "c1"})
+    assert material["segments"] == [{"id": "s0", "start": 1.0, "end": 3.0, "text": "课堂字幕。"}]
+    if unavailable:
+        assert "platform_chapters" not in material
+    else:
+        assert material["platform_chapters"] == [
+            {"start": 2, "end": 8.5, "title": "第一个主题", "summary": "第一段摘要。"},
+            {"start": 141, "end": 200, "title": "第二个主题", "summary": "第二段摘要。"},
+        ]
 
 
 def test_all_segments_are_analyzed_without_truncating_the_lesson():

@@ -1,5 +1,6 @@
 import {mountNavigation, mountTaskProgress} from "/navigation.js";
 import {createArcControls, mountAutomations, mountCourseWorkspace, mountDesktopSettings} from "/course-workspace.js";
+import {mountReplayAssistant, mountReplayDiagnostics, renderSectionTimeline} from "/replay-assistant.js";
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const enc = encodeURIComponent;
@@ -12,6 +13,7 @@ let pendingJobResult = null;
 let automationDraft = null, automationHandle = null;
 let courseWorkspace, desktopSettingsHandle;
 let timelineHandle = null;
+let assistantHandle, assistantKey, diagnosticsHandle;
 const arc=createArcControls();
 let connectionHTML, jobDisplayKey;
 const navigation=mountNavigation($('#navigation-root'),$('#navigation-trigger'));
@@ -48,8 +50,16 @@ function toast(message) {
 }
 function route() {
   const parts = location.hash.replace(/^#\/?/,'').split('/').map(decodeURIComponent);
-  const page = ['courses','course','tasks','automations','settings','jobs'].includes(parts[0]) ? parts[0] : 'timetable';
-  return {page,course:parts[1],lesson:parts[2]==='lesson'?parts[3]:null};
+  const page = ['assistant','courses','course','tasks','automations','settings','jobs'].includes(parts[0]) ? parts[0] : 'timetable';
+  const lesson=parts[2]==='lesson'?parts[3]:null;
+  const [start,end]=parts.slice(5,7).map(Number);
+  const replayRange=page==='assistant'&&lesson&&parts[4]==='range'&&parts[5]&&parts[6]
+    &&Number.isFinite(start)&&Number.isFinite(end)&&start>=0&&end>start?{start,end}:null;
+  return {page,course:parts[1],lesson,replayRange};
+}
+function assistantLessonHref(scope, lesson, replayRange) {
+  const lessonPath=`#/assistant/${enc(scope)}/lesson/${enc(lesson)}`;
+  return replayRange?`${lessonPath}/range/${replayRange.start}/${replayRange.end}`:lessonPath;
 }
 function arcSlot(kind, attributes, className='', tag='div') {
   const data=Object.entries(attributes).map(([name,value])=>` data-${name==='action'?'command':name}="${esc(value)}"`).join('');
@@ -88,7 +98,9 @@ function readerPosition() {
 }
 function readerTabs() {
   const m=currentLesson.materials;
-  return [['analysis','学习笔记'],['transcript',`课堂文本${m?' '+m.segments.length:''}`],['slides',`PPT 截图${m?' '+m.slides.length:''}`],['quality','材料情况']];
+  return [['analysis','学习笔记'],
+    ...(m?.platform_chapters?.length?[['platform','学校段落总结']]:[]),
+    ['transcript',`课堂文本${m?' '+m.segments.length:''}`],['slides',`PPT 截图${m?' '+m.slides.length:''}`],['quality','材料情况']];
 }
 function setReaderBody(html){timelineHandle?.unmount();timelineHandle=null;arc.replace($('#reader-body'),html);}
 function restoreReaderPosition(position) {
@@ -113,13 +125,16 @@ function openReader(tab, trigger, focusVisible) {
     readerReturnFocusVisible=focusVisible??readerReturnFocus?.matches(':focus-visible');
   }
   const saved=readMemory(memoryKey());
-  readerMemoryKey=memoryKey();readerLesson=currentLesson.lesson.id;readerTab=tab||saved.tab||'analysis';
+  const tabs=readerTabs(), selected=tab||saved.tab;
+  readerMemoryKey=memoryKey();readerLesson=currentLesson.lesson.id;
+  readerTab=tabs.some(([value])=>value===selected)?selected:'analysis';
   const position=saved[readerTab]||{};readerSearch=position.search||'';readerRange=position.range||null;
   $('#reader-course').textContent=currentCourse.course.name;
   $('#reader-title').textContent=currentLesson.lesson.title;
-  arc.readerTabs($('#reader-tabs'),readerTabs(),readerTab,openReader);
+  arc.readerTabs($('#reader-tabs'),tabs,readerTab,openReader);
   $('#reader-body').setAttribute('aria-labelledby',`reader-tab-${readerTab}`);
-  setReaderBody(readerTab==='analysis'?analysisView():readerTab==='transcript'?transcriptView():readerTab==='slides'?slidesView():qualityView());
+  const views={analysis:analysisView,platform:platformChapterView,transcript:transcriptView,slides:slidesView,quality:qualityView};
+  setReaderBody(views[readerTab]());
   if(readerTab==='transcript'&&$('#transcript-search')){
     $('#transcript-search').value=readerSearch;
     $('#transcript-rows').innerHTML=transcriptRows(visibleTranscript());
@@ -160,7 +175,7 @@ function renderJobs() {
   const running=['queued','running'].includes(job.status), p=job.progress;
   const lesson=currentLesson?.lesson.id===job.target?currentLesson.lesson:null;
   const course=state.courses.find(c=>c.id===job.target||c.id===lesson?.course_id);
-  const labels={'slides-pdf':'导出去重 PDF',schedule:'更新课表',timetable:'同步学期课表',analyze:'课堂分析',materials:'获取材料',sync:'同步课程',recordings:'同步最新回放',course:'同步课次',automation:'课程自动化'};
+  const labels={'slides-pdf':'导出去重 PDF',schedule:'更新课表',timetable:'同步学期课表',analyze:'课堂分析',materials:'获取材料',sync:'同步课程',recordings:'同步最新回放',course:'同步课次',automation:'课程自动化','replay-index':'整理学习助手索引','assistant-materials':'补取资料并回答'};
   const strip=`<div class="job-bar ${running?'':recentSuccess?'job-completed':'job-failed'}"><div class="job-detail"><strong>${running?'<span class="spinner" aria-hidden="true"></span>':''}${esc(labels[job.kind]||'学习任务')}${job.course_name||course?' · '+esc(job.course_name||course.name):''}</strong><span>${esc(job.message)}</span></div><div class="job-progress">${running?'<div data-task-progress></div>':recentSuccess?'<span>已完成</span>':smallAction('重试','retry-job',job.id)}<a href="#/jobs">查看任务${active.length>1?' · '+active.length+' 项':''}</a></div></div>`;
   arc.replace($('#job-strip'),strip);
   arc.replace($('#reader-job'),strip);
@@ -169,22 +184,34 @@ function renderJobs() {
 function renderShell() {
   const r = route();
   document.querySelectorAll('[data-nav]').forEach(a=>{const active=a.dataset.nav===(r.page==='course'?'courses':r.page);a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
-  const title = {timetable:'课程表',courses:'本学期课程',tasks:'作业与事项',automations:'课程自动化',settings:'模型与设置',jobs:'任务状态',course:currentCourse?.course?.name || '课程学习'}[r.page] || '课程表';
+  const title = {timetable:'课程表',assistant:'学习助手',courses:'本学期课程',tasks:'作业与事项',automations:'课程自动化',settings:'模型与设置',jobs:'任务状态',course:currentCourse?.course?.name || '课程学习'}[r.page] || '课程表';
   $('#breadcrumb').textContent = title;
+  document.body.classList.toggle('assistant-route',r.page==='assistant');
   const a = state.auth;
   const nextConnection = button(a.state==='waiting'?'登录中…':a.logged_in?'断开连接':'SSO 登录',a.logged_in?'logout':'login','','',a.state==='waiting'?'disabled':'');
   if(nextConnection!==connectionHTML){arc.replace($('#connection'),nextConnection);connectionHTML=nextConnection;}
 
   const recent=JSON.parse(localStorage.getItem('buaa-recent-courses')||'[]').map(id=>state.courses.find(c=>c.id===id)).filter(Boolean).slice(0,5);
   navigation.update({page:r.page==='course'?'courses':r.page,name:a.profile.name||'个人学习空间',recent,count:state.tasks.filter(x=>!x.done).length});
+  if(r.page==='assistant'&&assistantHandle){
+    assistantHandle.setModelReady(state.model.ready);
+    const latest=state.jobs.find(job=>job.status==='completed'&&['materials','automation','replay-index'].includes(job.kind));
+    assistantHandle.setIndexRevision(latest?.id||'');
+  }
 
   renderJobs();
 }
 function renderMain(html) {
+  assistantHandle?.unmount();assistantHandle=null;assistantKey=null;
+  diagnosticsHandle?.unmount();diagnosticsHandle=null;
   automationHandle?.unmount();automationHandle=null;
   courseWorkspace?.unmount();courseWorkspace=null;
   desktopSettingsHandle?.unmount();desktopSettingsHandle=null;
   arc.replace($('#main'),html);
+  const diagnosticsRoot=$('#replay-diagnostics');
+  if(diagnosticsRoot)diagnosticsHandle=mountReplayDiagnostics(
+    diagnosticsRoot,{api,owner:state.auth.profile.owner},
+  );
   const settingsRoot=$('#desktop-settings');
   if(settingsRoot)desktopSettingsHandle=mountDesktopSettings(settingsRoot);
   const automationEl=$('#automation-course-list');
@@ -241,12 +268,21 @@ function analysisView() {
   if (!a.timeline_version) return empty('这份笔记尚无课堂时间轴','',button('重新分析','analyze',currentLesson.lesson.id,true));
   return `${a.timeline_status==='partial'?alert('部分时间段尚未整理完成'):''}${timelineView()}`;
 }
+function platformChapterView() {
+  const rows=currentLesson.materials.platform_chapters.map(({start,end,title,summary}, index)=>{
+    const range=`${clock(start)}–${clock(end)}`;
+    return {title,summary,anchor:`chapter-${start}-${end}`,
+      timestamp:`<button type="button" class="replay-section-time" data-action="platform-range" data-id="${index}"
+        aria-label="${range}，查看课堂原文">${range}</button>`};
+  });
+  return renderSectionTimeline(rows,'智学北航段落总结');
+}
 function transcriptDownload() {
   if(!currentLesson.materials?.segments?.length)return '';
   return `<a class="button" href="/api/lessons/${enc(currentLesson.lesson.id)}/transcript.txt" download>导出课堂文本</a>`;
 }
 function sourceVideo() {
-  const start=transcriptRange()[0]?.start;
+  const start=readerRange?.start??transcriptRange()[0]?.start;
   if(!readerRange||!Number.isFinite(start)||start<0)return null;
   const videos=(currentLesson.materials?.videos||[]).filter(video=>{
     try {
@@ -287,23 +323,41 @@ function playSourceVideo() {
 function transcriptView() {
   const m=currentLesson.materials;
   if (!m&&!currentLesson.analysis?.evidence) return materialEmpty();
-  const range=readerRange?transcriptRange():[];
-  return `<div class="inline-heading"><h3>原始识别文本</h3>${arcSlot('input',{id:'transcript-search',label:'查找课堂原话',placeholder:'查找课堂原话',type:'search',value:readerSearch},'reader-arc-search')}${transcriptDownload()}</div>${readerRange?`<div class="transcript-range notice"><span>当前原文范围：${range.length?clock(range[0].start)+'–'+clock(Math.max(...range.map(s=>s.end))):'来源暂不可用'}</span><div class="actions">${sourceVideo()?button(`从 ${clock(range[0].start)} 播放回放`,'play-source-video') :''}${button('显示全部文本','clear-source-range')}</div></div><div id="source-video"></div>`:''}<div id="transcript-rows">${transcriptRows(visibleTranscript())}</div>`;
+  const rows=transcriptRange();
+  const playback=readerRange&&sourceVideo();
+  const timed=Number.isFinite(readerRange?.start);
+  const rangeLabel=timed?`${clock(readerRange.start)}–${clock(readerRange.end)}`
+    :readerRange&&rows.length?`${clock(rows[0].start)}–${clock(Math.max(...rows.map(s=>s.end)))}`:'来源暂不可用';
+  const lesson=currentLesson.lesson;
+  const askHref=timed?assistantLessonHref('course:'+lesson.course_id,lesson.id,readerRange):'';
+  return `<div class="inline-heading"><h3>原始识别文本</h3>${arcSlot('input',{id:'transcript-search',label:'查找课堂原话',placeholder:'查找课堂原话',type:'search',value:readerSearch},'reader-arc-search')}${transcriptDownload()}</div>
+    ${readerRange?`<div class="transcript-range notice"><span>当前原文范围：${rangeLabel}</span><div class="actions">
+      ${playback?button(`从 ${clock(playback.start)} 播放回放`,'play-source-video'):''}${button('显示全部文本','clear-source-range')}
+      ${askHref?`<a class="button" href="${esc(askHref)}">问这一段</a>`:''}
+    </div></div><div id="source-video"></div>`:''}
+    <div id="transcript-rows">${transcriptRows(rows.filter(matchesReaderSearch))}</div>`;
 }
 function transcriptRange() {
+  if(Number.isFinite(readerRange?.start)){
+    const {start,end}=readerRange;
+    return (currentLesson.materials?.segments||[]).filter(cue=>cue.start<end&&cue.end>start);
+  }
   const rows=readerRange&&currentLesson.analysis?.evidence?Object.values(currentLesson.analysis.evidence):currentLesson.materials?.segments||Object.values(currentLesson.analysis?.evidence||{});
   if(!readerRange)return rows;
   const first=rows.findIndex(s=>s.id===readerRange.start_id), last=rows.findIndex(s=>s.id===readerRange.end_id);
   return first>=0&&last>=first?rows.slice(first,last+1):[];
 }
-function visibleTranscript(){return transcriptRange().filter(s=>s.text.toLowerCase().includes(readerSearch.toLowerCase()));}
-function openSourceRange(start,end=start,trigger,focusVisible) {
-  openReader('transcript',trigger,focusVisible);readerSearch='';readerRange={start_id:start,end_id:end};
+function matchesReaderSearch(cue){return cue.text.toLowerCase().includes(readerSearch.toLowerCase());}
+function visibleTranscript(){return transcriptRange().filter(matchesReaderSearch);}
+function openSourceRange(range,trigger,focusVisible) {
+  openReader('transcript',trigger,focusVisible);readerSearch='';readerRange=range;
   setReaderBody(transcriptView());$('#reader-body').scrollTop=0;
-  const el=$('#reader-body .segment');if(el){el.setAttribute('tabindex','-1');el.focus({preventScroll:true});}
+  const el=focusVisible&&$('#reader-body .segment');
+  if(el){el.setAttribute('tabindex','-1');el.focus({preventScroll:true,focusVisible:true});}
+  else $('#reader-body').focus({preventScroll:true,focusVisible});
   rememberReader();readerPosition();
 }
-function transcriptRows(rows) {return rows.map(s=>`<div class="segment" id="segment-${esc(s.id)}"><time>${clock(s.start)}</time><p>${esc(s.text)}</p></div>`).join('') || '<p class="muted">这节课暂时没有可用的识别文本。</p>';}
+function transcriptRows(rows) {return rows.map(s=>`<div class="segment" id="segment-${esc(s.id)}"><time>${clock(s.start)}</time><p>${esc(s.text)}</p></div>`).join('') || `<p class="muted">${readerSearch?'没有找到匹配的识别文本。':readerRange?'此时段没有可用的识别文本。':'这节课暂时没有可用的识别文本。'}</p>`;}
 function materialEmpty() {return empty('先获取课堂材料','获取带时间戳的识别文本和 PPT 截图索引，不下载完整视频。',button('获取材料','materials',currentLesson.lesson.id,true));}
 function slidesView() {
   const m=currentLesson.materials;
@@ -341,9 +395,12 @@ function lessonView() {
   const job=state.jobs.find(j=>j.target===l.id&&['materials','analyze'].includes(j.kind)&&['queued','running'].includes(j.status));
   const hasText=Boolean(m?.segments?.length);
   const canReadText=hasText||Boolean(Object.keys(a?.evidence||{}).length);
+  const hasPlatformChapters=Boolean(m?.platform_chapters?.length);
+  const platformPrimary=hasPlatformChapters&&!a&&!job&&(!state.model.ready||!hasText);
   let primary='';
   if(a)primary=button('继续阅读','open-reader','',true);
   else if(job)primary=button(job.kind==='analyze'?'正在生成笔记…':'正在获取材料…',job.kind,l.id,true,'disabled');
+  else if(platformPrimary)primary=button('学校段落总结','open-reader','platform',true);
   else if(hasText)primary=state.model.ready?button('生成笔记','analyze',l.id,true):'<a class="button primary" href="#/settings">配置学习模型</a>';
   else if(l.has_recording)primary=state.auth.logged_in?button(m?'刷新材料':'获取材料','materials',l.id,true):button(state.auth.state==='waiting'?'登录中…':'登录后获取材料','login','',true,state.auth.state==='waiting'?'disabled':'');
   const status=!a&&m&&!hasText?'暂无可用课堂文本。':!a&&!m&&!l.has_recording?'课堂回放尚未发布。':'';
@@ -355,6 +412,8 @@ function lessonView() {
       </div>
       ${status?`<p class="lesson-availability">${status}</p>`:''}
       ${m||a||l.source_url?`<div class="overview-tools">
+        <a class="button" href="${assistantLessonHref('course:'+l.course_id,l.id)}">向学习助手提问</a>
+        ${hasPlatformChapters&&!platformPrimary?button('学校段落总结','open-reader','platform'):''}
         ${canReadText?button('课堂原文','open-reader','transcript'):''}
         ${m?.slides?.length?button('PPT 截图','open-reader','slides'):''}
         ${l.source_url?`<a class="button" href="${esc(l.source_url)}" target="_blank" rel="noreferrer">原始回放</a>`:''}
@@ -368,7 +427,11 @@ function lessonView() {
 function qualityView() {
   const m=currentLesson.materials;
   if(!m)return materialEmpty();
-  return `<h3>材料覆盖情况</h3><p>识别文本 ${m.segments.length} 段，时间区间覆盖 ${m.coverage.ratio===null?'未知':Math.round(m.coverage.ratio*100)+'%'}，PPT 截图 ${m.slides.length} 条。</p><div class="notice amber spaced">${esc(m.coverage.note)}自动分析尚未对缺失片段重新转写，也未核听原声。</div><h3>超过45秒的文本空白</h3>${m.coverage.gaps.map(g=>`<div class="finding small-text">${clock(g.start)}–${clock(g.end)}<span class="muted"> · ${(g.end-g.start).toFixed(0)} 秒</span></div>`).join('')||'<p class="muted">未发现超过45秒的空白。</p>'}<h3>原始视频</h3>${m.videos.map(v=>`<p class="small-text">${esc(v.type)}录像 · ${clock(v.duration)}</p>`).join('')}<p class="muted small-text spaced">材料获取于 ${esc(datetime(m.fetched_at))}。录像请通过“打开原始回放”查看。</p>`;
+  const id=currentLesson.lesson.id;
+  const fetching=state.jobs.some(job=>job.kind==='materials'&&job.target===id&&['queued','running'].includes(job.status));
+  const refresh=state.auth.logged_in&&currentLesson.lesson.has_recording
+    ?button(fetching?'正在刷新…':'刷新材料','materials',id,false,fetching?'disabled':''):'';
+  return `<div class="inline-heading"><h3>材料覆盖情况</h3>${refresh}</div><p>识别文本 ${m.segments.length} 段，时间区间覆盖 ${m.coverage.ratio===null?'未知':Math.round(m.coverage.ratio*100)+'%'}，PPT 截图 ${m.slides.length} 条。</p><div class="notice amber spaced">${esc(m.coverage.note)}自动分析尚未对缺失片段重新转写，也未核听原声。</div><h3>超过45秒的文本空白</h3>${m.coverage.gaps.map(g=>`<div class="finding small-text">${clock(g.start)}–${clock(g.end)}<span class="muted"> · ${(g.end-g.start).toFixed(0)} 秒</span></div>`).join('')||'<p class="muted">未发现超过45秒的空白。</p>'}<h3>原始视频</h3>${m.videos.map(v=>`<p class="small-text">${esc(v.type)}录像 · ${clock(v.duration)}</p>`).join('')}<p class="muted small-text spaced">材料获取于 ${esc(datetime(m.fetched_at))}。录像请通过“打开原始回放”查看。</p>`;
 }
 function tasksPage() {
   const tasks=[...state.tasks].sort((a,b)=>Number(a.done)-Number(b.done));
@@ -386,15 +449,22 @@ function jobResultLink(job) {
   if(['course','automation'].includes(job.kind))return link(courseHref(job.target),'查看课程');
   if(['schedule','timetable'].includes(job.kind))return link('#/timetable','查看课表');
   if(job.kind==='sync')return link('#/courses','查看课程');
+  if(job.kind==='replay-index')return link('#/assistant','打开学习助手');
   return '';
 }
 function jobsView() {
-  const labels={'slides-pdf':'导出去重 PDF',schedule:'更新课表',timetable:'同步学期课表',sync:'同步学期课程',recordings:'同步最新回放',course:'同步课次',materials:'获取课堂材料',analyze:'分析课堂',automation:'课程自动化'};
+  const labels={'slides-pdf':'导出去重 PDF',schedule:'更新课表',timetable:'同步学期课表',sync:'同步学期课程',recordings:'同步最新回放',course:'同步课次',materials:'获取课堂材料',analyze:'分析课堂',automation:'课程自动化','replay-index':'整理学习助手索引','assistant-materials':'补取资料并回答'};
   const statuses={queued:'等待中',running:'处理中',completed:'已完成',failed:'失败',needs_login:'需要登录',interrupted:'已中断'};
   return state.jobs.map(j=>`<div class="job-item"><strong class="job-name">${esc(labels[j.kind]||j.kind)}</strong><p class="job-message">${esc(j.message)} · ${esc(datetime(j.created_at))}</p><div class="job-status">${badge(statuses[j.status]||j.status,j.status==='completed'?'green':['failed','needs_login','interrupted'].includes(j.status)?'amber':'blue')}</div><div class="job-action">${jobResultLink(j)}${['failed','needs_login','interrupted'].includes(j.status)?smallAction('重试','retry-job',j.id):''}</div></div>`).join('')||empty('暂无任务','','','clock');
 }
-function jobsPage() {
-  return `<div class="page-heading"><div><h1>任务状态</h1></div></div><section class="panel" aria-label="任务记录">${jobsView()}</section>`;
+function jobsPage(diagnostics) {
+  return `<div class="page-heading"><h1>任务状态</h1></div>
+    <nav class="replay-diagnostics-nav" aria-label="任务状态">
+      <a class="button" href="#/jobs"${diagnostics?'':' aria-current="page"'}>任务记录</a>
+      <a class="button" href="#/jobs/assistant"${diagnostics?' aria-current="page"':''}>问答调试</a>
+    </nav>
+    ${diagnostics?'<section id="replay-diagnostics" class="panel" aria-label="问答调试"></section>'
+      :`<section class="panel" aria-label="任务记录">${jobsView()}</section>`}`;
 }
 function settingsPage() {
   const {model}=state;
@@ -404,7 +474,8 @@ function settingsPage() {
       <div class="panel-body">
         <form id="model-form" class="form-grid">
           ${arcSlot('input',{label:'服务地址',name:'base_url',type:'url',value:model.base_url,placeholder:'https://你的模型服务地址/v1',required:true,description:'本地模型可使用 localhost HTTP。'})}
-          ${arcSlot('input',{label:'模型名称',name:'model',value:model.model,placeholder:'服务商提供的模型 ID',required:true})}
+          ${arcSlot('input',{label:'默认模型',name:'model',value:model.model,placeholder:'服务商提供的模型 ID',required:true})}
+          ${arcSlot('input',{label:'其他问答模型',name:'assistant_models',value:(model.assistant_models||[]).join(', '),placeholder:'同一服务的模型 ID，以逗号分隔'})}
           ${arcSlot('input',{label:'API Key',name:'api_key',type:'password',placeholder:model.key_state==='saved'?'已保存密钥':model.has_key?'已配置密钥':'本地无鉴权模型可留空',description:!model.can_save_key?'设置页输入的密钥仅在当前运行有效。':''})}
           ${model.key_state==='unavailable'?alert('无法读取已保存的密钥','请重新输入或移除。'):''}
           ${alert('模型服务会接收相关课堂文本','分析可能产生费用。PPT 截图仅供本地查看。','info')}
@@ -453,8 +524,23 @@ async function renderRoute() {
       const recent=JSON.parse(localStorage.getItem('buaa-recent-courses')||'[]');
       localStorage.setItem('buaa-recent-courses',JSON.stringify([r.course,...recent.filter(id=>id!==r.course)].slice(0,5)));
       renderMain(coursePage());
+    } else if(r.page==='assistant') {
+      const owner=state.auth.profile.owner||'';
+      const key=JSON.stringify([owner,r.course,r.lesson,r.replayRange]);
+      if(assistantKey!==key) {
+        renderMain('<div id="replay-assistant"></div>');
+        assistantHandle=mountReplayAssistant($('#replay-assistant'),$('#assistant-actions'),{
+          api,owner,scope:r.course,entryLesson:r.lesson,entryRange:r.replayRange,modelReady:state.model.ready,
+          clearEntryRange() {
+            if(!r.replayRange||assistantKey!==key)return;
+            history.replaceState(null,'',assistantLessonHref(r.course,r.lesson));
+            assistantKey=JSON.stringify([owner,r.course,r.lesson,null]);
+          },
+        });
+        assistantKey=key;
+      }
     } else if(r.page==='timetable'||r.page==='courses') renderCourseWorkspace(r.page);
-    else renderMain(r.page==='tasks'?tasksPage():r.page==='automations'?automationsPage():r.page==='settings'?settingsPage():jobsPage());
+    else renderMain(r.page==='tasks'?tasksPage():r.page==='automations'?automationsPage():r.page==='settings'?settingsPage():jobsPage(r.course==='assistant'));
     renderShell();
     if(pendingJobResult&&r.page==='course'&&currentLesson?.lesson.id===pendingJobResult.lesson){const tab=pendingJobResult.tab;pendingJobResult=null;openReader(tab);}
     if(wasOpen){
@@ -473,8 +559,16 @@ await initialize();return;}
   if(name==='open-reader'){openReader(id,trigger,focusVisible);return;}
   if(name==='close-reader'){closeReader();return;}
   if(name==='reader-top'){$('#reader-body').scrollTop=0;rememberReader();readerPosition();return;}
-  if(name==='evidence'){openSourceRange(id,id,trigger,focusVisible);return;}
-  if(name==='source-range'){const [start,end]=id.split('|');openSourceRange(start,end,trigger,focusVisible);return;}
+  if(name==='evidence'){openSourceRange({start_id:id,end_id:id},trigger,focusVisible);return;}
+  if(name==='source-range'){
+    const [start_id,end_id=start_id]=id.split('|');
+    openSourceRange({start_id,end_id},trigger,focusVisible);return;
+  }
+  if(name==='platform-range'){
+    const chapter=currentLesson.materials?.platform_chapters?.[Number(id)];
+    if(chapter)openSourceRange({start:chapter.start,end:chapter.end},trigger,focusVisible);
+    return;
+  }
   if(name==='play-source-video'){playSourceVideo();return;}
   if(name==='clear-source-range'){readerRange=null;readerSearch='';setReaderBody(transcriptView());$('#reader-body').scrollTop=0;$('#transcript-search').focus();rememberReader();readerPosition();return;}
   if(name==='job-result'){
@@ -486,7 +580,7 @@ await initialize();return;}
     if(location.hash===href)await renderRoute();else location.hash=href;
     return;
   }
-  if(name==='retry-job'){const j=state.jobs.find(x=>x.id===id);if(j.kind==='schedule'){await api('/schedule/sync',{method:'POST'});await refresh(false);return;}return action({'slides-pdf':'slides-pdf',sync:'sync',recordings:'recordings-sync',timetable:'timetable-sync',course:'course-sync',materials:'materials',analyze:'analyze',automation:'run-automation'}[j.kind],j.target);}
+  if(name==='retry-job'){const j=state.jobs.find(x=>x.id===id);if(j.kind==='schedule'||j.kind==='replay-index'){await api(j.kind==='schedule'?'/schedule/sync':'/assistant/index',{method:'POST'});await refresh(false);return;}return action({'slides-pdf':'slides-pdf',sync:'sync',recordings:'recordings-sync',timetable:'timetable-sync',course:'course-sync',materials:'materials',analyze:'analyze',automation:'run-automation'}[j.kind],j.target);}
   const path=name==='slides-pdf'?`/lessons/${enc(id)}/slides/export`:name==='schedule-sync'?'/schedule/sync':name==='timetable-sync'?'/timetable/sync':name==='sync'?'/sync':name==='recordings-sync'?'/recordings/sync':name==='course-sync'?`/courses/${enc(id)}/sync`:name==='run-automation'?`/courses/${enc(id)}/automation/run`:`/lessons/${enc(id)}/${name==='analyze'?'analyze':'materials'}`;
   await api(path,{method:'POST'});toast('任务已加入队列，可在页面顶部查看进度');await refresh(['recordings-sync','timetable-sync','sync','materials','analyze'].includes(name));
 }
@@ -494,7 +588,7 @@ document.addEventListener('click', async event=>{
   if(event.target.closest('.skip')){event.preventDefault();$('#main').focus();return;}
   const element=event.target.closest('[data-action]');if(!element)return;
   const {action:name,id}=element.dataset;
-  const opensReader=['open-reader','evidence','source-range'].includes(name);
+  const opensReader=['open-reader','evidence','source-range','platform-range'].includes(name);
   if(!opensReader)element.disabled=true;
   try{await action(name,id,element,event.detail===0);}catch(e){toast(e.message);}finally{if(element.isConnected)element.disabled=false;}
 });
@@ -515,7 +609,8 @@ document.addEventListener('submit',async event=>{
   busy=true;
   try {
     const config=remove?{base_url:state.model.base_url,model:state.model.model,api_key:''}:
-      {base_url:data.get('base_url'),model:data.get('model'),api_key:data.get('api_key')||null};
+      {base_url:data.get('base_url'),model:data.get('model'),api_key:data.get('api_key')||null,
+        assistant_models:String(data.get('assistant_models')||'').split(/[,，]/).map(value=>value.trim()).filter(Boolean)};
     await api('/model',{method:'PUT',body:JSON.stringify(config)});
     toast(remove?'当前密钥已移除':'模型配置已保存');
     await refresh();
@@ -532,9 +627,10 @@ async function poll() {
   try{
     const old=state, next=await api('/state');state=next;renderShell();
     if(next.auth.logged_in&&!old?.auth.logged_in)toast(next.auth.message);
-    const signature=JSON.stringify([next.auth.state,next.auth.message,next.courses,next.timetable?.synced_at,next.jobs.map(x=>[x.id,x.status]),next.tasks,next.automations]);
+    const signature=JSON.stringify([next.auth.profile.owner,next.auth.state,next.auth.message,next.courses,next.timetable?.synced_at,next.jobs.map(x=>[x.id,x.status]),next.tasks,next.automations]);
     const editing=['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName);
-    if(signature!==refreshSignature&&!busy&&!editing&&!document.querySelector('.buaa-combobox-popup[data-open]')&&!(route().page==='automations'&&Object.keys(automationDraft?.changes||{}).length)){refreshSignature=signature;await renderRoute();}
+    const accountChanged=next.auth.profile.owner!==old?.auth.profile.owner;
+    if(accountChanged||(signature!==refreshSignature&&!busy&&!editing&&!document.querySelector('.buaa-combobox-popup[data-open]')&&!(route().page==='automations'&&Object.keys(automationDraft?.changes||{}).length))){refreshSignature=signature;await renderRoute();}
   }catch{ /* Transient server restarts keep the current local view intact. */ }
 }
 async function initialize() {
