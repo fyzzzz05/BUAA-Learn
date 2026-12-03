@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client"
 import { AlertCircle, BookOpen } from "lucide-react"
 import { Timeline, type TimelineItem } from "@/components/ui/timeline"
 
+export { mountCourseSummaries } from "./course-summaries"
+
 interface SourceRange {
   start_id: string
   end_id: string

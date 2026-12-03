@@ -1,4 +1,5 @@
 import {mountCombobox} from '/combobox.js';
+import {mountCourseSummaries} from '/lesson-timeline.js';
 
 const escape = value => String(value ?? '').replace(/[&<>"']/g, character => (
   {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[character]
@@ -268,6 +269,10 @@ function renderAnswer(record, lessonTitle, dockedMaterialId) {
   const details = renderProgress(record.progress || {steps: record.steps, status: 'completed'}, record.id, lessonTitle);
   const timeline = record.lesson_sections?.length ? renderLessonSections(record) : '';
   const coverage = record.coverage_notice ? `<p class="muted">${escape(record.coverage_notice)}</p>` : '';
+  const courseSummaries = record.course_summaries?.length
+    ? `<section class="replay-course-summaries" aria-label="智学北航逐讲摘要">
+         <h3>逐讲摘要</h3><div data-course-summaries="${escape(record.id)}"></div>
+       </section>` : '';
   const timelineIndices = new Set(record.lesson_sections?.map(part => part.section_index));
   const sections = answer.sections.map((section, index) => {
     if (timelineIndices.has(index)) return '';
@@ -289,6 +294,7 @@ function renderAnswer(record, lessonTitle, dockedMaterialId) {
     ${record.material_request ? (record.id === dockedMaterialId ? '' : materialCard(record)) : `
     ${details}
     <div class="replay-answer">${record.course_overview ? '' : coverage}${timeline}${sections}
+      ${courseSummaries}
       ${record.course_overview ? coverage : ''}
       ${answer.insufficient ? `<p class="replay-answer-text">${escape(answer.insufficient)}</p>` : ''}
     </div>
@@ -415,6 +421,7 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
   let scopeRevision, refreshingScopes = false;
   let replayRange = entryRange || null;
   const abort = new AbortController();
+  const summaryMounts = new Map();
 
   actions.hidden = !owner;
   actions.innerHTML = owner
@@ -565,6 +572,27 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
     }
   }
 
+  function mountSummaries(entries) {
+    const rowsByTurn = new Map(entries.map(record => [record.id, record.course_summaries]));
+    for (const node of chat.querySelectorAll('[data-course-summaries]')) {
+      const id = node.dataset.courseSummaries;
+      const rows = rowsByTurn.get(id);
+      if (!rows) continue;
+      const previous = summaryMounts.get(id);
+      if (previous && previous.rows === rows) {
+        if (node !== previous.node) node.replaceWith(previous.node);
+        continue;
+      }
+      previous?.handle.unmount();
+      summaryMounts.set(id, {node, rows, handle: mountCourseSummaries(node, rows)});
+    }
+    for (const [id, {node, handle}] of summaryMounts) {
+      if (chat.contains(node)) continue;
+      handle.unmount();
+      summaryMounts.delete(id);
+    }
+  }
+
   function showConversation({preservePosition = false} = {}) {
     const available = courses.some(item => item.id === current)
       && (!replayRange || scopes.some(item => item.id === questionScope()));
@@ -597,6 +625,7 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
     const previousProgress = new Map(Array.from(chat.querySelectorAll('[data-progress-id]'),
       timeline => [timeline.dataset.progressId, timeline]));
     const focused = document.activeElement;
+    const summaryFocused = focused?.closest('[data-course-summaries]') && focused.matches(':focus-visible');
     const scrollTop = scroll.scrollTop;
     const wasAtBottom = scroll.scrollHeight - scrollTop - scroll.clientHeight < 32;
     chat.classList.toggle('replay-conversation-empty', !entries.length && !attempt);
@@ -621,6 +650,11 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
         focused.focus({preventScroll: true});
         restoredFocus = true;
       }
+    }
+    mountSummaries(entries);
+    if (summaryFocused && chat.contains(focused)) {
+      focused.focus({preventScroll: true});
+      restoredFocus = true;
     }
     renderMaterialDock(material);
     scroll.scrollTop = restoredFocus || (preservePosition && !wasAtBottom) ? scrollTop : scroll.scrollHeight;
@@ -911,7 +945,10 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
         renderMaterialDock(material);
       } else {
         const article = chat.querySelector(`[data-turn-id="${CSS.escape(id)}"]`);
-        if (article) article.outerHTML = renderAnswer(record, lessonTitle, material?.id);
+        if (article) {
+          article.outerHTML = renderAnswer(record, lessonTitle, material?.id);
+          mountSummaries(conversationRecords());
+        }
       }
       if (!record.material_request) void refreshUsage();
     } catch (failure) {
@@ -927,7 +964,7 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
     }
   }, 1200);
   chat.addEventListener('pointerdown', event => {
-    if (event.target.closest('.replay-steps summary')) chat.setAttribute('data-progress-pointer', '');
+    if (event.target.closest('.replay-steps summary, .replay-summary-trigger')) chat.setAttribute('data-progress-pointer', '');
   });
   document.addEventListener('keydown', () => chat.removeAttribute('data-progress-pointer'), {signal: abort.signal});
   function handleMaterialChoice(event) {
@@ -1320,6 +1357,8 @@ export function mountReplayAssistant(root, actions, {api, owner, scope, entryLes
       clearInterval(usageTimer);
       select?.unmount();
       modelSelect?.unmount();
+      for (const {handle} of summaryMounts.values()) handle.unmount();
+      summaryMounts.clear();
       if (history.open) history.close();
       actions.hidden = true;
       actions.replaceChildren();
