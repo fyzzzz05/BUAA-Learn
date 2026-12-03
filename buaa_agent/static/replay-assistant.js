@@ -268,8 +268,13 @@ function renderAnswer(record, lessonTitle, dockedMaterialId) {
   const outline = !record.course_overview && record.steps.some(step => step.tool === 'outline');
   const details = renderProgress(record.progress || {steps: record.steps, status: 'completed'}, record.id, lessonTitle);
   const timeline = record.lesson_sections?.length ? renderLessonSections(record) : '';
-  const coverage = record.coverage_notice ? `<p class="muted">${escape(record.coverage_notice)}</p>` : '';
-  const courseSummaries = record.course_summaries?.length
+  const summariesEmpty = record.summary_coverage?.read === 0;
+  const needsSchoolLogin = record.summary_coverage?.login_required;
+  const coverageNotice = summariesEmpty
+    ? needsSchoolLogin ? '学校连接未就绪，登录后可重新获取智能摘要。' : '本次未获取到这门课的学校智能摘要。'
+    : record.coverage_notice;
+  const coverage = coverageNotice ? `<p class="muted">${escape(coverageNotice)}</p>` : '';
+  const courseSummaries = !summariesEmpty && record.course_summaries?.length
     ? `<section class="replay-course-summaries" aria-label="智学北航逐讲摘要">
          <h3>逐讲摘要</h3><div data-course-summaries="${escape(record.id)}"></div>
        </section>` : '';
@@ -296,11 +301,13 @@ function renderAnswer(record, lessonTitle, dockedMaterialId) {
     <div class="replay-answer">${record.course_overview ? '' : coverage}${timeline}${sections}
       ${courseSummaries}
       ${record.course_overview ? coverage : ''}
-      ${answer.insufficient ? `<p class="replay-answer-text">${escape(answer.insufficient)}</p>` : ''}
+      ${answer.insufficient && (!summariesEmpty || answer.sections.length)
+        ? `<p class="replay-answer-text">${escape(answer.insufficient)}</p>` : ''}
     </div>
     ${record.material_receipt?.length ? `<p class="muted">回放平台暂未提供完整资料：${escape(record.material_receipt.join('；'))}。</p>` : ''}
     <div class="replay-answer-actions">
-      <button type="button" data-copy-answer>复制</button>
+      ${needsSchoolLogin ? '<button type="button" data-action="login">登录学校</button>' : ''}
+      ${!summariesEmpty || answer.sections.length ? '<button type="button" data-copy-answer>复制</button>' : ''}
       <button type="button" data-retry-answer>重新回答</button>
     </div>`}
   </article>`;

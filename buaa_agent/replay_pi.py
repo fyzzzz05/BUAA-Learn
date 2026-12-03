@@ -51,6 +51,7 @@ PROMPT = """你是课程学习助手。根据用户本轮的完整问题决定�
 “这门课讲了什么”“课程主要内容”等课程概览用 get_course_outline。它按授课顺序读取学校为每讲发布的内容摘要。
 顺着 next_offset 读完各页。正文最多三小段、共 320 字，只概括课程主线与主题之间的关系。
 界面会按授课顺序折叠展示每讲的学校摘要，包括用户要求逐讲时。正文不复述逐讲摘要，不展开公式、推导、参数或例题。某讲缺摘要只报告缺口。
+login_required 表示应用无法访问学校资料。summary_missing 只表示本次没有取到文本，不能据此推断学校没有发布摘要。
 指定单讲或问具体知识点、例题、原话、附件时先开启 use_detailed_sources。若同时要概览和具体细节，也先开启它，再读整门课摘要，之后只查用户指定的细节。
 scope 是用户在界面选定的范围。current_lesson 是入口课次，可以帮助理解指代；在整门课范围内仍可查其他课次。
 recent_turns 只用于理解指代和追问。历史回答不能当作本轮证据。用户从界面选定的 replay_window 是硬边界。
@@ -110,6 +111,7 @@ async def run_pi(turn, configuration, question, *, entry_lesson, load_platform, 
     selected_lesson = lesson_locator(scope["lessons"][0]) if selected else None
     recordings = sorted(scope.get("recordings", {}).values(),
                         key=lambda row: (not row.get("date"), row.get("date") or "", row["id"]))
+    summary_page_count = (len(recordings) + SUMMARY_PAGE_SIZE - 1) // SUMMARY_PAGE_SIZE
     history = turn.recent_turns
     if turn.replay_window:
         history = [{"question": entry["question"]} for entry in history]
@@ -326,6 +328,9 @@ async def run_pi(turn, configuration, question, *, entry_lesson, load_platform, 
                         result = tool.function(**args)
                         if iscoroutinefunction(tool.function):
                             result = await result
+                        if (name == "get_course_outline" and not detailed and not covered_lessons
+                                and summary_pages and len(summary_pages) == summary_page_count):
+                            answer, accepted = Answer(sections=[], insufficient=""), True
                     except ValidationError:
                         result = {"error": "工具参数不合法，请使用有效参数。"}
                 elif name == "show_platform_timeline":
@@ -344,7 +349,7 @@ async def run_pi(turn, configuration, question, *, entry_lesson, load_platform, 
                 elif name in outputs:
                     parts = {}
                     try:
-                        if summary_pages and len(summary_pages) < (len(recordings) + SUMMARY_PAGE_SIZE - 1) // SUMMARY_PAGE_SIZE:
+                        if summary_pages and len(summary_pages) < summary_page_count:
                             raise ValueError("请先按 next_offset 读完课程各页摘要。")
                         payload = outputs[name][0].model_validate(event["args"])
                         review_requested |= payload.review_evidence
