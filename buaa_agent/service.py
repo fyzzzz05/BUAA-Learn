@@ -1,16 +1,16 @@
 import hashlib
 import logging
 import queue
+import sqlite3
 import threading
 import uuid
 from datetime import date, timedelta
 from pathlib import Path
 from traceback import extract_tb
 
-from . import learning, materials, replay_schedule, slide_export
+from . import learning, materials, replay_index, replay_schedule, slide_export
 from .portal import LoginRequired, PortalError
 from .store import now
-
 
 # Teaching weeks from the same BUAA calendar used by the native timetable.
 TEACHING_TERMS = {
@@ -24,8 +24,9 @@ logger = logging.getLogger(__name__)
 
 
 class Service:
-    def __init__(self, store, auth, model):
+    def __init__(self, store, auth, model, replay_database=None):
         self.store, self.auth, self.model = store, auth, model
+        self.replay_database = replay_database
         self.queue = queue.Queue()
         self.stop = threading.Event()
         self.lock = threading.RLock()
@@ -37,6 +38,7 @@ class Service:
             if job["status"] in ("queued", "running"):
                 job.update(status="interrupted", message="服务已重启，请重新运行此任务", finished_at=now())
                 self.store.put(self.auth.owner, "job", job["id"], job)
+        self.enqueue_replay_backfill(self.auth.owner)
         for target in (self._worker, self._scheduler):
             thread = threading.Thread(target=target, daemon=True)
             thread.start()
@@ -197,11 +199,112 @@ class Service:
         # Refresh the signed cross-system session before authenticated material reads.
         session.establish_recording(self.owned_course(owner, lesson["course_id"]))
         data = materials.load_materials(session, lesson)
+        if "platform_chapters" not in data:
+            previous = self.store.get(owner, "materials", identifier, {})
+            if data.get("digest") and previous.get("digest") == data["digest"] and previous.get("platform_chapters"):
+                data["platform_chapters"] = previous["platform_chapters"]
         self.store.put(owner, "materials", identifier, data)
         lesson.update(materials_at=now(), segment_count=len(data["segments"]),
                       slide_count=len(data["slides"]))
         self.store.put(owner, "lesson", identifier, lesson)
+        if self.replay_database is not None:
+            self.index_replay_materials(owner, lesson, data)
         return data
+
+    def index_replay_materials(self, owner, lesson, data):
+        try:
+            status = replay_index.index_cached_lesson(self.replay_database, owner, lesson, data)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+            logger.warning("回放索引失败 lesson=%s error=%s", lesson["id"], type(exc).__name__)
+            status = "failed"
+        self.store.put(owner, "replay_index", lesson["id"], {"status": status, "material_digest": data.get("digest")})
+        return status
+
+    def decide_material_request(self, owner, identifier, approve):
+        with self.lock:
+            record = self.store.get(owner, "replay_question", identifier)
+            card = (record or {}).get("material_request")
+            if record and "material_receipt" in record:
+                return record
+            if not card:
+                raise learning.LearningError("找不到待批准的资料请求")
+            if card["status"] == "declined":
+                return record
+            job = self.store.get(owner, "job", card.get("job"), {})
+            if job.get("status") in ("queued", "running", "completed"):
+                return record
+            if approve:
+                self._session(owner)
+                for row in card["lessons"]:
+                    if self.owned_lesson(owner, row["id"])["course_id"] != card["course_id"]:
+                        raise learning.LearningError("课次所属课程已变更，请重新提问")
+                job = self.enqueue("assistant-materials", identifier, owner)
+                card.update(status="fetching", job=job["id"])
+            else:
+                card["status"] = "declined"
+                self.store.remove(owner, "replay_checkpoint", identifier)
+            self.store.put(owner, "replay_question", identifier, record)
+            return record
+
+    def fetch_and_resume_question(self, owner, identifier, progress):
+        from .replay_assistant import Question, answer_question
+
+        with self.lock:
+            record = self.store.get(owner, "replay_question", identifier) or {}
+            card = record.get("material_request", {})
+            if card.get("status") != "fetching":
+                raise learning.LearningError("本次资料获取尚未获得批准")
+        done = card.setdefault("fetched", [])
+        for item in card["lessons"]:
+            lesson_id = item["id"]
+            if lesson_id in done:
+                continue
+            if self.owned_lesson(owner, lesson_id)["course_id"] != card["course_id"]:
+                raise learning.LearningError("课次所属课程已变更，请重新提问")
+            progress(f"正在获取{item['title']}的回放资料（{len(done) + 1}/{len(card['lessons'])}）")
+            data = self.fetch_materials(owner, lesson_id)
+            absent = [name for name, field in (("字幕", "segments"), ("PPT", "slides"))
+                      if name in item["missing"] and not data.get(field)]
+            if self.store.get(owner, "replay_index", lesson_id, {}).get("status") == "failed":
+                raise learning.LearningError("资料已取回，建立问答索引失败，可重试")
+            if absent:
+                card.setdefault("unavailable", []).append(f"{item['title']}缺少{'、'.join(absent)}")
+            done.append(lesson_id)
+            self.store.put(owner, "replay_question", identifier, record)
+        progress("资料获取完成，正在回答原问题")
+        with self.model.lock:
+            if not self.model.ready:
+                raise learning.LearningError("请先在模型与设置中配置学习模型")
+            configuration = (self.model.base_url, record["model"], self.model.key)
+        body = Question(scope=record["scope"], question=record["question"], model=record["model"],
+                        entry_lesson=record.get("entry_lesson"), conversation=record.get("conversation"),
+                        replay_range=record.get("replay_range"),
+                        retry_of=identifier, reuse_attachments_from=identifier if record.get("attachment_set") else None)
+        checkpoint = self.store.get(owner, "replay_checkpoint", identifier)
+        answer_question(self.store, owner, self.replay_database, configuration, body, resume_record=identifier,
+                        checkpoint=checkpoint)
+        self.store.remove(owner, "replay_checkpoint", identifier)
+        return "已回答原问题"
+
+    def enqueue_replay_backfill(self, owner):
+        if not owner or self.replay_database is None:
+            return
+        if self.store.pending_replay_materials(owner, recheck_all=not self.replay_database.is_file()):
+            self.enqueue("replay-index", owner=owner)
+
+    def backfill_replays(self, owner, progress):
+        lessons = self.store.pending_replay_materials(owner, recheck_all=not self.replay_database.is_file())
+        checked = failed = 0
+        for lesson_id in lessons:
+            lesson = self.store.get(owner, "lesson", lesson_id)
+            if not lesson or not self.store.get(owner, "course", lesson["course_id"]):
+                continue
+            status = self.index_replay_materials(owner, lesson, self.store.get(owner, "materials", lesson_id))
+            checked += 1
+            failed += status == "failed"
+            progress({"progress": {"completed": checked, "total": len(lessons), "unit": "讲"}})
+        suffix = f"，{failed} 讲索引失败，可刷新课堂材料后重试" if failed else ""
+        return f"已检查 {checked} 讲本地课堂索引{suffix}。"
 
     def analyze_lesson(self, owner, identifier, progress):
         lesson = self.owned_lesson(owner, identifier)
@@ -245,6 +348,13 @@ class Service:
             self.sync_course(owner, target)
         elif kind == "materials":
             self.fetch_materials(owner, target)
+            index_status = self.store.get(owner, "replay_index", target, {}).get("status")
+            if index_status == "failed":
+                return "课堂材料已保存，学习助手索引失败，可刷新材料重试。"
+        elif kind == "assistant-materials":
+            return self.fetch_and_resume_question(owner, target, progress)
+        elif kind == "replay-index":
+            return self.backfill_replays(owner, progress)
         elif kind == "analyze":
             self.analyze_lesson(owner, target, progress)
         elif kind == "slides-pdf":

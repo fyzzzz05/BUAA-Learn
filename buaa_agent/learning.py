@@ -119,6 +119,9 @@ class Model:
         self.env_key = os.getenv("BUAA_LLM_API_KEY", "")
         self.base_url = self.env_endpoint or saved.get("base_url", "").rstrip("/")
         self.model = os.getenv("BUAA_LLM_MODEL", "").strip() or saved.get("model", "")
+        self.assistant_models = (
+            saved.get("assistant_models", []) if self.base_url == saved.get("base_url", "") else []
+        )
         keys = saved.get("protected_keys", {})
         self.keys = keys if isinstance(keys, dict) else {}
         self.key, self.key_state = self._key_for(self.base_url, self.keys)
@@ -144,10 +147,11 @@ class Model:
     def public(self):
         with self.lock:
             return {"base_url": self.base_url, "model": self.model,
+                    "assistant_models": self.assistant_models,
                     "has_key": bool(self.key), "ready": self.ready,
                     "key_state": self.key_state, "can_save_key": self.protector is not None}
 
-    def configure(self, base_url, model, key=None, *, save=False):
+    def configure(self, base_url, model, key=None, *, save=False, assistant_models=None):
         base_url = base_url.strip()
         if key is not None and len(key) > 8192:
             raise LearningError("密钥长度超出限制")
@@ -160,6 +164,11 @@ class Model:
             raise LearningError("请填写模型服务地址和模型名称")
         endpoint = base_url.rstrip("/")
         with self.lock:
+            alternatives = self.assistant_models if endpoint == self.base_url else []
+            if assistant_models is not None:
+                alternatives = list(dict.fromkeys(name.strip() for name in assistant_models if name.strip()))
+                if any(len(name) > 200 or any(char.isspace() for char in name) for name in alternatives):
+                    raise LearningError("问答模型列表请填写有效的模型 ID")
             keys = self.keys.copy()
             previous = keys.get(endpoint)
             if key is not None:
@@ -176,6 +185,8 @@ class Model:
                 next_key, state = self._key_for(endpoint, keys)
             if save:
                 config = {"base_url": endpoint, "model": model.strip()}
+                if alternatives:
+                    config["assistant_models"] = alternatives
                 if keys:
                     config["protected_keys"] = keys
                 try:
@@ -187,6 +198,7 @@ class Model:
                 if key is not None and previous != keys.get(endpoint):
                     self._discard_key(previous, endpoint)
             self.base_url, self.model = endpoint, model.strip()
+            self.assistant_models = alternatives
             self.keys, self.key, self.key_state = keys, next_key, state
 
     def _discard_key(self, reference, endpoint):

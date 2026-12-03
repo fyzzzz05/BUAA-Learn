@@ -2,14 +2,16 @@ import os
 import re
 import secrets
 import sys
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote, urlparse
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi import Path as ApiPath
 from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.sse import EventSourceResponse
 from pydantic import BaseModel, Field, SecretStr
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -17,6 +19,17 @@ from .auth import Auth
 from .learning import LearningError, Model
 from .materials import time_label
 from .portal import LoginRequired, PortalError
+from .replay_assistant import (
+    Question,
+    answer_question,
+    assistant_diagnostics,
+    assistant_history,
+    assistant_models,
+    assistant_scopes,
+    assistant_usage,
+    replay_progress,
+)
+from .replay_runs import ReplayRuns
 from .service import Service
 from .store import Store
 
@@ -31,6 +44,11 @@ class ModelInput(BaseModel):
     base_url: str = Field(max_length=1000)
     model: str = Field(min_length=1, max_length=200)
     api_key: SecretStr | None = None
+    assistant_models: list[str] | None = Field(default=None, max_length=20)
+
+
+class MaterialDecision(BaseModel):
+    approve: bool
 
 
 class TaskInput(BaseModel):
@@ -39,6 +57,7 @@ class TaskInput(BaseModel):
 
 def create_app(directory=None, *, desktop_token=None):
     directory = Path(directory or os.getenv("BUAA_DATA_DIR", "./data")).resolve()
+    replay_database = Path(os.getenv("BUAA_REPLAY_DB") or directory / "replay-index.sqlite3")
     store = Store(directory)
     auth = Auth(store)
     protector = None
@@ -51,13 +70,20 @@ def create_app(directory=None, *, desktop_token=None):
 
         protector = macos_secrets
     model = Model(store, protector)
-    service = Service(store, auth, model)
-    auth.on_connected = lambda account: service.enqueue("sync", owner=account)
+    service = Service(store, auth, model, replay_database)
+    replay_runs = ReplayRuns(store, replay_database)
+
+    def on_connected(account):
+        service.enqueue("sync", owner=account)
+        service.enqueue_replay_backfill(account)
+
+    auth.on_connected = on_connected
 
     @asynccontextmanager
     async def lifespan(app):
         service.start()
         yield
+        replay_runs.close()
         service.close()
         auth.logout()
         # Workers blocked on an external provider may still finish during process shutdown.
@@ -99,6 +125,7 @@ def create_app(directory=None, *, desktop_token=None):
         def desktop_quit() -> dict:
             shutdown = getattr(app.state, "desktop_shutdown", None)
             if shutdown:
+                replay_runs.close()
                 shutdown()
             return {"status": "stopping"}
 
@@ -124,6 +151,104 @@ def create_app(directory=None, *, desktop_token=None):
         if not auth.owner:
             raise LoginRequired("请先登录北航统一身份认证")
         return auth.owner
+
+    @app.get("/api/assistant")
+    def assistant_context() -> dict:
+        account = owner()
+        return {
+            "scopes": assistant_scopes(store, account, replay_database),
+            "history": assistant_history(store, account),
+            "models": assistant_models(model),
+        }
+
+    @app.post("/api/assistant/index", status_code=202)
+    def assistant_reindex_cache() -> dict:
+        return service.enqueue("replay-index", owner=owner())
+
+    @app.get("/api/assistant/usage")
+    def assistant_usage_view(
+        scope: Annotated[str, Query(min_length=1, max_length=160)],
+        conversation: Annotated[str | None, Query(pattern=r"^[a-f0-9-]{36}$")] = None,
+    ) -> dict:
+        return assistant_usage(store, owner(), scope, conversation)
+
+    def assistant_configuration(selected: str | None):
+        with model.lock:
+            if not model.ready:
+                raise LearningError("请先在模型与设置中配置学习模型")
+            selected = selected or model.model
+            if selected not in {item["id"] for item in assistant_models(model)}:
+                raise LearningError("所选模型不在当前模型服务列表中，请重新选择")
+            return model.base_url, selected, model.key
+
+    @app.post("/api/assistant")
+    def assistant_ask(body: Question) -> dict:
+        return answer_question(store, owner(), replay_database, assistant_configuration(body.model), body)
+
+    @app.get("/api/assistant/runs")
+    def assistant_runs() -> dict:
+        return {"runs": replay_runs.recent(owner())}
+
+    @app.post("/api/assistant/runs", status_code=202)
+    def start_assistant_run(body: Question) -> dict:
+        return replay_runs.start(owner(), body, assistant_configuration(body.model))
+
+    @app.get("/api/assistant/runs/{identifier}")
+    def assistant_run(identifier: Annotated[str, ApiPath(pattern=r"^[a-f0-9]{32}$")],
+                      account: Annotated[str, Depends(owner)]) -> dict:
+        run = replay_runs.get(account, identifier)
+        if not run:
+            raise HTTPException(404, "找不到本次问答")
+        return run
+
+    @app.get("/api/assistant/runs/{identifier}/events", response_class=EventSourceResponse)
+    async def assistant_run_events(account: Annotated[str, Depends(owner)],
+                                   run: Annotated[dict, Depends(assistant_run)]) -> AsyncIterator[dict]:
+        async with aclosing(replay_runs.updates(account, run["id"])) as updates:
+            async for snapshot in updates:
+                if auth.owner != account:
+                    return
+                yield snapshot
+
+    @app.post("/api/assistant/runs/{identifier}/cancel")
+    def cancel_assistant_run(identifier: Annotated[str, ApiPath(pattern=r"^[a-f0-9]{32}$")]) -> dict:
+        run = replay_runs.cancel(owner(), identifier)
+        if not run:
+            raise HTTPException(404, "找不到本次问答")
+        return run
+
+    @app.post("/api/assistant/runs/{identifier}/resume", status_code=202)
+    def resume_assistant_run(identifier: Annotated[str, ApiPath(pattern=r"^[a-f0-9]{32}$")]) -> dict:
+        account = owner()
+        run = replay_runs.get(account, identifier)
+        if not run:
+            raise HTTPException(404, "找不到本次问答")
+        return replay_runs.resume(account, identifier, assistant_configuration(run["model"]))
+
+    @app.post("/api/assistant/materials/{identifier}")
+    def decide_materials(identifier: Annotated[str, ApiPath(pattern=r"^[a-f0-9]{32}$")], body: MaterialDecision) -> dict:
+        return service.decide_material_request(owner(), identifier, body.approve)
+
+    @app.get("/api/assistant/materials/{identifier}")
+    def material_status(identifier: Annotated[str, ApiPath(pattern=r"^[a-f0-9]{32}$")]) -> dict:
+        account = owner()
+        record = store.get(account, "replay_question", identifier)
+        if not record:
+            raise HTTPException(404, "找不到本次问答")
+        card = record.get("material_request", {})
+        job = store.get(account, "job", card.get("job"), {})
+        if card.get("status") == "fetching" and job:
+            card.update(message=job["message"], status=job["status"])
+        return record
+
+    @app.get("/api/assistant/progress/{request_id}")
+    def assistant_progress(request_id: Annotated[str, ApiPath(pattern=r"^[a-f0-9]{32}$")]) -> dict:
+        trace = store.get(owner(), "replay_request", request_id)
+        return replay_progress(trace) if trace and "target" in trace else {}
+
+    @app.get("/api/assistant/diagnostics")
+    def assistant_diagnostics_view() -> dict:
+        return {"runs": assistant_diagnostics(store, owner())}
 
     @app.get("/api/state")
     def state() -> dict:
@@ -254,7 +379,7 @@ def create_app(directory=None, *, desktop_token=None):
     def configure_model(body: ModelInput) -> dict:
         model.configure(body.base_url, body.model,
                         body.api_key.get_secret_value() if body.api_key is not None else None,
-                        save=True)
+                        save=True, assistant_models=body.assistant_models)
         return model.public()
 
     @app.get("/api/lessons/{lesson_id}/transcript.txt", response_class=Response)

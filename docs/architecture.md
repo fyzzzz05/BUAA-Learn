@@ -2,7 +2,9 @@
 
 ## Scope
 
-Local, single-user Web application. FastAPI serves an HTML/CSS/JavaScript frontend and a read-only school data adapter. SQLite stores durable learning state. The application has no dependency on Codex, Ego, or another agent desktop product.
+BUAA Learn runs on the user's computer. Electron starts a local Python service and opens its frontend in a desktop window. The source version also runs in a browser. FastAPI serves the interface and API, React components handle parts of the interface, and SQLite stores learning data.
+
+[Local development](development.md) · [Desktop packaging](desktop.md) · [Course Q&A implementation](replay-agent-development.md)
 
 ## Modules
 
@@ -12,12 +14,14 @@ Local, single-user Web application. FastAPI serves an HTML/CSS/JavaScript fronte
 | `portal.py` | Authenticated portal requests, refresh attempts, allowlisted recording redirects, recording API requests |
 | `materials.py` | Normalize lesson catalogues, ASR fragments and PPT screenshots; preserve timestamps and report gaps |
 | `learning.py` | Whole-transcript extraction, citation validation, deadline evidence, task identities and bilingual lexical retrieval |
+| `replay_index.py` | Build a separate local index for imported transcripts and courseware |
+| `replay_assistant.py` | Run course Q&A with Pydantic AI, retrieve evidence from the selected scope, and validate answer citations |
 | `service.py` | Serial job worker, per-account data access, persisted jobs, timetable-driven per-course replay watches |
 | `replay_schedule.py` | Shanghai day boundaries, per-occurrence watch planning and time-window matching |
 | `slide_export.py` | Allowlisted image fetching, conservative global screenshot deduplication, atomic lossless image PDF export |
 | `store.py` | SQLite records partitioned by owner, kind and identifier; private local settings |
 | `app.py` | Local-only API boundary and static frontend |
-| `static/` | Course browsing, lesson study, transcript search, PPT viewing, tasks, model settings and automations |
+| `static/` | Application pages, browser modules, and compiled React UI components |
 
 ## School data flow
 
@@ -53,7 +57,6 @@ On restart, previously queued/running jobs are marked interrupted rather than re
 - Replace lexical retrieval with a pluggable embedding backend and evaluate recall.
 - Add an approved hosting/authentication model before multi-user deployment.
 - Add system-managed service startup and explicit notification channels.
-- Export course materials into DeepTutor rather than couple ingestion to its entire runtime.
 
 ## 开发待办：课堂分析逐段显示进度和笔记
 

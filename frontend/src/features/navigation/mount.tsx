@@ -1,11 +1,11 @@
 import {useState, useEffect, type CSSProperties} from 'react'
 import {createRoot} from 'react-dom/client'
 import {createPortal} from 'react-dom'
-import {CalendarDays, Library, NotebookPen, Timer, Clock3, Settings2, CircleUserRound, BookOpen} from 'lucide-react'
+import {CalendarDays, Library, NotebookPen, Timer, Clock3, Settings2, CircleUserRound, BookOpen, MessageCircle} from 'lucide-react'
 import {SidebarProvider, Sidebar, SidebarHeader, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuItem, SidebarMenuButton, SidebarMenuBadge, SidebarTrigger, useSidebar} from '@/shared/ui/sidebar'
 import {TooltipProvider} from '@/shared/ui/tooltip'
 type Props = {page:string; name:string; count:number; recent:{id:string;name:string}[]}
-const links = [{id:'timetable',href:'#/timetable',label:'课程表',icon:CalendarDays},{id:'courses',href:'#/courses',label:'本学期课程',icon:Library},{id:'tasks',href:'#/tasks',label:'作业与事项',icon:NotebookPen},{id:'automations',href:'#/automations',label:'课程自动化',icon:Timer}]
+const links = [{id:'timetable',href:'#/timetable',label:'课程表',icon:CalendarDays},{id:'assistant',href:'#/assistant',label:'学习助手',icon:MessageCircle},{id:'courses',href:'#/courses',label:'本学期课程',icon:Library},{id:'tasks',href:'#/tasks',label:'作业与事项',icon:NotebookPen},{id:'automations',href:'#/automations',label:'课程自动化',icon:Timer}]
 function Navigation({data,trigger}:{data:Props;trigger:HTMLElement}) {
  const {state,isMobile,openMobile,setOpenMobile} = useSidebar()
  useEffect(()=>{const close=()=>setOpenMobile(false);window.addEventListener('hashchange',close);return()=>window.removeEventListener('hashchange',close)},[setOpenMobile])
