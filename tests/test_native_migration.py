@@ -21,7 +21,8 @@ def test_migration_maps_account_preserves_current_and_backups(tmp_path):
     legacy, native = tmp_path / "old.sqlite", tmp_path / "new.sqlite"
     database(legacy, [(legacy_owner, "course", "c", {"name":"old", "recording_id":"42"}), (legacy_owner, "lesson", "l", {"title":"old"}), ("other", "lesson", "x", {})])
     database(native, [(account, "course", "c", {"name":"current"})])
-    account_file = tmp_path / "account.json"; account_file.write_text(json.dumps(account))
+    account_file = tmp_path / "account.json"
+    account_file.write_text(json.dumps(account))
     result = migrate(legacy, native, account_file, tmp_path / "backups")
     assert (result["inserted"], result["conflicts"], result["enriched"]) == (1, 1, 1)
     with sqlite3.connect(native) as db:
@@ -35,11 +36,13 @@ def test_migration_maps_account_preserves_current_and_backups(tmp_path):
 
 
 def test_sensitive_conflict_rolls_back_every_record(tmp_path):
-    account = "test-account"; owner = hashlib.sha256(account.encode()).hexdigest()[:24]
+    account = "test-account"
+    owner = hashlib.sha256(account.encode()).hexdigest()[:24]
     legacy, native = tmp_path / "old.sqlite", tmp_path / "new.sqlite"
     database(legacy, [(owner,"course","new",{"name":"new"}), (owner,"materials","l",{"text":"old"})])
     database(native, [(account,"materials","l",{"text":"current"})])
-    account_file = tmp_path / "account.json"; account_file.write_text(json.dumps(account))
+    account_file = tmp_path / "account.json"
+    account_file.write_text(json.dumps(account))
     with pytest.raises(ValueError, match="未写入任何记录"):
         migrate(legacy, native, account_file, tmp_path / "backups")
     with sqlite3.connect(native) as db:
