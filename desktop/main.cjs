@@ -145,7 +145,7 @@ async function stopBackend() {
 function createWindow() {
   window = new BrowserWindow({
     title: 'BUAA Learn', width: 1400, height: 900, minWidth: 960, minHeight: 640,
-    backgroundColor: '#ffffff', show: false,
+    backgroundColor: '#FAF9F6', show: false,
     webPreferences: { preload: path.join(__dirname, 'settings-preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, spellcheck: false },
   });
   window.once('ready-to-show', () => window.show());

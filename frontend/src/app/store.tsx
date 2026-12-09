@@ -1,0 +1,217 @@
+import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react'
+import {api} from './api'
+import type {AppStatePayload, JobItem} from './types'
+import {readStorage, writeStorage} from '@/shared/lib/format'
+
+export interface ToastMessage {
+  id: number
+  text: string
+  tone: 'default' | 'success' | 'danger'
+}
+
+interface AppContextValue {
+  state: AppStatePayload | null
+  loading: boolean
+  error: string
+  recentCourseIds: string[]
+  toasts: ToastMessage[]
+  commandOpen: boolean
+  setCommandOpen: (open: boolean) => void
+  refresh: () => Promise<AppStatePayload | null>
+  notify: (text: string, tone?: ToastMessage['tone']) => void
+  dismissToast: (id: number) => void
+  rememberCourse: (courseId: string) => void
+  login: () => Promise<void>
+  logout: () => Promise<void>
+  enqueueAction: (path: string, successMessage?: string) => Promise<JobItem | null>
+  toggleTask: (taskId: string, done: boolean) => Promise<void>
+}
+
+const AppContext = createContext<AppContextValue | null>(null)
+
+export function AppProvider({children}: {children: ReactNode}) {
+  const [state, setState] = useState<AppStatePayload | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [recentCourseIds, setRecentCourseIds] = useState<string[]>(() =>
+    readStorage<string[]>('buaa-recent-courses', []),
+  )
+  const [toasts, setToasts] = useState<ToastMessage[]>([])
+  const [commandOpen, setCommandOpen] = useState(false)
+  const toastSeq = useRef(0)
+  const prevActiveIds = useRef<Set<string>>(new Set())
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts(list => list.filter(t => t.id !== id))
+  }, [])
+
+  const notify = useCallback((text: string, tone: ToastMessage['tone'] = 'default') => {
+    const id = ++toastSeq.current
+    setToasts(list => [...list.slice(-2), {id, text, tone}])
+    window.setTimeout(() => {
+      setToasts(list => list.filter(t => t.id !== id))
+    }, 3600)
+  }, [])
+
+  const refresh = useCallback(async () => {
+    try {
+      const next = await api<AppStatePayload>('/state')
+      // Detect newly finished jobs for gentle feedback
+      const running = new Set(
+        next.jobs.filter(j => j.status === 'queued' || j.status === 'running').map(j => j.id),
+      )
+      for (const prevId of prevActiveIds.current) {
+        if (!running.has(prevId)) {
+          const doneJob = next.jobs.find(j => j.id === prevId)
+          if (doneJob?.status === 'completed') {
+            notify(doneJob.message || '后台任务已完成', 'success')
+          } else if (doneJob?.status === 'failed') {
+            notify(doneJob.message || '后台任务未完成', 'danger')
+          }
+        }
+      }
+      prevActiveIds.current = running
+      setState(next)
+      setError('')
+      setLoading(false)
+      return next
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '无法连接本地学习服务'
+      setError(message)
+      setLoading(false)
+      return null
+    }
+  }, [notify])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  // Smart polling only while auth is waiting or jobs are active
+  const shouldPoll = Boolean(
+    state?.auth.state === 'waiting' ||
+    state?.jobs.some(j => j.status === 'queued' || j.status === 'running'),
+  )
+
+  useEffect(() => {
+    if (!shouldPoll) return
+    const timer = window.setInterval(() => {
+      void refresh()
+    }, 1800)
+    return () => window.clearInterval(timer)
+  }, [shouldPoll, refresh])
+
+  // Global Cmd/Ctrl+K shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCommandOpen(open => !open)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  const rememberCourse = useCallback((courseId: string) => {
+    setRecentCourseIds(prev => {
+      const next = [courseId, ...prev.filter(id => id !== courseId)].slice(0, 5)
+      writeStorage('buaa-recent-courses', next)
+      return next
+    })
+  }, [])
+
+  const login = useCallback(async () => {
+    try {
+      await api('/auth/login', {method: 'POST'})
+      notify('请在新打开的浏览器窗口中完成北航 SSO 登录')
+      await refresh()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '无法发起登录', 'danger')
+    }
+  }, [notify, refresh])
+
+  const logout = useCallback(async () => {
+    try {
+      await api('/auth/logout', {method: 'POST'})
+      notify('已断开学校连接')
+      await refresh()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '退出失败', 'danger')
+    }
+  }, [notify, refresh])
+
+  const enqueueAction = useCallback(async (path: string, successMessage?: string) => {
+    try {
+      const job = await api<JobItem>(path, {method: 'POST'})
+      if (successMessage) notify(successMessage)
+      await refresh()
+      return job
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '操作失败', 'danger')
+      return null
+    }
+  }, [notify, refresh])
+
+  const toggleTask = useCallback(async (taskId: string, done: boolean) => {
+    setState(prev =>
+      prev ? {...prev, tasks: prev.tasks.map(t => (t.id === taskId ? {...t, done} : t))} : prev,
+    )
+    try {
+      await api(`/tasks/${encodeURIComponent(taskId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({done}),
+      })
+    } catch (err) {
+      // Roll back on failure
+      setState(prev =>
+        prev ? {...prev, tasks: prev.tasks.map(t => (t.id === taskId ? {...t, done: !done} : t))} : prev,
+      )
+      notify(err instanceof Error ? err.message : '更新待办状态失败', 'danger')
+    }
+  }, [notify])
+
+  const value = useMemo<AppContextValue>(
+    () => ({
+      state,
+      loading,
+      error,
+      recentCourseIds,
+      toasts,
+      commandOpen,
+      setCommandOpen,
+      refresh,
+      notify,
+      dismissToast,
+      rememberCourse,
+      login,
+      logout,
+      enqueueAction,
+      toggleTask,
+    }),
+    [
+      state,
+      loading,
+      error,
+      recentCourseIds,
+      toasts,
+      commandOpen,
+      refresh,
+      notify,
+      dismissToast,
+      rememberCourse,
+      login,
+      logout,
+      enqueueAction,
+      toggleTask,
+    ],
+  )
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>
+}
+
+export function useApp() {
+  const ctx = useContext(AppContext)
+  if (!ctx) throw new Error('useApp must be used inside AppProvider')
+  return ctx
+}

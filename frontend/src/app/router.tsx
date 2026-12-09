@@ -1,0 +1,105 @@
+import {useCallback, useEffect, useState} from 'react'
+
+export type RoutePage =
+  | 'timetable'
+  | 'assistant'
+  | 'courses'
+  | 'course'
+  | 'tasks'
+  | 'automations'
+  | 'jobs'
+  | 'settings'
+
+export interface ParsedRoute {
+  page: RoutePage
+  courseId?: string
+  lessonId?: string
+  scope?: string
+  subTab?: string
+  replayRange?: {start: number; end: number} | null
+}
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+export function parseHash(hash: string): ParsedRoute {
+  const cleaned = (hash || '#/timetable').replace(/^#\/?/, '')
+  const [pathPart, queryPart = ''] = cleaned.split('?')
+  const segments = pathPart.split('/').filter(Boolean).map(safeDecode)
+  const params = new URLSearchParams(queryPart)
+
+  const head = segments[0] || 'timetable'
+  if (head === 'timetable') return {page: 'timetable'}
+  if (head === 'courses') return {page: 'courses'}
+  if (head === 'tasks') return {page: 'tasks'}
+  if (head === 'automations') return {page: 'automations'}
+  if (head === 'settings') return {page: 'settings'}
+  if (head === 'jobs') return {page: 'jobs', subTab: segments[1] === 'assistant' ? 'assistant' : 'tasks'}
+
+  if (head === 'course' && segments[1]) {
+    const lessonIdx = segments.indexOf('lesson')
+    return {
+      page: 'course',
+      courseId: segments[1],
+      lessonId: lessonIdx >= 0 ? segments[lessonIdx + 1] : undefined,
+    }
+  }
+
+  if (head === 'assistant') {
+    const start = Number(params.get('start'))
+    const end = Number(params.get('end'))
+    const replayRange = Number.isFinite(start) && Number.isFinite(end) && end > start
+      ? {start, end}
+      : null
+    return {
+      page: 'assistant',
+      scope: segments[1] || params.get('scope') || undefined,
+      lessonId: params.get('lesson') || undefined,
+      replayRange,
+    }
+  }
+
+  return {page: 'timetable'}
+}
+
+export function courseHref(courseId: string, lessonId?: string): string {
+  const base = `#/course/${encodeURIComponent(courseId)}`
+  return lessonId ? `${base}/lesson/${encodeURIComponent(lessonId)}` : base
+}
+
+export function assistantHref(scope?: string, lessonId?: string, range?: {start: number; end: number} | null): string {
+  const base = scope ? `#/assistant/${encodeURIComponent(scope)}` : '#/assistant'
+  const params = new URLSearchParams()
+  if (lessonId) params.set('lesson', lessonId)
+  if (range) {
+    params.set('start', String(Math.floor(range.start)))
+    params.set('end', String(Math.floor(range.end)))
+  }
+  const query = params.toString()
+  return query ? `${base}?${query}` : base
+}
+
+export function useRoute() {
+  const [route, setRoute] = useState<ParsedRoute>(() => parseHash(window.location.hash))
+
+  useEffect(() => {
+    const onHashChange = () => setRoute(parseHash(window.location.hash))
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+
+  const navigate = useCallback((href: string) => {
+    if (window.location.hash === href) {
+      setRoute(parseHash(href))
+    } else {
+      window.location.hash = href
+    }
+  }, [])
+
+  return {route, navigate}
+}

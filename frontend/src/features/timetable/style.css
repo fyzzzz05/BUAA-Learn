@@ -7,5 +7,5 @@
 @theme inline {
  --color-background:var(--background);--color-foreground:var(--foreground);--color-primary:var(--primary);--color-primary-foreground:var(--primary-foreground);--color-muted:var(--muted);--color-muted-foreground:var(--muted-foreground);--color-border:var(--border);--color-ring:var(--ring);--color-popover:var(--background);--color-popover-foreground:var(--foreground);--color-secondary:var(--muted);--color-secondary-foreground:var(--foreground);--color-input:var(--border);
 }
-:root{--background:#fff;--foreground:#26313a;--primary:#365f80;--primary-foreground:#fff;--muted:#f3f5f7;--muted-foreground:#6c7780;--border:#dfe4e8;--ring:#7998b1;--radius:.5rem;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:var(--foreground);background:white;font-size:14px}
+:root{--background:#faf9f6;--foreground:#17202a;--primary:#266094;--primary-foreground:#ffffff;--muted:#f4f2ec;--muted-foreground:#667080;--border:#e6e2d9;--ring:#266094;--radius:.5rem;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:var(--foreground);background:#faf9f6;font-size:14px}
 html,body,#root{margin:0;height:100%;overflow:hidden}button,input{font-family:inherit}button{cursor:pointer}button:disabled{cursor:default}button:focus-visible,summary:focus-visible{outline:2px solid var(--ring);outline-offset:3px}svg{flex-shrink:0}

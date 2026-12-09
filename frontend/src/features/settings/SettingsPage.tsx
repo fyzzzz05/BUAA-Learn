@@ -1,0 +1,332 @@
+import {useEffect, useState} from 'react'
+import {AlertTriangle, Check, Download, FileText, FolderOpen, RefreshCw} from 'lucide-react'
+import {api} from '@/app/api'
+import {useApp} from '@/app/store'
+import {PageHeader, SkeletonBlock, StatusBadge} from '@/shared/ui/workbench'
+
+interface DesktopUpdateState {
+  version: string
+  supported: boolean
+  manualInstall: boolean
+  status: 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'installing'
+  update: {version: string; notes: string; size: number} | null
+  error: string
+  percent: number
+}
+
+interface DesktopBridge {
+  settings(): Promise<DesktopUpdateState>
+  checkUpdate(): Promise<DesktopUpdateState>
+  downloadUpdate(): Promise<DesktopUpdateState>
+  cancelUpdate(): Promise<void>
+  installUpdate(): Promise<DesktopUpdateState>
+  openData(): Promise<boolean>
+  openLog(): Promise<boolean>
+  onUpdate(callback: (value: DesktopUpdateState) => void): () => void
+}
+
+function DesktopPanel({desktop}: {desktop: DesktopBridge}) {
+  const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null)
+  const [err, setErr] = useState('')
+  const [diagErr, setDiagErr] = useState('')
+  const [opening, setOpening] = useState<'data' | 'log' | null>(null)
+
+  useEffect(() => {
+    let active = true
+    const off = desktop.onUpdate(setUpdateState)
+    void desktop
+      .settings()
+      .then(v => {
+        if (active) setUpdateState(cur => cur ?? v)
+      })
+      .catch(() => {
+        if (active) setErr('无法读取桌面版本信息。')
+      })
+    return () => {
+      active = false
+      off()
+    }
+  }, [desktop])
+
+  async function runAction(action: 'checkUpdate' | 'downloadUpdate' | 'cancelUpdate' | 'installUpdate') {
+    setErr('')
+    try {
+      await desktop[action]()
+    } catch {
+      setErr('更新操作未完成，请重试。')
+    }
+  }
+
+  async function openFolder(which: 'data' | 'log') {
+    setDiagErr('')
+    setOpening(which)
+    try {
+      const ok = await (which === 'data' ? desktop.openData() : desktop.openLog())
+      if (!ok) throw new Error('failed')
+    } catch {
+      setDiagErr(which === 'data' ? '无法打开数据目录。' : '无法打开诊断日志。')
+    } finally {
+      setOpening(null)
+    }
+  }
+
+  const status = updateState?.status
+  const busy = status === 'checking' || status === 'downloading' || status === 'installing'
+
+  return (
+    <div id="desktop-settings" className="wb-settings-stack">
+      <section className="wb-settings-card" aria-labelledby="desktop-updates-heading">
+        <div className="wb-settings-card-head">
+          <h2 id="desktop-updates-heading">桌面端更新</h2>
+          {updateState && <StatusBadge tone="neutral">v{updateState.version}</StatusBadge>}
+        </div>
+        <div className="wb-settings-card-body">
+          <div className="wb-inline-actions">
+            <button
+              type="button"
+              className="wb-btn wb-btn-secondary"
+              disabled={!updateState?.supported || busy}
+              onClick={() => void runAction('checkUpdate')}
+            >
+              <RefreshCw size={14} className={status === 'checking' ? 'wb-spin' : undefined} aria-hidden="true" />
+              <span>检查更新</span>
+            </button>
+            <span className="wb-muted-text" role="status">
+              {status === 'checking'
+                ? '正在检查更新…'
+                : status === 'current'
+                  ? '已是当前平台的最新版本'
+                  : updateState && !updateState.supported
+                    ? '此构建不支持应用内更新'
+                    : ''}
+            </span>
+          </div>
+
+          {updateState?.update && status !== 'checking' && (
+            <div className="wb-release-box">
+              <strong>发现新版本 {updateState.update.version}</strong>
+              {updateState.update.notes && <pre>{updateState.update.notes}</pre>}
+              {status === 'downloading' && (
+                <div className="wb-inline-actions">
+                  <div className="wb-progress-bar flex-1">
+                    <span style={{width: `${updateState.percent}%`}} />
+                  </div>
+                  <span className="wb-mono-num">{updateState.percent}%</span>
+                  <button
+                    type="button"
+                    className="wb-btn wb-btn-ghost wb-btn-sm"
+                    onClick={() => void runAction('cancelUpdate')}
+                  >
+                    取消
+                  </button>
+                </div>
+              )}
+              {status === 'available' && (
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-primary"
+                  onClick={() => void runAction('downloadUpdate')}
+                >
+                  <Download size={14} aria-hidden="true" />
+                  <span>下载安装包</span>
+                </button>
+              )}
+              {(status === 'ready' || status === 'installing') && (
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-primary"
+                  disabled={status === 'installing'}
+                  onClick={() => void runAction('installUpdate')}
+                >
+                  {updateState.manualInstall ? '退出并打开安装包' : '退出并安装'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {(err || updateState?.error) && (
+            <div className="wb-alert wb-alert-danger">{err || updateState?.error}</div>
+          )}
+        </div>
+      </section>
+
+      <section className="wb-settings-card" aria-labelledby="desktop-diag-heading">
+        <div className="wb-settings-card-head">
+          <h2 id="desktop-diag-heading">本地数据与诊断</h2>
+        </div>
+        <div className="wb-settings-card-body">
+          <div className="wb-inline-actions">
+            <button
+              type="button"
+              className="wb-btn wb-btn-secondary"
+              disabled={opening !== null}
+              onClick={() => void openFolder('data')}
+            >
+              <FolderOpen size={14} aria-hidden="true" />
+              <span>打开数据目录</span>
+            </button>
+            <button
+              type="button"
+              className="wb-btn wb-btn-secondary"
+              disabled={opening !== null}
+              onClick={() => void openFolder('log')}
+            >
+              <FileText size={14} aria-hidden="true" />
+              <span>打开诊断日志</span>
+            </button>
+          </div>
+          {diagErr && <div className="wb-alert wb-alert-danger">{diagErr}</div>}
+        </div>
+      </section>
+    </div>
+  )
+}
+
+export function SettingsPage() {
+  const {state, loading, refresh, notify} = useApp()
+  const [baseUrl, setBaseUrl] = useState('')
+  const [modelName, setModelName] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [extraModels, setExtraModels] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [initialized, setInitialized] = useState(false)
+
+  useEffect(() => {
+    if (state?.model && !initialized) {
+      setBaseUrl(state.model.base_url || '')
+      setModelName(state.model.model || '')
+      setExtraModels((state.model.assistant_models || []).join('\n'))
+      setInitialized(true)
+    }
+  }, [state?.model, initialized])
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!modelName.trim()) {
+      notify('请填写模型名称', 'danger')
+      return
+    }
+    setSaving(true)
+    try {
+      const assistantList = extraModels
+        .split(/[\n,]+/)
+        .map(s => s.trim())
+        .filter(Boolean)
+
+      await api('/model', {
+        method: 'PUT',
+        body: JSON.stringify({
+          base_url: baseUrl.trim(),
+          model: modelName.trim(),
+          api_key: apiKey.trim() ? apiKey.trim() : null,
+          assistant_models: assistantList.length ? assistantList : undefined,
+        }),
+      })
+      setApiKey('')
+      await refresh()
+      notify('模型配置已保存', 'success')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存模型配置失败', 'danger')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const desktop = (window as unknown as {buaaDesktop?: DesktopBridge}).buaaDesktop
+
+  if (loading && !state) {
+    return (
+      <div className="wb-page">
+        <SkeletonBlock className="h-8 w-40 mb-6" />
+        <SkeletonBlock className="h-72 w-full max-w-2xl" />
+      </div>
+    )
+  }
+
+  return (
+    <div className="wb-page wb-settings-page">
+      <PageHeader
+        title="模型与设置"
+        meta={
+          state?.model.ready ? (
+            <StatusBadge tone="green">模型已就绪</StatusBadge>
+          ) : (
+            <StatusBadge tone="amber">未配置模型</StatusBadge>
+          )
+        }
+      />
+
+      <div className="wb-settings-stack">
+        <section className="wb-settings-card" aria-labelledby="model-config-heading">
+          <div className="wb-settings-card-head">
+            <h2 id="model-config-heading">学习模型服务</h2>
+            {state?.model.has_key && <StatusBadge tone="blue">已保存 API Key</StatusBadge>}
+          </div>
+
+          <form className="wb-settings-form" onSubmit={e => void handleSubmit(e)}>
+            <div className="wb-field">
+              <label htmlFor="cfg-base-url">服务地址（Base URL）</label>
+              <input
+                id="cfg-base-url"
+                type="url"
+                value={baseUrl}
+                onChange={e => setBaseUrl(e.target.value)}
+                placeholder="https://api.deepseek.com/v1"
+                required
+              />
+            </div>
+
+            <div className="wb-field">
+              <label htmlFor="cfg-model">默认模型名称</label>
+              <input
+                id="cfg-model"
+                type="text"
+                value={modelName}
+                onChange={e => setModelName(e.target.value)}
+                placeholder="deepseek-chat"
+                required
+              />
+            </div>
+
+            <div className="wb-field">
+              <label htmlFor="cfg-api-key">API Key</label>
+              <input
+                id="cfg-api-key"
+                type="password"
+                value={apiKey}
+                onChange={e => setApiKey(e.target.value)}
+                placeholder={state?.model.has_key ? '留空则沿用已保存的密钥' : 'sk-...（本地无鉴权服务可留空）'}
+                autoComplete="off"
+              />
+            </div>
+
+            <div className="wb-field">
+              <label htmlFor="cfg-extra-models">课程问答可选模型（可选，每行一个）</label>
+              <textarea
+                id="cfg-extra-models"
+                rows={3}
+                value={extraModels}
+                onChange={e => setExtraModels(e.target.value)}
+                placeholder="需要支持工具调用（Function Calling）的模型 ID"
+              />
+            </div>
+
+            <div className="wb-alert wb-alert-amber">
+              <AlertTriangle size={15} aria-hidden="true" />
+              <span>生成笔记或提问时，课堂文本会发送到上述模型服务，调用费用由对应服务商计费；API Key 仅保存在本机。</span>
+            </div>
+
+            <div className="wb-form-actions">
+              <button type="submit" className="wb-btn wb-btn-primary" disabled={saving}>
+                <Check size={14} aria-hidden="true" />
+                <span>{saving ? '保存中…' : '保存模型配置'}</span>
+              </button>
+            </div>
+          </form>
+        </section>
+
+        {desktop && <DesktopPanel desktop={desktop} />}
+      </div>
+    </div>
+  )
+}
