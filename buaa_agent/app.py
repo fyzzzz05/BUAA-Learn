@@ -307,7 +307,31 @@ def create_app(directory=None, *, desktop_token=None):
         row = service.owned_course(account, course_id)
         lessons = [lesson for lesson in store.list(account, "lesson") if lesson["course_id"] == course_id]
         lessons.sort(key=lambda lesson: lesson["date"], reverse=True)
-        return {"course": row, "lessons": lessons,
+        enriched = []
+        for item in lessons:
+            lesson_id = item["id"]
+            analysis = store.get(account, "analysis", lesson_id) or {}
+            material = store.get(account, "materials", lesson_id) or {}
+            sections = [s for s in analysis.get("sections") or [] if s.get("kind") != "gap"]
+            chapters = material.get("platform_chapters") or []
+            psummary = material.get("platform_summary") or {}
+            brief = ""
+            if sections:
+                titles = [str(s.get("title") or "").strip() for s in sections[:3] if s.get("title")]
+                brief = " · ".join(titles)
+            elif psummary.get("overview"):
+                brief = str(psummary["overview"])[:80]
+            elif chapters:
+                titles = [str(c.get("title") or "").strip() for c in chapters[:3] if c.get("title")]
+                brief = " · ".join(titles)
+            keywords = (psummary.get("keywords") or [])[:4]
+            enriched.append({
+                **item,
+                **({"brief": brief} if brief else {}),
+                **({"keywords": keywords} if keywords else {}),
+                "has_platform_summary": bool(chapters or psummary),
+            })
+        return {"course": row, "lessons": enriched,
                 "automation": store.get(account, "automation", course_id)}
 
     @app.post("/api/courses/{course_id}/sync", status_code=202)

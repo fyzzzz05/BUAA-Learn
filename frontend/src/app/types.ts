@@ -123,6 +123,9 @@ export interface LessonSummary {
   has_recording?: boolean
   has_materials?: boolean
   has_analysis?: boolean
+  has_platform_summary?: boolean
+  brief?: string
+  keywords?: string[]
   materials_at?: string | null
   analysis_at?: string | null
 }
@@ -158,6 +161,13 @@ export interface PlatformChapter {
   summary: string
 }
 
+export interface PlatformSummary {
+  overview?: string
+  keywords?: string[]
+  key_points?: string[]
+  qa_pairs?: {question: string; answer: string}[]
+}
+
 export interface LessonMaterials {
   lesson_id?: string
   digest?: string
@@ -165,6 +175,7 @@ export interface LessonMaterials {
   slides?: SlideItem[]
   video_url?: string
   platform_chapters?: PlatformChapter[]
+  platform_summary?: PlatformSummary
   missing?: string[]
 }
 
@@ -236,7 +247,16 @@ export interface AssistantModelOption {
 
 export interface AssistantCitation {
   id: string
-  type: 'courseware' | 'diagram_ocr' | 'transcript' | 'ppt_ocr' | 'platform_chapter' | 'attachment'
+  type:
+    | 'courseware'
+    | 'diagram_ocr'
+    | 'transcript'
+    | 'ppt_ocr'
+    | 'platform_chapter'
+    | 'platform_summary'
+    | 'lesson_note'
+    | 'lesson_task'
+    | 'attachment'
   lesson_id?: string
   lesson_title?: string
   course?: string
@@ -297,6 +317,9 @@ export interface AssistantTurn {
   attachments?: string[]
   replay_range?: {start: number; end: number}
   coverage_notice?: string
+  source_summary?: string[]
+  coverage_meta?: {indexed: number; unindexed: number}
+  lesson_sections?: {part: number; start: number; end: number; section_index?: number}[]
   progress?: {status?: string; summary?: string; steps?: AssistantProgressStep[]}
   answer: {sections?: AssistantAnswerSection[]; insufficient?: string}
   citations: Record<string, AssistantCitation>

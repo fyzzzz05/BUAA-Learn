@@ -212,6 +212,10 @@ function ShellInner({
   const {state, recentCourseIds, toasts, dismissToast, commandOpen, setCommandOpen, login, logout} = useApp()
   const {state: sidebarState, isMobile, setOpenMobile} = useSidebar()
 
+  useEffect(() => {
+    setCommandOpen(false)
+  }, [route.page, route.courseId, route.lessonId, setCommandOpen])
+
   const activeNav = route.page === 'course' ? 'courses' : route.page
   const pendingTaskCount = useMemo(
     () => (state?.tasks ?? []).filter(t => !t.done && !t.superseded).length,

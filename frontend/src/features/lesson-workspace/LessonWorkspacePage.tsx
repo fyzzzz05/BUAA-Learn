@@ -66,6 +66,7 @@ export function LessonWorkspacePage({
 
   const [catalogOpen, setCatalogOpen] = useState(true)
   const [activeTab, setActiveTab] = useState<LessonTab>('timeline')
+  const [timelineSource, setTimelineSource] = useState<'local' | 'platform'>('local')
   const [transcriptQuery, setTranscriptQuery] = useState('')
   const [inspector, setInspector] = useState<SourceInspectorState | null>(null)
   const [lightboxSlide, setLightboxSlide] = useState<{url: string; title: string} | null>(null)
@@ -170,6 +171,16 @@ export function LessonWorkspacePage({
 
   const slides = materials?.slides ?? []
   const sections = analysis?.sections ?? []
+  const platformChapters = materials?.platform_chapters ?? []
+  const platformSummary = materials?.platform_summary
+  const hasLocalTimeline = Boolean(analysis?.timeline_version && sections.length > 0)
+  const hasPlatformBrief = Boolean(platformChapters.length > 0 || platformSummary)
+  const effectiveSource: 'local' | 'platform' =
+    hasLocalTimeline && (timelineSource === 'local' || !hasPlatformBrief)
+      ? 'local'
+      : hasPlatformBrief
+        ? 'platform'
+        : 'local'
   const assignments = analysis?.assignments ?? []
   const notices = analysis?.notices ?? []
 
@@ -229,6 +240,7 @@ export function LessonWorkspacePage({
 
   function lessonStatusBadge(item: LessonSummary) {
     if (item.analysis_at || item.has_analysis) return <StatusBadge tone="green">笔记已生成</StatusBadge>
+    if (item.has_platform_summary) return <StatusBadge tone="amber">智学摘要</StatusBadge>
     if (item.materials_at || item.has_materials) return <StatusBadge tone="blue">材料已就绪</StatusBadge>
     if (item.has_recording) return <StatusBadge tone="blue">回放可用</StatusBadge>
     return <StatusBadge tone="neutral">尚无回放</StatusBadge>
@@ -331,6 +343,7 @@ export function LessonWorkspacePage({
                   onClick={() => onNavigate(courseHref(courseId, item.id))}
                 >
                   <strong>{item.title}</strong>
+                  {item.brief && <span className="wb-catalog-brief">{item.brief}</span>}
                   <span className="wb-catalog-item-meta">
                     {formatShortDate(item.date)}
                     {item.duration ? ` · ${formatClock(item.duration)}` : ''}
@@ -444,7 +457,11 @@ export function LessonWorkspacePage({
                   onChange={setActiveTab}
                   ariaLabel="课次学习视图"
                   options={[
-                    {value: 'timeline', label: '课堂时间轴', count: sections.length || undefined},
+                    {
+                      value: 'timeline',
+                      label: hasLocalTimeline ? '课堂时间轴' : hasPlatformBrief ? '智学课堂速览' : '课堂时间轴',
+                      count: (hasLocalTimeline ? sections.length : platformChapters.length) || undefined,
+                    },
                     {value: 'transcript', label: '原始字幕', count: allSegments.length || undefined},
                     {value: 'slides', label: 'PPT 截图', count: slides.length || undefined},
                     {
@@ -497,17 +514,101 @@ export function LessonWorkspacePage({
             </header>
 
             <div className="wb-stage-scroll">
-              {/* Tab 1: Lecture Timeline (AGENTS.md: learning notes only show lecture timeline) */}
+              {/* Tab 1: Lecture Timeline (supports both Local AI Timeline & Zhixue BUAA Smart Brief) */}
               {activeTab === 'timeline' && (
                 <div className="wb-timeline-pane">
-                  {analysis?.timeline_status === 'partial' && (
-                    <div className="wb-alert wb-alert-amber">
-                      <AlertTriangle size={15} aria-hidden="true" />
-                      <span>部分时间段尚未整理完成，可结合原始字幕或回放核对。</span>
+                  {hasLocalTimeline && hasPlatformBrief && (
+                    <div className="wb-source-switch-bar">
+                      <span className="wb-source-switch-label">
+                        {effectiveSource === 'local'
+                          ? '来源：本地精编时间轴'
+                          : '来源：智学北航摘要（零模型费用）'}
+                      </span>
+                      <div className="wb-source-switch-pills" role="group" aria-label="切换时间轴来源">
+                        <button
+                          type="button"
+                          className={`wb-btn wb-btn-xs ${effectiveSource === 'local' ? 'wb-btn-primary' : 'wb-btn-ghost'}`}
+                          onClick={() => setTimelineSource('local')}
+                        >
+                          本地时间轴
+                        </button>
+                        <button
+                          type="button"
+                          className={`wb-btn wb-btn-xs ${effectiveSource === 'platform' ? 'wb-btn-primary' : 'wb-btn-ghost'}`}
+                          onClick={() => setTimelineSource('platform')}
+                        >
+                          智学北航摘要
+                        </button>
+                      </div>
                     </div>
                   )}
 
-                  {!analysis?.timeline_version || sections.length === 0 ? (
+                  {platformSummary?.keywords && platformSummary.keywords.length > 0 && (
+                    <div className="wb-keywords-bar" aria-label="本讲关键词">
+                      <span className="wb-keywords-title">关键词</span>
+                      {platformSummary.keywords.map(kw => (
+                        <span key={kw} className="wb-keyword-chip">
+                          {kw}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {effectiveSource === 'platform' && hasPlatformBrief ? (
+                    <div className="wb-platform-brief">
+                      {platformSummary?.overview && (
+                        <div className="wb-platform-banner">
+                          <p className="wb-platform-overview">{platformSummary.overview}</p>
+                        </div>
+                      )}
+
+                      {platformChapters.length > 0 && (
+                        <ol className="wb-tl-feed">
+                          {platformChapters.map((ch, idx) => {
+                            const isInspecting =
+                              inspector?.rangeLabel === `${formatClock(ch.start)}–${formatClock(ch.end)}`
+                            return (
+                              <li
+                                key={`${ch.start}-${idx}`}
+                                className={`wb-tl-card ${isInspecting ? 'is-active' : ''}`}
+                              >
+                                <div className="wb-tl-rail" aria-hidden="true">
+                                  <span className="wb-tl-dot" />
+                                  {idx < platformChapters.length - 1 && <span className="wb-tl-line" />}
+                                </div>
+                                <div className="wb-tl-body">
+                                  <div className="wb-tl-top">
+                                    <time className="wb-tl-range">
+                                      {formatClock(ch.start)}–{formatClock(ch.end)}
+                                    </time>
+                                    {allSegments.length > 0 && (
+                                      <button
+                                        type="button"
+                                        className={`wb-cite-pill ${isInspecting ? 'is-active' : ''}`}
+                                        onClick={() =>
+                                          openSectionSource({
+                                            kind: 'chapter',
+                                            title: ch.title,
+                                            summary: ch.summary,
+                                            start: ch.start,
+                                            end: ch.end,
+                                          })
+                                        }
+                                      >
+                                        核对原话
+                                      </button>
+                                    )}
+                                  </div>
+                                  <h3>{ch.title}</h3>
+                                  <p>{ch.summary}</p>
+                                </div>
+                              </li>
+                            )
+                          })}
+                        </ol>
+                      )}
+                    </div>
+                  ) : !hasLocalTimeline ? (
                     <EmptyState
                       icon={<Sparkles size={26} />}
                       title={allSegments.length ? '尚未生成课堂时间轴' : '先获取本节回放材料'}
@@ -516,7 +617,7 @@ export function LessonWorkspacePage({
                           ? '前往「模型与设置」配置学习模型后，即可按讲授顺序整理课堂时间轴。'
                           : allSegments.length > 0
                             ? '生成笔记时会向你配置的模型服务发送课堂文本，可能产生调用费用。'
-                            : '获取课堂语音识别文本与 PPT 截图后，即可生成可核对原文的时间轴笔记。'
+                            : '获取课堂材料后，若有智学北航课堂摘要将自动直出，无需消耗模型额度。'
                       }
                       action={
                         allSegments.length > 0 ? (
@@ -563,7 +664,14 @@ export function LessonWorkspacePage({
                       }
                     />
                   ) : (
-                    <ol className="wb-tl-feed">
+                    <>
+                      {analysis?.timeline_status === 'partial' && (
+                        <div className="wb-alert wb-alert-amber">
+                          <AlertTriangle size={15} aria-hidden="true" />
+                          <span>部分时间段尚未整理完成，可结合原始字幕或回放核对。</span>
+                        </div>
+                      )}
+                      <ol className="wb-tl-feed">
                       {sections.map((sec, idx) => {
                         const isGap = sec.kind === 'gap'
                         const isInspecting =
@@ -687,6 +795,7 @@ export function LessonWorkspacePage({
                         )
                       })}
                     </ol>
+                    </>
                   )}
                 </div>
               )}

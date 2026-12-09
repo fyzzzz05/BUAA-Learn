@@ -1,5 +1,5 @@
 import {useEffect, useState} from 'react'
-import {AlertTriangle, Check, Download, FileText, FolderOpen, RefreshCw} from 'lucide-react'
+import {AlertTriangle, Bug, Check, Copy, Download, ExternalLink, FileText, FolderOpen, RefreshCw} from 'lucide-react'
 import {api} from '@/app/api'
 import {useApp} from '@/app/store'
 import {PageHeader, SkeletonBlock, StatusBadge} from '@/shared/ui/workbench'
@@ -190,6 +190,7 @@ export function SettingsPage() {
   const [extraModels, setExtraModels] = useState('')
   const [saving, setSaving] = useState(false)
   const [initialized, setInitialized] = useState(false)
+  const [copiedDiag, setCopiedDiag] = useState(false)
 
   useEffect(() => {
     if (state?.model && !initialized) {
@@ -233,6 +234,29 @@ export function SettingsPage() {
   }
 
   const desktop = (window as unknown as {buaaDesktop?: DesktopBridge}).buaaDesktop
+
+  async function copyDiagnostics() {
+    const coursesCount = state?.courses.length ?? 0
+    const automationsOn = (state?.automations ?? []).filter(a => a.enabled).length
+    const desktopVer = desktop ? await desktop.settings().then(s => s.version).catch(() => 'unknown') : 'web'
+    const lines = [
+      'BUAA Learn Diagnostics (Sanitized)',
+      `- Runtime: ${desktop ? `Desktop v${desktopVer}` : 'Web / Source'}`,
+      `- Platform: ${navigator.platform || 'unknown'}`,
+      `- Semester: ${state?.semester || 'unset'}`,
+      `- Courses: ${coursesCount} (Automations enabled: ${automationsOn})`,
+      `- Model configured: ${state?.model.ready ? 'yes' : 'no'} (${state?.model.model || 'none'})`,
+      `- Logged in: ${state?.auth?.logged_in ? 'yes' : 'no'}`,
+    ].join('\n')
+    try {
+      await navigator.clipboard.writeText(lines)
+      setCopiedDiag(true)
+      notify('已复制脱敏诊断信息（不含 API Key 与个人学号）', 'success')
+      window.setTimeout(() => setCopiedDiag(false), 1800)
+    } catch {
+      notify('复制失败，请检查剪贴板权限', 'danger')
+    }
+  }
 
   if (loading && !state) {
     return (
@@ -326,6 +350,65 @@ export function SettingsPage() {
         </section>
 
         {desktop && <DesktopPanel desktop={desktop} />}
+
+        <section className="wb-settings-card" aria-labelledby="about-oss-heading">
+          <div className="wb-settings-card-head">
+            <h2 id="about-oss-heading">开源项目与反馈</h2>
+            <StatusBadge tone="neutral">MIT License</StatusBadge>
+          </div>
+          <div className="wb-settings-card-body">
+            <div className="wb-inline-actions" style={{justifyContent: 'space-between'}}>
+              <div className="wb-inline-actions">
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-secondary"
+                  onClick={() => void copyDiagnostics()}
+                >
+                  {copiedDiag ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                  <span>{copiedDiag ? '已复制诊断信息' : '复制脱敏诊断信息'}</span>
+                </button>
+                <a
+                  className="wb-btn wb-btn-secondary"
+                  href="https://github.com/fyzzzz05/BUAA-Learn/issues/new/choose"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <Bug size={14} aria-hidden="true" />
+                  <span>反馈问题 / 提建议</span>
+                </a>
+              </div>
+              <div className="wb-inline-actions">
+                <a
+                  className="wb-btn wb-btn-ghost wb-btn-sm"
+                  href="https://fyzzzz05.github.io/BUAA-Learn/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>项目主页</span>
+                  <ExternalLink size={12} aria-hidden="true" />
+                </a>
+                <a
+                  className="wb-btn wb-btn-ghost wb-btn-sm"
+                  href="https://github.com/fyzzzz05/BUAA-Learn"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>GitHub</span>
+                  <ExternalLink size={12} aria-hidden="true" />
+                </a>
+                <a
+                  className="wb-btn wb-btn-ghost wb-btn-sm"
+                  href="https://github.com/fyzzzz05/BUAA-Learn/blob/main/CHANGELOG.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>更新日志</span>
+                  <ExternalLink size={12} aria-hidden="true" />
+                </a>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   )

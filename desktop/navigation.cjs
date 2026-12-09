@@ -1,5 +1,5 @@
 const externalHosts = new Set([
-  'classroom.msa.buaa.edu.cn', 'resource.msa.buaa.edu.cn', 'github.com',
+  'classroom.msa.buaa.edu.cn', 'resource.msa.buaa.edu.cn', 'github.com', 'fyzzzz05.github.io',
 ]);
 
 function isInternal(raw, origin) {

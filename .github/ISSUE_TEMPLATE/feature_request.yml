@@ -1,0 +1,27 @@
+name: 功能建议 / Feature Request
+description: 提出新功能想法、交互优化或新的课堂工作流建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么学习痛点？ / Problem Statement
+      description: 描述在北航日常上课、复习或写作业中遇到的具体场景。
+      placeholder: 例如：期末复习时希望能一键把多节课的时间轴合并导出……
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的实现或交互方式 / Proposed Solution
+      description: 如果有具体的交互想法、按钮位置或参考产品，欢迎补充。
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息（可选）/ Additional Context
+      description: 截图、草图或其他背景说明。

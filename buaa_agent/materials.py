@@ -128,6 +128,66 @@ def parse_platform_chapters(body, duration):
     return [chapters[key] for key in sorted(chapters)]
 
 
+def parse_platform_summary(body):
+    """Extract extra structured classroom overview fields from Zhixue BUAA intelligent-summary."""
+    result = body.get("result") if isinstance(body, dict) and body.get("success") is True else None
+    if not isinstance(result, dict) or result.get("code") != 200 or not isinstance(result.get("data"), list):
+        return None
+    overview = ""
+    keywords = []
+    key_points = []
+    qa_pairs = []
+
+    def add_unique(target, value, limit, max_len=240):
+        cleaned = " ".join(str(value or "").split())[:max_len]
+        if cleaned and cleaned not in target and len(target) < limit:
+            target.append(cleaned)
+
+    for group in result["data"]:
+        if not isinstance(group, dict):
+            continue
+        kind = str(group.get("type") or "")
+        content = group.get("content")
+        if kind == "Summarization" and isinstance(content, dict):
+            para = content.get("ParagraphSummary") or content.get("paragraphSummary") or content.get("summary")
+            if isinstance(para, str) and para.strip() and not overview:
+                overview = " ".join(para.split())[:1200]
+            qa_rows = content.get("QuestionsAnsweringSummary") or content.get("questionsAnsweringSummary") or []
+            if isinstance(qa_rows, list):
+                for item in qa_rows:
+                    if not isinstance(item, dict):
+                        continue
+                    q = " ".join(str(item.get("Question") or item.get("question") or "").split())[:200]
+                    a = " ".join(str(item.get("Answer") or item.get("answer") or "").split())[:400]
+                    if q and a and len(qa_pairs) < 6:
+                        qa_pairs.append({"question": q, "answer": a})
+        elif kind == "MeetingAssistance" and isinstance(content, dict):
+            kw_rows = content.get("Keywords") or content.get("KeyWords") or content.get("keywords") or []
+            if isinstance(kw_rows, list):
+                for kw in kw_rows:
+                    text = kw.get("Text") if isinstance(kw, dict) else kw
+                    add_unique(keywords, text, 12, 40)
+            for list_key in ("KeySentences", "Actions", "keySentences", "actions"):
+                rows = content.get(list_key) or []
+                if isinstance(rows, list):
+                    for item in rows:
+                        text = (
+                            item.get("Text") or item.get("Description") or item.get("text")
+                            if isinstance(item, dict)
+                            else item
+                        )
+                        add_unique(key_points, text, 8, 280)
+
+    if not any((overview, keywords, key_points, qa_pairs)):
+        return None
+    return {
+        **({"overview": overview} if overview else {}),
+        **({"keywords": keywords} if keywords else {}),
+        **({"key_points": key_points} if key_points else {}),
+        **({"qa_pairs": qa_pairs} if qa_pairs else {}),
+    }
+
+
 def load_materials(session, lesson):
     params = {"course_id": lesson["recording_course_id"], "sub_id": lesson["id"]}
     body = session.classroom("/courseapi/v3/portal-home-setting/get-sub-info", params)
@@ -175,12 +235,15 @@ def load_materials(session, lesson):
         chapter_body = session.classroom("/courseapi/v2/intelligent-summary/detail",
                                          {"sub_id": lesson["id"], "resource_guid": guid}, timeout=5)
         chapters = parse_platform_chapters(chapter_body, duration)
+        platform_summary = parse_platform_summary(chapter_body)
     except PortalError:
         chapters = None
+        platform_summary = None
     digest = hashlib.sha256(json.dumps({"segments": segments, "slides": slides},
                                        sort_keys=True).encode()).hexdigest()
     return {"lesson_id": lesson["id"], "segments": segments, "slides": slides,
             **({"platform_chapters": chapters} if chapters is not None else {}),
+            **({"platform_summary": platform_summary} if platform_summary is not None else {}),
             "videos": videos, "duration": duration, "coverage": coverage(segments, duration),
             "digest": digest, "fetched_at": now(),
             "limitations": ["自动识别存在错词与漏字。", "当前未对 PPT 图像做 OCR，也未自动核听原声。"]}

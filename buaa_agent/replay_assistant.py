@@ -162,6 +162,11 @@ MEASURED_NUMBER = re.compile(
 )
 INSTRUCTIONS = """只依据本轮工具返回的课程和附件证据，用简体中文回答。
 第一段直接回答用户的问题，再用必要的解释和出处展开。用户问概览时归纳主题，用户问原因时解释因果。
+面向北航课堂学习场景，优先善用高层课堂结构化工具，不必为了概括重点强行逐条翻读原始字幕：
+- 了解单讲重点、核心脉络或复习提纲时，优先调用 get_lesson_brief（融合智学北航课堂摘要、本地时间轴笔记与本讲作业事项）。
+- 梳理整门课知识地图、按周对比或快速定位某主题在哪一讲时，优先调用 get_course_digest。
+- 查询本课作业、截止日期、提交平台、平时分或期末考核方式时，优先调用 get_course_deadlines。
+- 只有在学生追问老师原话、具体例题推导、公式细节或要求核对 PPT 画面时，再调用 search_lesson、get_transcript 或 get_ppt_at 深入核对。
 具体问题先用短术语调用 search_lesson，并设置 read_matches=true，让搜索同时读回命中附近的字幕。
 同一范围内要查两个以上不同术语时，可用 search_terms 一次分开查，每个词都有独立的结果。不要把几个词拼成一个短语。
 跨讲比较优先在当前范围搜索各讲共享的核心词，拿到逐讲命中后再分别补查。
@@ -599,6 +604,8 @@ class ReplayTurn:
     lesson_sections: dict[int, dict] = field(default_factory=dict)
     phase: str = "retrieval"
     avoid_quotes: bool = False
+    store: object | None = None
+    owner: str = ""
 
     requested_materials: list[dict] = field(default_factory=list)
 
@@ -1098,6 +1105,218 @@ class ReplayTurn:
         """Read up to six representative, time-ordered parts for a whole lesson overview."""
         return self._read_lesson_parts(lesson_id, "outline")
 
+    def get_lesson_brief(self, lesson_id: str) -> dict:
+        """Read a single lesson's structured brief: Zhixue BUAA smart summary/chapters, local timeline notes, and extracted assignments/notices. Prefer this over raw transcripts for lesson overviews."""
+        started = perf_counter()
+        lesson = self.lesson(lesson_id)
+        if not lesson:
+            return {"error": "课次超出当前范围"}
+        if self.store is None:
+            return self.get_lesson_outline(lesson_id)
+        materials = self.store.get(self.owner, "materials", lesson_id) or {}
+        analysis = self.store.get(self.owner, "analysis", lesson_id) or {}
+        psummary = materials.get("platform_summary") or {}
+        chapters = materials.get("platform_chapters") or []
+        sections = [s for s in analysis.get("sections") or [] if s.get("kind") != "gap"]
+        assignments = analysis.get("assignments") or []
+        notices = analysis.get("notices") or []
+
+        entries = []
+        sources_available = []
+        overview_payload = {}
+
+        if psummary.get("overview"):
+            src = self.add_evidence(lesson_id, "platform_summary", psummary["overview"])
+            entries.append(src)
+            overview_payload["platform_overview"] = {"text": src["text"], "evidence_id": src["id"]}
+            sources_available.append("智学北航全文精要")
+        if psummary.get("keywords"):
+            overview_payload["keywords"] = psummary["keywords"][:12]
+        if psummary.get("key_points"):
+            overview_payload["key_points"] = psummary["key_points"][:6]
+
+        timeline_rows = []
+        if sections:
+            sources_available.append("本地时间轴笔记")
+            for sec in sections[:12]:
+                text = f"{sec.get('title', '')}：{sec.get('summary', '')}".strip("：")
+                src = self.add_evidence(
+                    lesson_id, "lesson_note", text,
+                    start=sec.get("start"), end=sec.get("end"),
+                )
+                entries.append(src)
+                timeline_rows.append({
+                    "title": sec.get("title", ""),
+                    "start": sec.get("start"),
+                    "end": sec.get("end"),
+                    "evidence_id": src["id"],
+                })
+        elif chapters:
+            sources_available.append("智学北航课堂摘要")
+            for ch in chapters[:12]:
+                text = f"{ch.get('title', '')}：{ch.get('summary', '')}".strip("：")
+                src = self.add_evidence(
+                    lesson_id, "platform_chapter", text,
+                    start=ch.get("start"), end=ch.get("end"),
+                )
+                entries.append(src)
+                timeline_rows.append({
+                    "title": ch.get("title", ""),
+                    "start": ch.get("start"),
+                    "end": ch.get("end"),
+                    "evidence_id": src["id"],
+                })
+
+        task_rows = []
+        if assignments or notices:
+            sources_available.append("本讲作业与事项")
+            for item in assignments[:8]:
+                deadline = f"（截止：{item['deadline']}）" if item.get("deadline") else ""
+                src = self.add_evidence(lesson_id, "lesson_task", f"作业：{item.get('text', '')}{deadline}")
+                entries.append(src)
+                task_rows.append({"kind": "assignment", "deadline": item.get("deadline", ""), "evidence_id": src["id"]})
+            for item in notices[:8]:
+                src = self.add_evidence(lesson_id, "lesson_task", f"事项：{item.get('text', '')}")
+                entries.append(src)
+                task_rows.append({"kind": "notice", "evidence_id": src["id"]})
+
+        self.record_step(
+            "lesson_brief", len(entries), started,
+            lesson_id=lesson_id, parameters={"lesson_id": lesson_id},
+        )
+        if not entries:
+            return {
+                "lesson": lesson_locator(lesson),
+                "note": "该课次暂无智学北航摘要或本地时间轴笔记，请改用 get_lesson_outline 或 search_lesson。",
+                **self.evidence_payload([]),
+            }
+        return {
+            "lesson": lesson_locator(lesson),
+            "sources_available": sources_available,
+            **overview_payload,
+            "timeline": timeline_rows,
+            "tasks_and_notices": task_rows,
+            **self.evidence_payload(entries),
+        }
+
+    def get_course_digest(self) -> dict:
+        """Read a chronological knowledge map of the whole course using Zhixue BUAA summaries and local notes, avoiding raw subtitle sampling."""
+        started = perf_counter()
+        if self.store is None:
+            return self.get_course_outline()
+        lessons = sorted(
+            self.scope["lessons"],
+            key=lambda row: (not row.get("date"), row.get("date") or "", row["id"]),
+        )
+        entries = []
+        digest_rows = []
+        for lesson in lessons:
+            lid = lesson["id"]
+            materials = self.store.get(self.owner, "materials", lid) or {}
+            analysis = self.store.get(self.owner, "analysis", lid) or {}
+            psummary = materials.get("platform_summary") or {}
+            chapters = materials.get("platform_chapters") or []
+            sections = [s for s in analysis.get("sections") or [] if s.get("kind") != "gap"]
+
+            summary_text = ""
+            kind = "lesson_note"
+            if sections:
+                titles = [f"{s.get('title', '')}（{str(s.get('summary', ''))[:60]}）" for s in sections[:5]]
+                summary_text = "；".join(titles)
+                kind = "lesson_note"
+            elif psummary.get("overview"):
+                summary_text = str(psummary["overview"])[:300]
+                kind = "platform_summary"
+            elif chapters:
+                titles = [f"{c.get('title', '')}（{str(c.get('summary', ''))[:60]}）" for c in chapters[:5]]
+                summary_text = "；".join(titles)
+                kind = "platform_chapter"
+
+            row = {
+                **lesson_locator(lesson),
+                "keywords": (psummary.get("keywords") or [])[:6],
+                "has_notes": bool(sections),
+                "has_platform_summary": bool(psummary or chapters),
+            }
+            if summary_text:
+                src = self.add_evidence(lid, kind, f"{lesson['title']}：{summary_text}")
+                entries.append(src)
+                row["evidence_id"] = src["id"]
+            else:
+                row["note"] = "仅含字幕索引，需要时可调用 get_lesson_outline"
+            digest_rows.append(row)
+
+        self.record_step("course_digest", len(digest_rows), started, total=len(lessons))
+        return {
+            "course": self.scope.get("course", ""),
+            "total_indexed": len(lessons),
+            "unindexed_lessons": self.scope.get("unindexed_lessons", 0),
+            "lessons": digest_rows,
+            **self.evidence_payload(entries),
+        }
+
+    def get_course_deadlines(self, include_done: bool = False) -> dict:
+        """Read all extracted homework assignments, deadlines, submission platforms, and exam/assessment notices for this course."""
+        started = perf_counter()
+        if self.store is None:
+            return {"error": "当前环境不支持直接读取课程作业汇总，请改用 search_lesson 搜索作业或考核。"}
+        course_id = self.scope.get("course_id", "")
+        allowed_lessons = {row["id"] for row in self.scope["lessons"]}
+        tasks = [
+            row for row in self.store.list(self.owner, "task")
+            if not row.get("superseded")
+            and (row.get("course_id") == course_id or row.get("lesson_id") in allowed_lessons)
+            and (include_done or not row.get("done"))
+        ]
+        notices = []
+        for analysis in self.store.list(self.owner, "analysis"):
+            if analysis.get("course_id") == course_id or analysis.get("lesson_id") in allowed_lessons:
+                for item in analysis.get("notices") or []:
+                    notices.append({
+                        **item,
+                        "lesson_id": analysis.get("lesson_id", ""),
+                        "lesson_title": analysis.get("lesson_title", ""),
+                    })
+
+        entries = []
+        hw_items = []
+        for row in tasks[:20]:
+            lid = str(row.get("lesson_id") or (self.scope["lessons"][0]["id"] if self.scope["lessons"] else ""))
+            status = "已完成" if row.get("done") else "待完成"
+            deadline = f"｜截止：{row['deadline']}" if row.get("deadline") else ""
+            text = f"[{status}] {row.get('text', '')}{deadline}（来自 {row.get('lesson_title', '')}）"
+            src = self.add_evidence(lid, "lesson_task", text)
+            entries.append(src)
+            hw_items.append({
+                "lesson_id": lid,
+                "lesson_title": row.get("lesson_title", ""),
+                "done": bool(row.get("done")),
+                "deadline": row.get("deadline", ""),
+                "evidence_id": src["id"],
+            })
+
+        notice_items = []
+        for item in notices[:20]:
+            lid = str(item.get("lesson_id") or (self.scope["lessons"][0]["id"] if self.scope["lessons"] else ""))
+            text = f"[重要事项] {item.get('text', '')}（来自 {item.get('lesson_title', '')}）"
+            src = self.add_evidence(lid, "lesson_task", text)
+            entries.append(src)
+            notice_items.append({
+                "lesson_id": lid,
+                "lesson_title": item.get("lesson_title", ""),
+                "evidence_id": src["id"],
+            })
+
+        self.record_step("course_deadlines", len(entries), started, parameters={"include_done": include_done})
+        return {
+            "course": self.scope.get("course", ""),
+            "assignments": hw_items,
+            "notices": notice_items,
+            "note": "以上为已整理课次中自动提取的作业与考核提醒；若未提取到，可继续用 search_lesson 搜索原话。"
+                    if entries else "暂未找到已提取的作业或重要事项记录，建议用 search_lesson 搜索“作业 / 考核 / 提交”关键词。",
+            **self.evidence_payload(entries),
+        }
+
     def list_lesson_sections(self, lesson_id: str) -> dict:
         """List chronological parts and source excerpts for a single lesson's section-by-section summary."""
         return self._read_lesson_parts(lesson_id, "lesson_sections")
@@ -1545,6 +1764,8 @@ async def run_model(turn, configuration, question):
         prompt_body["replay_window"] = turn.replay_window.as_dict()
     tools = [turn.list_lessons, turn.search_lesson, turn.search_terms, turn.get_slide, turn.get_transcript,
              turn.get_ppt_at, turn.get_lesson_outline, turn.list_lesson_sections, turn.read_evidence]
+    if turn.store is not None:
+        tools.extend([turn.get_lesson_brief, turn.get_course_digest, turn.get_course_deadlines])
     if len(lessons) > 1:
         tools.append(turn.get_course_outline)
     instructions = INSTRUCTIONS
@@ -2370,7 +2591,8 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
                       recent_turns=[{key: value for key, value in entry.items()
                                      if key not in {"pending_question", "references_by_lesson", "practice_record", "attachment_set"}}
                                     for entry in recent],
-                      ppt_ocr=lambda lesson, start: read_cached_ppt_ocr(store, owner, lesson, start))
+                      ppt_ocr=lambda lesson, start: read_cached_ppt_ocr(store, owner, lesson, start),
+                      store=store, owner=owner)
     started = perf_counter()
     trace = {"scope": body.scope, "scope_label": clean_text(scope["label"]), "started_at": now(),
              "status": "running", "instance": TRACE_INSTANCE, "model": configuration[1],
@@ -2655,7 +2877,7 @@ def assistant_diagnostics(store, owner):
 
 def citation_ppt(source, materials):
     start = source.get("start")
-    if start is None or source["type"] == "platform_chapter":
+    if start is None or source["type"] in {"platform_chapter", "platform_summary", "lesson_note", "lesson_task"}:
         return source
     screenshot_time = source.get("screenshot_time") if source["type"] in {"transcript", "ppt_ocr"} else start
     images = {
@@ -2735,10 +2957,31 @@ def make_answer_record(store, owner, turn, scope_id, question, answer, record_id
             **source, "lesson": turn.lesson(lesson_id)["title"], "video": video,
             "course_id": scope["course_id"], "image": None,
         }, materials)
+    source_label_map = {
+        "platform_summary": "智学北航全文精要",
+        "platform_chapter": "智学北航课堂摘要",
+        "lesson_note": "本地时间轴笔记",
+        "lesson_task": "作业与考核记录",
+        "courseware": "课程课件",
+        "ppt_ocr": "PPT 截图",
+        "diagram_ocr": "课件图表",
+        "transcript": "课堂原话字幕",
+        "attachment": "上传附件",
+    }
+    used_sources = list(dict.fromkeys(
+        source_label_map[src["type"]]
+        for src in citations.values()
+        if src.get("type") in source_label_map
+    ))
     record = {
         "id": record_id, "scope": scope_id, "scope_label": scope["label"], "question": question,
         "answer": answer.model_dump(), "citations": citations, "steps": turn.steps,
         "characters": turn.characters,
+        "source_summary": used_sources,
+        "coverage_meta": {
+            "indexed": len(scope.get("lessons", [])),
+            "unindexed": scope.get("unindexed_lessons", 0),
+        },
     }
     if turn.lesson_sections:
         section_indices = {section._lesson_part: index for index, section in enumerate(answer.sections)}

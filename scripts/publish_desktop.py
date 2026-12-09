@@ -39,35 +39,37 @@ def main():
     checksums = Path("release-assets/SHA256SUMS.txt")
     checksums.write_text("".join(lines), encoding="utf-8")
     notes = Path("release-assets/release-notes.md")
-    notes.write_text(f"""BUAA Learn {version} 桌面测试版。安装包内置 Python 服务与登录浏览器，无需安装 Python、Node.js、Ego 或插件。
+    notes.write_text(f"""BUAA Learn {version} 桌面版。安装包内置 Python 服务与登录浏览器，无需安装 Python、Node.js 或插件。
 
 | 系统 | 安装包 |
 | --- | --- |
-| Apple Silicon Mac（M 系列） | mac-arm64.dmg |
-| Intel Mac | mac-x64.dmg |
-| Windows x64 | win-x64.exe |
+| Apple Silicon Mac（M 系列） | `BUAA-Learn-{version}-mac-arm64.dmg` |
+| Intel Mac | `BUAA-Learn-{version}-mac-x64.dmg` |
+| Windows x64 | `BUAA-Learn-{version}-win-x64.exe` |
 
-安装后点击 **SSO 登录**；在 **模型与设置** 填写模型，或从菜单 **文件 → 打开配置目录** 编辑 `.env.local` 后重启。课程、笔记及配置保存在本机，安装包不含作者账户、API 密钥或课堂数据。
+### 本版亮点
 
-- 全新重做的浅色学术工作台前端（统一 React 19 + TypeScript 单页应用），支持 ⌘K 快速跳转课程与页面。
-- 课次工作区升级为三栏分屏体验：左侧切课次、中间读课堂时间轴/字幕/PPT/作业、右侧同屏滑出课堂原话与回放核对，告别模态框遮挡。
-- 学习助手全面重构：支持 SSE 实时检索过程、暖琥珀出处徽章与右侧同屏出处/课件核对面板。
-- 默认打开课程表，登录后每次进入自动同步调课和教室变更；课程自动化采用草稿批量保存，支持定时检查新回放。
-- 模型密钥按服务地址保存（macOS 钥匙串 / Windows DPAPI）；设置内置应用更新、打开数据目录和诊断日志入口。
+- **智学北航原生概要（零模型费用）**：深度解析智学北航智能摘要的全文精要、关键词与章节，在左侧课次目录与主工作台直出，不花模型额度即可一眼看懂每节课讲了什么；同时支持「本地时间轴 / 智学北航摘要」一键切换。
+- **北航专属课堂学习助手**：新增 `get_lesson_brief`、`get_course_digest`、`get_course_deadlines` 课堂语义工具与 4 张高频学习场景卡；每次回答顶部展示绿色「安心来源条」（标明依据来源与已覆盖讲数），按需点开右侧「核对出处」抽屉即可核实原话或跳转课次。
+- **交互与视觉细节打磨**：全站下拉选择器升级为按钮触发 + 弹窗内搜索（无输入光标干扰）；修复 `⌘K` 快速跳转弹窗居中与课程自动化 Switch 滑块对齐问题；精简多余提示文案。
+- **macOS 钥匙串静默访问**：读写模型密钥时不再意外弹出系统钥匙串认证窗。
+- **开源反馈与脱敏诊断**：设置页新增「开源项目与反馈」卡片，支持一键复制不含 API Key 和学号的脱敏诊断信息。
 
-三种系统构建均通过后端测试、内置 Chromium 启动、冻结环境 PDF 去重导出和实际桌面窗口启动测试。[构建记录]({run['html_url']}) · 源码 `{revision}`。学校 SSO 需要用户本人操作，自动测试不代替各校网环境下的实机登录验证。
+---
 
-当前未配置 Apple Developer ID / 公证或 Windows 代码签名，系统可能显示来源或信誉提示。可在「模型与设置 → 应用更新」检查新版，也可直接下载新版安装包。本机学习数据保留。
+安装后点击 **SSO 登录** 同步课表；在 **模型与设置** 配置任意 OpenAI 兼容模型即可使用本地精编时间轴与课程问答。课程、笔记及配置均保存在本机，安装包不含任何个人账户、密钥或课堂数据。
 
-macOS 关闭窗口后应用继续运行，⌘Q 退出；Windows 关闭最后一个窗口即退出。自动化需要应用运行且学校登录有效；生成笔记会发送课堂文本至你配置的模型服务，并可能产生调用费用。
+三种系统构建均通过后端测试、内置 Chromium 启动、冻结环境 PDF 去重导出和实际桌面窗口启动测试。[构建记录]({run['html_url']}) · 源码 `{revision}` · [完整更新日志](https://github.com/{repository}/blob/main/CHANGELOG.md) · [项目官网与演示](https://fyzzzz05.github.io/BUAA-Learn/)。
 
-[配置、数据迁移及自行构建说明](https://github.com/{repository}/blob/main/docs/desktop.md)。非北航官方应用，AI 整理结果请结合课堂原文核对。安装包的 SHA-256 校验值见 `SHA256SUMS.txt`。
+当前未配置 Apple Developer ID / 公证或 Windows 代码签名，系统可能显示来源或信誉提示。可在「模型与设置 → 桌面端更新」检查新版并自动校验 SHA-256，本机学习数据完整保留。
+
+非北航官方应用，AI 整理结果请结合课堂原文核对。安装包的 SHA-256 校验值见 `SHA256SUMS.txt`。
 """, encoding="utf-8")
     # A separate desktop tag avoids triggering the source-tag build a second time.
     subprocess.run([
         "gh", "release", "create", f"desktop-v{version}", "--repo", repository,
-        "--target", revision, "--title", f"BUAA Learn {version} · 桌面测试版",
-        "--prerelease", "--notes-file", str(notes), *assets, str(checksums),
+        "--target", revision, "--title", f"BUAA Learn {version}",
+        "--latest", "--notes-file", str(notes), *assets, str(checksums),
     ], check=True)
 
 

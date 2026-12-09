@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 项目主页与在线演示 / Project Landing Page
+    url: https://fyzzzz05.github.io/BUAA-Learn/
+    about: 查看 BUAA Learn 特性介绍、交互式演示与最新版本下载
+  - name: 使用文档 / Documentation
+    url: https://github.com/fyzzzz05/BUAA-Learn/blob/main/docs/getting-started.md
+    about: 桌面版安装、登录、模型配置与常见问题说明
+  - name: 安全漏洞私密报告 / Security Advisories
+    url: https://github.com/fyzzzz05/BUAA-Learn/security/advisories/new
+    about: 如发现涉及认证、本地数据或安全边界的问题，请通过私密渠道提交

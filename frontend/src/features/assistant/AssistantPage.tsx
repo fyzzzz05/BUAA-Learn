@@ -3,15 +3,20 @@ import {AnimatePresence, motion} from 'motion/react'
 import {
   ArrowUp,
   ArrowUpRight,
+  BookOpen,
   Check,
   ChevronRight,
+  ClipboardCheck,
   Copy,
+  GraduationCap,
   History,
+  Map as MapIcon,
   MessageCircle,
   Paperclip,
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Square,
   X,
 } from 'lucide-react'
@@ -38,24 +43,30 @@ import {
 const SOURCE_TYPES: Record<string, string> = {
   courseware: '课件',
   diagram_ocr: '图表 OCR',
-  transcript: '字幕',
+  transcript: '课堂原话',
   ppt_ocr: 'PPT 截图',
-  platform_chapter: '课堂摘要',
+  platform_chapter: '智学北航摘要',
+  platform_summary: '智学北航精要',
+  lesson_note: '时间轴笔记',
+  lesson_task: '作业与考核',
   attachment: '附件',
 }
 
 const STEP_LABELS: Record<string, string> = {
-  search: '搜索课程资料',
+  lesson_brief: '读取课堂速览与智学摘要',
+  course_digest: '梳理整门课知识地图',
+  course_deadlines: '汇总作业与考核提醒',
+  search: '检索课堂原文',
   slide: '读取课件页',
-  transcript: '读取课堂字幕',
+  transcript: '核对课堂原话',
   outline: '读取整讲提纲',
-  lesson_sections: '读取课堂分段',
-  platform_chapters: '读取学校段落总结',
+  lesson_sections: '整理课堂分段概要',
+  platform_chapters: '读取智学北航课堂摘要',
   attachment: '读取上传附件',
   lessons: '查询课次目录',
   ppt: '核对 PPT 截图',
   course_outline: '读取课程提纲',
-  evidence: '核对引用原文',
+  evidence: '恢复引用原文',
   request_course_materials: '请求补充课程资料',
 }
 
@@ -69,7 +80,15 @@ function formatCitationBadge(cite: AssistantCitation): string {
     return `${cite.filename || '附件'}${cite.page ? ` · P.${cite.page}` : ''}`
   }
   const kind = SOURCE_TYPES[cite.type] || '出处'
-  if (cite.type === 'transcript' || cite.type === 'ppt_ocr' || cite.type === 'platform_chapter') {
+  if (cite.type === 'platform_summary' || cite.type === 'lesson_task') {
+    return cite.lesson_title ? `${kind} · ${cite.lesson_title}` : kind
+  }
+  if (
+    cite.type === 'transcript' ||
+    cite.type === 'ppt_ocr' ||
+    cite.type === 'platform_chapter' ||
+    cite.type === 'lesson_note'
+  ) {
     const t = cite.start !== undefined ? formatClock(cite.start) : ''
     const shot = cite.screenshot_page ? ` · P.${cite.screenshot_page}` : ''
     return `${kind} ${t}${shot}`.trim()
@@ -431,15 +450,59 @@ export function AssistantPage({
   }
 
   const currentScopeObj = context?.scopes.find(s => s.id === selectedScope)
-  const samplePrompts = currentScopeObj
+  const scenarioCards = currentScopeObj
     ? currentScopeObj.id.startsWith('course:')
       ? [
-          `梳理《${currentScopeObj.course}》目前讲过的核心主题脉络`,
-          '汇总这门课目前提过的作业安排与考核方式',
+          {
+            icon: MapIcon,
+            title: '整门课知识地图',
+            desc: '按周串联已学章节脉络，一眼看懂整门课主线',
+            prompt: `请按上课顺序整理《${currentScopeObj.course}》目前的知识地图与核心主线，每讲用简洁要点概括。`,
+          },
+          {
+            icon: ClipboardCheck,
+            title: '作业与考核清单',
+            desc: '汇总布置过的作业、截止时间、提交平台与考核方式',
+            prompt: `请帮我汇总《${currentScopeObj.course}》目前所有作业、截止时间、提交平台以及期末考核要求。`,
+          },
+          {
+            icon: BookOpen,
+            title: '最近一讲速览',
+            desc: '结合智学北航摘要与笔记，30 秒回顾上节课重点',
+            prompt: '请直接概括最近一节课讲了哪些核心内容和重点概念。',
+          },
+          {
+            icon: GraduationCap,
+            title: '考前自测出题',
+            desc: '基于课堂重点生成 3 道练习题，先隐藏答案方便自测',
+            prompt: '请根据本课程已整理的重点内容出 3 道概念自测题，先不要显示参考答案。',
+          },
         ]
       : [
-          '按讲授顺序概括这节课讲了哪些重点？',
-          '这节课老师举了什么例子，布置了哪些作业？',
+          {
+            icon: BookOpen,
+            title: '本讲 30 秒速览',
+            desc: '按讲授顺序看清整节课章节概要，不必逐句翻字幕',
+            prompt: '请给我整理这一讲的课堂分段概览与核心重点。',
+          },
+          {
+            icon: ClipboardCheck,
+            title: '本讲作业与提醒',
+            desc: '确认老师课上有没有口头布置作业或强调考试重点',
+            prompt: '这节课老师布置了哪些作业、任务或强调了哪些考核注意事项？',
+          },
+          {
+            icon: MapIcon,
+            title: '核心概念拆解',
+            desc: '用通俗语言串讲本节几个最关键的概念与区别',
+            prompt: '这节课最核心的几个概念分别是什么？它们之间有什么联系和区别？',
+          },
+          {
+            icon: GraduationCap,
+            title: '本讲自测小练',
+            desc: '基于本节课内容出 3 道自测题，先藏答案防剧透',
+            prompt: '根据这节课的重点出 3 道复习自测题，先隐藏答案让我自己想。',
+          },
         ]
     : []
 
@@ -454,7 +517,6 @@ export function AssistantPage({
       <div className="wb-assistant-main">
         <div className="wb-assistant-bar">
           <div className="wb-assistant-bar-left">
-            <StatusBadge tone="amber">带出处核对</StatusBadge>
             {currentScopeObj && (
               <span className="wb-assistant-scope-caption">
                 {currentScopeObj.course}
@@ -535,8 +597,8 @@ export function AssistantPage({
                 <div className="wb-welcome-icon" aria-hidden="true">
                   <MessageCircle size={24} />
                 </div>
-                <h2>想复习什么？</h2>
-                <p>答案基于本地课堂字幕与课件索引生成，每一条结论都可点击出处核实原文。</p>
+                <h2>北航课堂学习助手</h2>
+                <p>优先结合智学北航摘要、本地笔记与作业记录作答；需要核实原话或课件时，再随时点开出处。</p>
 
                 {!modelReady ? (
                   <button
@@ -547,19 +609,28 @@ export function AssistantPage({
                     先配置学习模型
                   </button>
                 ) : (
-                  samplePrompts.length > 0 && (
-                    <div className="wb-prompt-chips">
-                      {samplePrompts.map(prompt => (
-                        <button
-                          key={prompt}
-                          type="button"
-                          className="wb-prompt-chip"
-                          onClick={() => void handleSend(prompt)}
-                        >
-                          <span>{prompt}</span>
-                          <ArrowUpRight size={14} aria-hidden="true" />
-                        </button>
-                      ))}
+                  scenarioCards.length > 0 && (
+                    <div className="wb-scenario-grid">
+                      {scenarioCards.map(card => {
+                        const Icon = card.icon
+                        return (
+                          <button
+                            key={card.title}
+                            type="button"
+                            className="wb-scenario-card"
+                            onClick={() => void handleSend(card.prompt)}
+                          >
+                            <span className="wb-scenario-icon" aria-hidden="true">
+                              <Icon size={17} />
+                            </span>
+                            <span className="wb-scenario-body">
+                              <strong>{card.title}</strong>
+                              <small>{card.desc}</small>
+                            </span>
+                            <ArrowUpRight size={14} className="wb-scenario-arrow" aria-hidden="true" />
+                          </button>
+                        )
+                      })}
                     </div>
                   )
                 )}
@@ -602,42 +673,109 @@ export function AssistantPage({
                       )}
 
                       <div className="wb-answer-card">
-                        {turn.coverage_notice && (
-                          <div className="wb-answer-notice">{turn.coverage_notice}</div>
+                        {((turn.source_summary && turn.source_summary.length > 0) ||
+                          turn.coverage_meta ||
+                          turn.coverage_notice) && (
+                          <div className="wb-assurance-bar">
+                            <span className="wb-assurance-left">
+                              <ShieldCheck size={14} aria-hidden="true" />
+                              <span>
+                                {turn.source_summary?.length
+                                  ? `依据：${turn.source_summary.join(' · ')}`
+                                  : turn.coverage_notice || '基于本地课程资料'}
+                              </span>
+                            </span>
+                            {turn.coverage_meta && (
+                              <span className="wb-assurance-meta">
+                                已覆盖 {turn.coverage_meta.indexed} 讲
+                                {turn.coverage_meta.unindexed > 0
+                                  ? ` · 另有 ${turn.coverage_meta.unindexed} 讲未抓取`
+                                  : ''}
+                              </span>
+                            )}
+                          </div>
                         )}
 
-                        {sections.map((sec, idx) => {
-                          const cites = (sec.evidence_ids ?? [])
-                            .map(id => turn.citations?.[id])
-                            .filter((c): c is AssistantCitation => Boolean(c))
+                        {turn.coverage_notice && turn.source_summary?.length ? (
+                          <div className="wb-answer-notice">{turn.coverage_notice}</div>
+                        ) : null}
 
-                          return (
-                            <div key={idx} className="wb-answer-block">
-                              <p>{sec.text}</p>
-                              {cites.length > 0 && (
-                                <div className="wb-answer-cites">
-                                  {cites.map(cite => {
-                                    const isSelected =
-                                      activeCitation?.turnId === turn.id &&
-                                      activeCitation.citation.id === cite.id
-                                    return (
+                        {turn.lesson_sections && turn.lesson_sections.length > 0 ? (
+                          <ol className="wb-answer-timeline">
+                            {sections.map((sec, idx) => {
+                              const meta = turn.lesson_sections?.find(s => s.section_index === idx)
+                              const [heading, ...rest] = sec.text.split('\n')
+                              const hasHeading = rest.length > 0 && heading.length <= 60
+                              const bodyText = hasHeading ? rest.join('\n') : sec.text
+                              const cites = (sec.evidence_ids ?? [])
+                                .map(id => turn.citations?.[id])
+                                .filter((c): c is AssistantCitation => Boolean(c))
+
+                              return (
+                                <li key={idx} className="wb-answer-tl-item">
+                                  <div className="wb-answer-tl-head">
+                                    {meta && (
+                                      <time className="wb-tl-range">
+                                        {formatClock(meta.start)}–{formatClock(meta.end)}
+                                      </time>
+                                    )}
+                                    {cites[0] && (
                                       <button
-                                        key={cite.id}
                                         type="button"
-                                        className={`wb-amber-pill ${isSelected ? 'is-active' : ''}`}
+                                        className={`wb-soft-cite ${
+                                          activeCitation?.turnId === turn.id &&
+                                          activeCitation.citation.id === cites[0].id
+                                            ? 'is-active'
+                                            : ''
+                                        }`}
                                         onClick={() =>
-                                          setActiveCitation({turnId: turn.id, citation: cite})
+                                          setActiveCitation({turnId: turn.id, citation: cites[0]})
                                         }
                                       >
-                                        {formatCitationBadge(cite)}
+                                        核对出处
                                       </button>
-                                    )
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          )
-                        })}
+                                    )}
+                                  </div>
+                                  {hasHeading && <h4>{heading}</h4>}
+                                  <p>{bodyText}</p>
+                                </li>
+                              )
+                            })}
+                          </ol>
+                        ) : (
+                          sections.map((sec, idx) => {
+                            const cites = (sec.evidence_ids ?? [])
+                              .map(id => turn.citations?.[id])
+                              .filter((c): c is AssistantCitation => Boolean(c))
+
+                            return (
+                              <div key={idx} className="wb-answer-block">
+                                <p>{sec.text}</p>
+                                {cites.length > 0 && (
+                                  <div className="wb-answer-cites">
+                                    {cites.map(cite => {
+                                      const isSelected =
+                                        activeCitation?.turnId === turn.id &&
+                                        activeCitation.citation.id === cite.id
+                                      return (
+                                        <button
+                                          key={cite.id}
+                                          type="button"
+                                          className={`wb-amber-pill ${isSelected ? 'is-active' : ''}`}
+                                          onClick={() =>
+                                            setActiveCitation({turnId: turn.id, citation: cite})
+                                          }
+                                        >
+                                          {formatCitationBadge(cite)}
+                                        </button>
+                                      )
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })
+                        )}
 
                         {turn.answer?.insufficient && (
                           <p className="wb-answer-insufficient">{turn.answer.insufficient}</p>
@@ -780,7 +918,7 @@ export function AssistantPage({
                     void handleSend()
                   }
                 }}
-                placeholder={modelReady ? '围绕课程或单讲内容提问…（Enter 发送，Shift+Enter 换行）' : '请先在「模型与设置」配置模型服务'}
+                placeholder={modelReady ? '围绕课程或单讲内容提问…' : '请先在「模型与设置」配置模型服务'}
                 disabled={!modelReady || Boolean(activeRun)}
                 rows={2}
               />
@@ -834,8 +972,8 @@ export function AssistantPage({
                         value={selectedModel}
                         options={modelOptions}
                         popupSide="top"
+                        popupAlign="end"
                         compact
-                        resetSearchOnClose
                         onChange={val => {
                           if (val) setSelectedModel(val)
                         }}

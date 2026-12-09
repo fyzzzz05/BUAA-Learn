@@ -1,0 +1,63 @@
+name: Bug 反馈 / Bug Report
+description: 反馈使用中遇到的异常、界面问题或抓取失败
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先脱敏，**切勿粘贴任何 API Key、学校密码、Cookie 或个人学号信息**。
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 问题模块 / Module
+      options:
+        - SSO 登录与账号同步
+        - 智学北航回放与材料获取
+        - 课次工作台（时间轴 / 摘要 / 导出）
+        - 学习助手（课程问答与出处核对）
+        - 课程自动化
+        - 桌面端安装与更新
+        - 其他 / Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 运行环境 / Platform
+      options:
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x64)
+        - Windows (x64)
+        - 源码运行 (Web / CLI)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本 / Version
+      placeholder: 例如 v0.3.1 或 commit SHA
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤 / Description & Steps to Reproduce
+      description: 简述你做了什么操作、实际发生了什么、期望是什么。
+      placeholder: |
+        1. 打开「...」页面
+        2. 点击「...」
+        3. 页面提示 / 报错为：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断信息或脱敏日志（可选）/ Diagnostics (Sanitized)
+      description: 可在「模型与设置 → 开源项目与反馈」点击「复制诊断信息」粘贴到此处。
+      render: text

@@ -23,12 +23,13 @@ function ComboboxValue({ ...props }: ComboboxPrimitive.Value.Props) {
 function ComboboxTrigger({
   className,
   children,
+  "aria-label": ariaLabel = "展开选项",
   ...props
 }: ComboboxPrimitive.Trigger.Props) {
   return (
     <ComboboxPrimitive.Trigger
       data-slot="combobox-trigger"
-      aria-label="展开选项"
+      aria-label={ariaLabel}
       className={cn("[&_svg:not([class*='size-'])]:size-4", className)}
       {...props}
     >
