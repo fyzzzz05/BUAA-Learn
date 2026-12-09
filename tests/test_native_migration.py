@@ -4,6 +4,8 @@ import sqlite3
 
 import pytest
 
+pytest.importorskip("fcntl")
+
 from scripts.migrate_native_account import migrate
 
 
