@@ -473,6 +473,52 @@ impl Store {
             .map_err(|_| StoreError::InvalidAnalysis)?;
         let mut stored = serde_json::json!({"lesson_id":lesson,"course_id":course,"segments":segments,"slides":slides,"duration":duration,"coverage":coverage,"digest":digest,"fetched_at":fetched});
         // Only normalized fields cross the durable boundary, never arbitrary host metadata.
+        if let Some(value) = material.get("platform_chapters").filter(|v| !v.is_null()) {
+            if !value
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(Value::is_object))
+            {
+                return Err(StoreError::InvalidAnalysis);
+            }
+            let chapters: Vec<crate::materials::PlatformChapter> =
+                serde_json::from_value(value.clone())?;
+            if chapters.iter().any(|chapter| {
+                !chapter.start.is_finite()
+                    || !chapter.end.is_finite()
+                    || chapter.start < 0.0
+                    || chapter.start >= chapter.end
+                    || chapter.title.trim().is_empty()
+                    || chapter.summary.trim().is_empty()
+            }) {
+                return Err(StoreError::InvalidAnalysis);
+            }
+            stored["platform_chapters"] = serde_json::to_value(chapters)?;
+        }
+        if let Some(value) = material.get("platform_summary").filter(|v| !v.is_null()) {
+            if !value.is_object()
+                || value["qa_pairs"]
+                    .as_array()
+                    .is_some_and(|pairs| pairs.iter().any(|p| !p.is_object()))
+            {
+                return Err(StoreError::InvalidAnalysis);
+            }
+            let summary: crate::materials::PlatformSummary = serde_json::from_value(value.clone())?;
+            if summary == crate::materials::PlatformSummary::default()
+                || summary
+                    .overview
+                    .iter()
+                    .chain(&summary.keywords)
+                    .chain(&summary.key_points)
+                    .any(|text| text.trim().is_empty())
+                || summary
+                    .qa_pairs
+                    .iter()
+                    .any(|pair| pair.question.trim().is_empty() || pair.answer.trim().is_empty())
+            {
+                return Err(StoreError::InvalidAnalysis);
+            }
+            stored["platform_summary"] = serde_json::to_value(summary)?;
+        }
         if let Some(rows) = material.get("videos") {
             let mut videos = Vec::new();
             for row in rows.as_array().ok_or(StoreError::InvalidAnalysis)? {
@@ -1181,10 +1227,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
     static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    #[test]
-    fn materials_refresh_is_validated_owner_scoped_and_atomic() {
-        let path = temp_db();
-        let mut store = Store::open(&path).unwrap();
+    fn material_fixture(store: &mut Store) -> Value {
         store
             .put("a", RecordKind::Course, "c", &serde_json::json!({"id":"c"}))
             .unwrap();
@@ -1207,7 +1250,85 @@ mod tests {
                     .unwrap()
             )
         );
-        let material = serde_json::json!({"lesson_id":"l","course_id":"c","recording_course_id":"r","segments":segments,"slides":slides,"duration":60.0,"digest":digest,"fetched_at":"2026-11-01T00:00:00Z","unexpected_secret":"discard"});
+        serde_json::json!({"lesson_id":"l","course_id":"c","recording_course_id":"r","segments":segments,"slides":slides,"duration":60.0,"digest":digest,"fetched_at":"2026-11-01T00:00:00Z","unexpected_secret":"discard"})
+    }
+
+    #[test]
+    fn platform_fields_survive_storage_and_reject_invalid_replacements() {
+        use serde_json::json;
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let mut material = material_fixture(&mut store);
+        material["platform_chapters"] =
+            json!([{"start":0.0,"end":2.5,"title":"章节","summary":"摘要"}]);
+        material["platform_summary"] = json!({
+            "overview":"概览","keywords":["词"],"key_points":["要点"],
+            "qa_pairs":[{"question":"问题","answer":"回答"}]
+        });
+        store.save_materials("a", "c", "l", &material).unwrap();
+        let saved = store.get("a", RecordKind::Material, "l").unwrap().unwrap();
+        let lesson = store.get("a", RecordKind::Lesson, "l").unwrap().unwrap();
+        for key in ["platform_chapters", "platform_summary"] {
+            assert_eq!(saved[key], material[key]);
+        }
+
+        let mut invalid = material.clone();
+        invalid["fetched_at"] = json!("2026-11-02T00:00:00Z");
+        for (pointer, value) in [
+            ("/platform_chapters", json!({})),
+            ("/platform_chapters/0", json!([0, 1, "标题", "摘要"])),
+            ("/platform_chapters/0/start", json!(-0.1)),
+            ("/platform_chapters/0/end", json!(0)),
+            ("/platform_chapters/0/start", json!(true)),
+            ("/platform_chapters/0/title", json!("  ")),
+            ("/platform_chapters/0/summary", json!("")),
+            ("/platform_summary", json!({})),
+            ("/platform_summary", json!("概览")),
+            ("/platform_summary/overview", json!("\t")),
+            ("/platform_summary/key_points", json!([1])),
+            ("/platform_summary/key_points", json!([" "])),
+            ("/platform_summary/keywords", json!([""])),
+            ("/platform_summary/qa_pairs", json!([["问题", "回答"]])),
+            ("/platform_summary/qa_pairs/0/question", json!(null)),
+            ("/platform_summary/qa_pairs/0/answer", json!("　")),
+        ] {
+            let mut bad = invalid.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                store.save_materials("a", "c", "l", &bad).is_err(),
+                "{pointer}"
+            );
+            assert_eq!(
+                store.get("a", RecordKind::Material, "l").unwrap().unwrap(),
+                saved
+            );
+            assert_eq!(
+                store.get("a", RecordKind::Lesson, "l").unwrap().unwrap(),
+                lesson
+            );
+        }
+    }
+
+    #[test]
+    fn null_platform_fields_are_omitted_but_empty_chapters_are_preserved() {
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let mut material = material_fixture(&mut store);
+        material["platform_summary"] = Value::Null;
+        material["platform_chapters"] = Value::Null;
+        store.save_materials("a", "c", "l", &material).unwrap();
+        let saved = store.get("a", RecordKind::Material, "l").unwrap().unwrap();
+        assert!(saved.get("platform_summary").is_none());
+        assert!(saved.get("platform_chapters").is_none());
+        material["platform_chapters"] = serde_json::json!([]);
+        store.save_materials("a", "c", "l", &material).unwrap();
+        let saved = store.get("a", RecordKind::Material, "l").unwrap().unwrap();
+        assert_eq!(saved["platform_chapters"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn materials_refresh_is_validated_owner_scoped_and_atomic() {
+        let path = temp_db();
+        let mut store = Store::open(&path).unwrap();
+        let material = material_fixture(&mut store);
         store.save_materials("a", "c", "l", &material).unwrap();
         let saved = store.get("a", RecordKind::Material, "l").unwrap().unwrap();
         assert!(saved.get("unexpected_secret").is_none());

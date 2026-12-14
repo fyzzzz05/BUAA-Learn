@@ -1,0 +1,33 @@
+[package]
+name = "buaa-learn"
+version = "0.4.0-alpha.1"
+edition = "2021"
+publish = false
+
+[lib]
+name = "buaa_learn_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+buaa-core = { path = "../native/core" }
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking", "json"] }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+chrono = "0.4"
+subtle = "2"
+mime_guess = "2"
+percent-encoding = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
