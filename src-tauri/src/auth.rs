@@ -34,6 +34,9 @@ const EXPIRED: &str = "学校登录已过期，请重新登录";
 const RECORDING: &str = "录播授权已过期，请重新登录";
 const STORAGE: &str = "无法访问系统凭据存储，请重试";
 fn message(e: Error) -> &'static str {
+    reason(&e)
+}
+fn reason(e: &Error) -> &'static str {
     match e {
         Error::LoginRequired => EXPIRED,
         Error::RecordingAuth => RECORDING,
@@ -91,7 +94,40 @@ impl State {
         self.active.as_ref().is_some_and(|x| Arc::ptr_eq(x, a))
     }
 }
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Batch {
+    pub scope: Option<String>,
+    pub lesson_ids: Vec<String>,
+    pub start_date: Option<chrono::NaiveDate>,
+    pub end_date: Option<chrono::NaiveDate>,
+    pub retry_failed_only: bool,
+}
+impl Batch {
+    pub fn valid(&self) -> bool {
+        match self.scope.as_deref().unwrap_or("all") {
+            "all" => true,
+            "selected" => !self.lesson_ids.is_empty(),
+            "date_range" => matches!((self.start_date,self.end_date),(Some(a),Some(b)) if a<=b),
+            _ => false,
+        }
+    }
+    fn matches(&self, l: &Value) -> bool {
+        match self.scope.as_deref() {
+            Some("selected") => self.lesson_ids.iter().any(|id| id == field(l, "lesson_id")),
+            Some("date_range") => field(l, "date")
+                .get(..10)
+                .and_then(|s| s.parse().ok())
+                .is_some_and(|d: chrono::NaiveDate| {
+                    self.start_date <= Some(d) && Some(d) <= self.end_date
+                }),
+            _ => true,
+        }
+    }
+}
 pub enum Work {
+    Timetable,
+    Batch(String, Batch, std::path::PathBuf, String),
     Sync,
     Course(String),
     Materials(String),
@@ -342,7 +378,10 @@ impl AuthManager {
             } else {
                 "请先登录北航统一身份认证"
             })?;
-            if !matches!(work, Work::Sync) && !s.recording {
+            if matches!(&work, Work::Batch(_,_,_,owner) if owner!=&a.owner) {
+                return Err("账户已切换，请重试");
+            }
+            if !matches!(work, Work::Sync | Work::Timetable) && !s.recording {
                 return Err(if s.message == RECORDING {
                     RECORDING
                 } else {
@@ -354,6 +393,8 @@ impl AuthManager {
         let id = crate::bridge::token();
         let (kind, target) = match &work {
             Work::Sync => ("sync", ""),
+            Work::Timetable => ("timetable-sync", ""),
+            Work::Batch(c, ..) => ("batch-fetch", c.as_str()),
             Work::Course(c) => ("course-sync", c.as_str()),
             Work::Materials(l) => ("materials", l.as_str()),
         };
@@ -462,6 +503,24 @@ impl AuthManager {
         let invalid = |_| Error::InvalidResponse;
         let now = chrono::Utc::now();
         let records = match w {
+            Work::Batch(id, b, root, _) => return self.batch(a, s, &id, b, root),
+            Work::Timetable => {
+                let term = s
+                    .semesters()?
+                    .into_iter()
+                    .next()
+                    .ok_or(Error::InvalidResponse)?;
+                self.checkpoint(a, s)?;
+                let today = (now + chrono::Duration::hours(8)).date_naive();
+                let rows = s.schedule(
+                    &(today - chrono::Duration::weeks(22)).to_string(),
+                    &(today + chrono::Duration::weeks(22)).to_string(),
+                )?;
+                vec![
+                    json!({"kind":"meta","id":"semester","body":{"id":term,"synced_at":now}}),
+                    json!({"kind":"meta","id":"semester_schedule","body":{"semester":term,"rows":rows,"synced_at":now}}),
+                ]
+            }
             Work::Sync => {
                 let term = s
                     .semesters()?
@@ -557,4 +616,219 @@ impl AuthManager {
 }
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
+}
+
+fn inventory(l: &Value, m: &Value) -> Value {
+    let any = |key: &str| m[key].as_array().is_some_and(|v| !v.is_empty());
+    let transcript = any("segments");
+    let slides = any("slides");
+    let chapters = any("platform_chapters");
+    let summary = m["platform_summary"]
+        .as_object()
+        .is_some_and(|x| !x.is_empty());
+    let mut missing = vec![];
+    if !transcript {
+        missing.push("原文")
+    }
+    if !summary && !chapters {
+        missing.push("智学摘要或章节")
+    }
+    if !slides {
+        missing.push("课件")
+    }
+    let (status, msg) = if l["has_recording"] != true || field(l, "recording_course_id").is_empty()
+    {
+        ("no_recording", "暂无录播".into())
+    } else if missing.is_empty() {
+        ("ready", String::new())
+    } else if transcript || slides || summary || chapters {
+        ("partial", format!("暂无{}", missing.join("、")))
+    } else {
+        ("pending", String::new())
+    };
+    json!({"lesson_id":l["id"],"date":l["date"],"title":l["title"],"status":status,"message":msg,"has_transcript":transcript,"has_summary":summary,"has_chapters":chapters,"has_slides":slides})
+}
+fn snapshot(id: &str, items: &[Value], running: bool, error: &Value, updated: Value) -> Value {
+    let count = |status: &str| items.iter().filter(|l| l["status"] == status).count();
+    let pending = count("pending") + count("fetching");
+    let status = if running {
+        "running"
+    } else if !error.is_null() || count("partial") + count("failed") + pending > 0 {
+        "partial"
+    } else {
+        "completed"
+    };
+    json!({"course_id":id,"lessons":items,"total":items.len(),"status":status,"completed":count("ready"),"partial":count("partial"),"failed":count("failed"),"no_recording":count("no_recording"),"pending":pending,"error":error,"updated_at":updated})
+}
+pub fn batch_state(db: &Store, o: &str, id: &str) -> Result<Value, buaa_core::store::StoreError> {
+    let prev = db
+        .get(o, Kind::Meta, &format!("batch_fetch:{id}"))?
+        .unwrap_or_default();
+    let mut items = Vec::new();
+    for l in db
+        .list(o, Kind::Lesson)?
+        .into_iter()
+        .filter(|v| v["course_id"] == id)
+    {
+        let lid = field(&l, "id");
+        let m = db.get(o, Kind::Material, lid)?.unwrap_or_default();
+        let mut item = inventory(&l, &m);
+        if let Some(old) = prev["lessons"]
+            .as_array()
+            .and_then(|v| v.iter().find(|x| x["lesson_id"] == lid))
+        {
+            if item["status"] != "no_recording"
+                && (old["status"] == "fetching"
+                    || (old["status"] == "failed" && item["status"] != "ready")
+                    || (item["status"] == "pending"
+                        && matches!(field(old, "status"), "partial" | "no_recording")))
+            {
+                item["status"] = old["status"].clone();
+                item["message"] = old["message"].clone();
+            }
+        }
+        items.push(item);
+    }
+    items.sort_by(|a, b| {
+        (field(a, "date"), field(a, "lesson_id")).cmp(&(field(b, "date"), field(b, "lesson_id")))
+    });
+    Ok(snapshot(
+        id,
+        &items,
+        prev["status"] == "running",
+        &prev["error"],
+        prev["updated_at"].clone(),
+    ))
+}
+impl AuthManager {
+    fn batch(
+        &self,
+        a: &Arc<Active>,
+        s: &mut Session,
+        id: &str,
+        b: Batch,
+        root: std::path::PathBuf,
+    ) -> Result<(), Error> {
+        let o = &a.owner;
+        let invalid = |_| Error::InvalidResponse;
+        let load = || -> Result<Vec<Value>, Error> {
+            Ok(
+                batch_state(&self.db.lock().unwrap(), o, id).map_err(invalid)?["lessons"]
+                    .as_array()
+                    .unwrap()
+                    .clone(),
+            )
+        };
+        let save = |items: &[Value], running, error| {
+            self.db
+                .lock()
+                .unwrap()
+                .put(
+                    o,
+                    Kind::Meta,
+                    &format!("batch_fetch:{id}"),
+                    &snapshot(id, items, running, &error, json!(chrono::Utc::now())),
+                )
+                .map_err(invalid)
+        };
+        let mut items = load()?;
+        if items.is_empty() {
+            if let Err(e) = self.sync(a, s, Work::Course(id.into())) {
+                save(&items, false, json!(reason(&e)))?;
+                return Err(e);
+            }
+            items = load()?;
+        }
+        let mut targets = vec![];
+        let mut cached = vec![];
+        for (i, item) in items.iter_mut().enumerate() {
+            if item["status"] == "fetching" {
+                item["status"] = "pending".into()
+            }
+            if b.matches(item)
+                && !b.retry_failed_only
+                && item["has_slides"] == true
+                && matches!(field(item, "status"), "ready" | "partial")
+            {
+                cached.push(field(item, "lesson_id").to_owned());
+            }
+            if !b.matches(item)
+                || item["status"] == "no_recording"
+                || (item["status"] != "failed"
+                    && (b.retry_failed_only
+                        || item["has_transcript"] == true
+                        || item["has_slides"] == true))
+            {
+                continue;
+            }
+            item["status"] = "pending".into();
+            item["message"] = "".into();
+            targets.push(i);
+        }
+        for i in targets {
+            let lid = field(&items[i], "lesson_id").to_owned();
+            items[i]["status"] = "fetching".into();
+            items[i]["message"] = "".into();
+            save(&items, true, Value::Null)?;
+            let result = self
+                .checkpoint(a, s)
+                .and_then(|_| self.sync(a, s, Work::Materials(lid.clone())));
+            match result {
+                Ok(()) => {
+                    let (lesson, material) = {
+                        let db = self.db.lock().unwrap();
+                        (
+                            db.get(o, Kind::Lesson, &lid)
+                                .map_err(invalid)?
+                                .ok_or(Error::InvalidResponse)?,
+                            db.get(o, Kind::Material, &lid)
+                                .map_err(invalid)?
+                                .ok_or(Error::InvalidResponse)?,
+                        )
+                    };
+                    items[i] = inventory(&lesson, &material);
+                    if items[i]["status"] == "pending" {
+                        items[i]["status"] = "partial".into();
+                        items[i]["message"] = "暂无课堂材料".into()
+                    }
+                    if items[i]["has_slides"] == true {
+                        cached.push(lid)
+                    }
+                }
+                Err(e @ (Error::LoginRequired | Error::RecordingAuth)) => {
+                    items[i]["status"] = "pending".into();
+                    save(&items, false, json!(reason(&e)))?;
+                    return Err(e);
+                }
+                Err(e) => {
+                    items[i]["status"] = if matches!(e, Error::MissingMaterials) {
+                        "partial"
+                    } else {
+                        "failed"
+                    }
+                    .into();
+                    items[i]["message"] = message(e).into();
+                }
+            }
+        }
+        // Finish school requests first. Existing material records may predate the local image cache.
+        if !cached.is_empty() {
+            save(&items, true, Value::Null)?;
+            for lid in cached {
+                if !self.state.lock().unwrap().current(a) {
+                    break;
+                }
+                let material = self
+                    .db
+                    .lock()
+                    .unwrap()
+                    .get(o, Kind::Material, &lid)
+                    .map_err(invalid)?;
+                if let Some(m) = material {
+                    crate::bridge::pack_service::cache_slides(&root, o, &m)
+                }
+            }
+        }
+        save(&items, false, Value::Null)
+    }
 }

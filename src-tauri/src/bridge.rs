@@ -1,3 +1,5 @@
+#[path = "pack_service.rs"]
+pub(crate) mod pack_service;
 use crate::auth::{AuthManager, Work};
 // Authenticated loopback server. No WebView or Tauri runtime is needed to run it.
 use axum::{
@@ -118,6 +120,27 @@ pub async fn start_bridge(
     let app = Router::new()
         .route("/api/desktop/health", get(health))
         .route("/api/state", get(app_state))
+        .route(
+            "/api/timetable/sync",
+            post(|State(s): State<Shared>| queue(s, Work::Timetable)),
+        )
+        .route(
+            "/api/courses/{course_id}/batch-fetch",
+            get(pack_service::progress).post(pack_service::batch),
+        )
+        .route("/api/courses/{course_id}/pack", get(pack_service::preview))
+        .route(
+            "/api/courses/{course_id}/pack/config",
+            put(pack_service::configure),
+        )
+        .route(
+            "/api/courses/{course_id}/pack/export",
+            post(pack_service::export),
+        )
+        .route(
+            "/api/courses/{course_id}/pack/download/{artifact_id}",
+            get(pack_service::download),
+        )
         .route("/api/courses/{course_id}", get(course))
         .route("/api/lessons/{lesson_id}", get(lesson))
         .route("/api/tasks/{task_id}", patch(task))
@@ -643,12 +666,31 @@ mod tests {
         }
     }
     #[derive(Default, Clone)]
-    struct Recording(Arc<Mutex<&'static str>>);
+    struct Recording(Arc<Mutex<&'static str>>, Arc<Mutex<Vec<String>>>);
 
     impl Transport for Recording {
         fn send(&self, request: &network::Request) -> Result<network::Response, NetworkError> {
             let path = url::Url::parse(&request.url).unwrap();
             let mode = *self.0.lock().unwrap();
+            let lid = path
+                .query_pairs()
+                .find(|(k, _)| k == "sub_id")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            if path.path().ends_with("get-sub-info") {
+                self.1.lock().unwrap().push(lid.clone());
+                match (mode, lid.as_str()) {
+                    ("mixed", "3") => return Err(NetworkError::Transport),
+                    ("interrupt", "3") => return Err(NetworkError::LoginRequired),
+                    ("mixed", "5") => {
+                        return Ok(network::Response {
+                            status: 200,
+                            body: r#"{"code":1}"#.into(),
+                        })
+                    }
+                    _ => {}
+                }
+            }
             if mode == "offline" {
                 return Err(NetworkError::Transport);
             }
@@ -687,6 +729,14 @@ mod tests {
                 }
                 "/courseapi/v3/web-socket/search-trans-result" => {
                     json!({"code":0,"list":[{"all_content":[{"Text":"课堂内容","BeginSec":0,"EndSec":2}]}]})
+                }
+                "/pptnote/v1/schedule/search-ppt"
+                    if matches!(mode, "mixed" | "interrupt" | "retry") =>
+                {
+                    json!({"code":0,"list":[{"created_sec":0,"content":{"pptimgurl":"https://classroom.msa.buaa.edu.cn/a.png"}}]})
+                }
+                "/courseapi/v2/intelligent-summary/detail" if lid == "4" => {
+                    json!({"success":false})
                 }
                 "/pptnote/v1/schedule/search-ppt" => json!({"code":0,"list":[]}),
                 "/courseapi/v2/intelligent-summary/detail" => {
@@ -1237,5 +1287,206 @@ mod tests {
         s.auth.submit(&n, payload("A"));
         assert_eq!(s.auth.status()["state"], "offline");
         assert!(s.secrets.load(&derive_owner_id("A")).unwrap().is_none());
+    }
+    impl Server {
+        async fn write_json(&self, method: Method, path: &str, data: Value, status: u16) -> Value {
+            let r = self
+                .request(method, path)
+                .header("X-BUAA-Local", "1")
+                .json(&data)
+                .send()
+                .await
+                .unwrap();
+            let code = r.status();
+            let body: Value = r.json().await.unwrap();
+            assert_eq!(code, status, "{body}");
+            body
+        }
+        fn seed_lessons(&self, o: &str, ids: &[&str]) {
+            let mut db = self.auth.db.lock().unwrap();
+            for id in ids {
+                db.put(o,Kind::Lesson,id,&json!({"course_id":"c","id":id,"date":format!("2026-09-0{id}"),"title":format!("第{id}讲"),"has_recording":*id!="2","recording_course_id":"r"})).unwrap()
+            }
+        }
+        async fn run_batch(&self, data: Value) -> Value {
+            let path = "/api/courses/c/batch-fetch";
+            let job = self.write_json(Method::POST, path, data, 202).await;
+            assert_eq!(job["kind"], "batch-fetch");
+            self.settle().await;
+            self.get(path).await
+        }
+    }
+    #[tokio::test]
+    async fn timetable_and_catalogue() {
+        let s = Server::start(false).await;
+        s.post("/api/timetable/sync", 401).await;
+        s.connect("abc").await;
+        let state = s.job("/api/timetable/sync", "completed").await;
+        assert_eq!(state["timetable"]["complete"], true);
+        assert_eq!(state["timetable"]["semester"], "term");
+        let state = s.run_batch(json!({})).await;
+        assert_eq!(state["partial"], 1);
+        assert_eq!(state["lessons"][0]["has_transcript"], true);
+    }
+    #[tokio::test]
+    async fn batch_retry_and_resume() {
+        let s = Server::start(false).await;
+        s.connect("abc").await;
+        s.seed_lessons(&derive_owner_id("abc"), &["1", "2", "3", "4", "5"]);
+        *s.school.0.lock().unwrap() = "mixed";
+        let b = s.run_batch(json!({})).await;
+        assert_eq!(b["completed"], 1, "{b}");
+        assert_eq!(b["no_recording"], 1);
+        assert_eq!(b["failed"], 1);
+        assert_eq!(b["partial"], 2);
+        assert_eq!(b["lessons"][3]["has_summary"], false);
+        assert_eq!(b["lessons"][3]["has_slides"], true);
+        assert_eq!(
+            s.get("/api/courses/c/pack").await["lessons"][3]["missing"],
+            json!(["no_platform_summary"])
+        );
+        s.school.1.lock().unwrap().clear();
+        *s.school.0.lock().unwrap() = "retry";
+        let b = s.run_batch(json!({"retry_failed_only":true})).await;
+        assert_eq!(b["failed"], 0);
+        assert_eq!(*s.school.1.lock().unwrap(), ["3"]);
+        s.school.1.lock().unwrap().clear();
+        s.run_batch(json!({})).await;
+        assert_eq!(*s.school.1.lock().unwrap(), ["5"]);
+    }
+    #[tokio::test]
+    async fn batch_stops_at_expiry() {
+        let s = Server::start(false).await;
+        s.connect("abc").await;
+        s.seed_lessons(&derive_owner_id("abc"), &["1", "3", "4"]);
+        *s.school.0.lock().unwrap() = "interrupt";
+        let b = s.run_batch(json!({})).await;
+        assert_eq!(b["completed"], 1, "{b}");
+        assert_eq!(b["pending"], 2);
+        assert_eq!(b["status"], "partial");
+        assert!(b["error"].as_str().unwrap().contains("重新登录"));
+        assert_eq!(s.auth.status()["logged_in"], false);
+        assert_eq!(*s.school.1.lock().unwrap(), ["1", "3"]);
+    }
+    #[tokio::test]
+    async fn offline_pack_export_and_isolation() {
+        let s = Server::start(true).await;
+        s.auth
+            .db
+            .lock()
+            .unwrap()
+            .set_setting("model", &json!({}))
+            .unwrap();
+        let path = "/api/courses/c/pack";
+        let export = "/api/courses/c/pack/export";
+        let view = s.get(path).await;
+        assert_eq!(view["config"]["format"], "zip");
+        assert!(view["last_export"].is_null());
+        assert_eq!(view["summary"]["new_lessons"], 2, "{view}");
+        let cfg = s
+            .write_json(
+                Method::PUT,
+                "/api/courses/c/pack/config",
+                json!({"max_volume_bytes":300000}),
+                200,
+            )
+            .await;
+        assert_eq!(s.get(path).await["config"], cfg);
+        let full = s
+            .write_json(Method::POST, export, json!({"mode":"full"}), 200)
+            .await;
+        let url = full["download_url"].as_str().unwrap();
+        let r = s.request(Method::GET, url).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert!(r.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .contains("UTF-8''%"));
+        let zip = zip::ZipArchive::new(io::Cursor::new(r.bytes().await.unwrap())).unwrap();
+        assert!(zip.file_names().any(|name| name == "00-课程索引.md"));
+        assert!(zip.file_names().any(|name| name == "99-复习提示词模板.md"));
+        s.seed_lessons("a", &["3", "4"]);
+        let inc = json!({"mode":"new_lessons_only"});
+        let next = s.write_json(Method::POST, export, inc.clone(), 200).await;
+        assert_eq!(next["included_lessons"], 2);
+        assert_eq!(
+            s.write_json(Method::POST, export, inc, 200).await["empty_diff"],
+            true
+        );
+        let before = s.get(path).await;
+        assert_eq!(before["summary"]["unchanged_lessons"], 4);
+        s.write_json(Method::POST, export, json!({"format":"pdf"}), 400)
+            .await;
+        assert_eq!(s.get(path).await["last_export"], before["last_export"]);
+        {
+            let mut db = s.auth.db.lock().unwrap();
+            db.put("b", Kind::Course, "c", &json!({"id":"c"})).unwrap();
+            db.set_setting("profile", &json!({"owner":"b"})).unwrap();
+        }
+        assert_eq!(
+            s.request(Method::GET, url).send().await.unwrap().status(),
+            404
+        );
+    }
+    #[tokio::test]
+    async fn scoped_batches() {
+        let s = Server::start(false).await;
+        s.connect("abc").await;
+        s.seed_lessons(&derive_owner_id("abc"), &["1", "3", "4"]);
+        let b = s
+            .run_batch(json!({"scope":"selected","lesson_ids":["4"]}))
+            .await;
+        assert_eq!(b["pending"], 2);
+        s.run_batch(
+            json!({"scope":"date_range","start_date":"2026-09-03","end_date":"2026-09-03"}),
+        )
+        .await;
+        assert_eq!(*s.school.1.lock().unwrap(), ["4", "3"]);
+    }
+    #[tokio::test]
+    async fn pack_text_volumes_and_updates() {
+        let s = Server::start(true).await;
+        let path = "/api/courses/c/pack/export";
+        let single = s
+            .write_json(Method::POST, path, json!({"format":"markdown"}), 200)
+            .await;
+        assert!(single["filename"].as_str().unwrap().ends_with(".md"));
+        let r = s
+            .request(Method::GET, single["download_url"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert!(r.text().await.unwrap().contains("课堂内容"));
+        {
+            let mut db = s.auth.db.lock().unwrap();
+            let mut l = db.get("a", Kind::Lesson, "1").unwrap().unwrap();
+            l["title"] = "更名课次".into();
+            db.put("a", Kind::Lesson, "1", &l).unwrap();
+        }
+        let changed = s
+            .write_json(Method::POST, path, json!({"mode":"new_and_updated"}), 200)
+            .await;
+        assert_eq!(changed["included_lessons"], 1);
+        let split = s
+            .write_json(
+                Method::POST,
+                path,
+                json!({"format":"txt","max_volume_bytes":240}),
+                200,
+            )
+            .await;
+        assert!(split["volume_count"].as_u64().unwrap() > 1, "{split}");
+        let r = s
+            .request(Method::GET, split["download_url"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap();
+        let zip = zip::ZipArchive::new(io::Cursor::new(r.bytes().await.unwrap())).unwrap();
+        assert_eq!(
+            zip.file_names()
+                .filter(|n| n.starts_with("vol-") && n.ends_with(".txt"))
+                .count() as u64,
+            split["volume_count"].as_u64().unwrap()
+        );
     }
 }
