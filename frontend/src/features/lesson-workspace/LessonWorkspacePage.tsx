@@ -51,10 +51,12 @@ interface SourceInspectorState {
 export function LessonWorkspacePage({
   courseId,
   lessonId,
+  initialTime,
   onNavigate,
 }: {
   courseId: string
   lessonId?: string
+  initialTime?: number | null
   onNavigate: (href: string) => void
 }) {
   const {state, rememberCourse, enqueueAction, notify} = useApp()
@@ -129,6 +131,25 @@ export function LessonWorkspacePage({
       setLessonData(null)
     }
   }, [lessonId, loadLesson])
+
+  const appliedSeekRef = useRef<string>('')
+  useEffect(() => {
+    if (!lessonId || initialTime === undefined || initialTime === null || !lessonData) return
+    const key = `${lessonId}:${Math.floor(initialTime)}`
+    if (appliedSeekRef.current === key) return
+    appliedSeekRef.current = key
+    const segments = lessonData.materials?.segments ?? []
+    const matched = segments.filter(s => s.start >= initialTime - 15 && s.start <= initialTime + 45)
+    const closest = segments.find(s => s.start <= initialTime && s.end >= initialTime)
+      ?? matched[0]
+    setInspector({
+      title: lessonData.lesson.title || '课堂回放定位',
+      rangeLabel: formatClock(initialTime),
+      segments: matched.length ? matched : segments.slice(0, 8),
+      highlightIds: new Set(closest ? [closest.id] : []),
+      startTime: initialTime,
+    })
+  }, [lessonId, initialTime, lessonData])
 
   // Refresh lesson automatically when an active job for this lesson completes
   const activeJobCount = (state?.jobs ?? []).filter(
@@ -1022,7 +1043,17 @@ export function LessonWorkspacePage({
 
                 {materials?.video_url && (
                   <div className="wb-inspector-video">
-                    <video ref={videoRef} src={materials.video_url} controls playsInline />
+                    <video
+                      ref={videoRef}
+                      src={materials.video_url}
+                      controls
+                      playsInline
+                      onLoadedMetadata={() => {
+                        if (videoRef.current && inspector.startTime !== undefined) {
+                          videoRef.current.currentTime = inspector.startTime
+                        }
+                      }}
+                    />
                     {inspector.startTime !== undefined && (
                       <button
                         type="button"

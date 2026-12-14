@@ -29,6 +29,7 @@ from pydantic import (
 
 from .learning import LearningError
 from .replay_attachments import MAX_FILES, AttachmentUpload, attachment_chunks, extract_attachments
+from .replay_blocks import build_revealed_quiz_blocks, build_ui_blocks
 from .replay_context import (
     compact_evidence_payloads,
     evidence_locator,
@@ -188,8 +189,8 @@ replay_window 用秒表示，strict=true 时回放资料工具只读取该时段
 用户说“开头”“课末”“最后回顾”时，可用 search_lesson 的 start/end 在该时段搜索，区分同一知识点在其他时段的解释。
 用 list_lessons 查询课程日期和目录；若需要找出同一讲的更多例子，再指定 lesson_id 搜索。
 课次目录仅用于定位，duration_seconds 的单位是秒，无需在回答中主动报告课次时长。
-用户问整讲概括或复习提纲时先调用 get_lesson_outline，按时间顺序概括代表性字幕。
-整门课概括可用 get_course_outline 按上课顺序读取各讲的代表性字幕。有 starting_evidence 时先使用已读页，再按 next_offset 补读。
+用户问整讲概括或复习提纲时，先用 get_lesson_brief；若缺少摘要或笔记，再调用 get_lesson_outline 按时间顺序概括代表性字幕。
+整门课概括先用 get_course_digest；若缺少摘要或笔记，再调用 get_course_outline 按上课顺序读取各讲的代表性字幕。有 starting_evidence 时先使用已读页，再按 next_offset 补读。
 只有被读取且有证据的课次才能概括。unindexed_lessons 是缺少索引的课次数，不能根据目录猜测这些课讲了什么。
 如果有多节课且用户所指的课次无法根据日期或主题确定，请在 insufficient 中询问。
 需要分别解释多个内容时，把每个子问题和它的课次、已读证据对应起来。搜索命中只说明能定位，不能证明结论。
@@ -608,6 +609,8 @@ class ReplayTurn:
     owner: str = ""
 
     requested_materials: list[dict] = field(default_factory=list)
+    task_meta: dict[str, dict] = field(default_factory=dict)
+    brief_meta: dict[str, dict] = field(default_factory=dict)
 
     @property
     def course_overview(self):
@@ -1167,17 +1170,44 @@ class ReplayTurn:
                     "evidence_id": src["id"],
                 })
 
+        if psummary.get("overview") or psummary.get("keywords") or sections or chapters:
+            self.brief_meta[lesson_id] = {
+                "overview": str(psummary.get("overview") or ""),
+                "keywords": list(psummary.get("keywords") or [])[:12],
+                "source_label": "本地时间轴笔记" if sections else "智学北航摘要" if (chapters or psummary) else "",
+            }
+
         task_rows = []
         if assignments or notices:
             sources_available.append("本讲作业与事项")
+            tasks_by_text = {}
+            for row in self.store.list(self.owner, "task"):
+                if not row.get("superseded") and row.get("lesson_id") == lesson_id:
+                    tasks_by_text.setdefault(row.get("text", ""), row)
             for item in assignments[:8]:
                 deadline = f"（截止：{item['deadline']}）" if item.get("deadline") else ""
                 src = self.add_evidence(lesson_id, "lesson_task", f"作业：{item.get('text', '')}{deadline}")
                 entries.append(src)
+                matched_task = tasks_by_text.get(item.get("text", "")) or {}
+                self.task_meta[src["id"]] = {
+                    "kind": "assignment",
+                    "task_id": matched_task.get("id"),
+                    "lesson_id": lesson_id,
+                    "lesson_title": lesson.get("title", ""),
+                    "text": item.get("text", ""),
+                    "deadline": item.get("deadline", ""),
+                    "done": bool(matched_task.get("done", False)),
+                }
                 task_rows.append({"kind": "assignment", "deadline": item.get("deadline", ""), "evidence_id": src["id"]})
             for item in notices[:8]:
                 src = self.add_evidence(lesson_id, "lesson_task", f"事项：{item.get('text', '')}")
                 entries.append(src)
+                self.task_meta[src["id"]] = {
+                    "kind": "notice",
+                    "lesson_id": lesson_id,
+                    "lesson_title": lesson.get("title", ""),
+                    "text": item.get("text", ""),
+                }
                 task_rows.append({"kind": "notice", "evidence_id": src["id"]})
 
         self.record_step(
@@ -1287,6 +1317,15 @@ class ReplayTurn:
             text = f"[{status}] {row.get('text', '')}{deadline}（来自 {row.get('lesson_title', '')}）"
             src = self.add_evidence(lid, "lesson_task", text)
             entries.append(src)
+            self.task_meta[src["id"]] = {
+                "kind": "assignment",
+                "task_id": row.get("id"),
+                "lesson_id": lid,
+                "lesson_title": row.get("lesson_title", ""),
+                "text": row.get("text", ""),
+                "deadline": row.get("deadline", ""),
+                "done": bool(row.get("done", False)),
+            }
             hw_items.append({
                 "lesson_id": lid,
                 "lesson_title": row.get("lesson_title", ""),
@@ -1301,6 +1340,12 @@ class ReplayTurn:
             text = f"[重要事项] {item.get('text', '')}（来自 {item.get('lesson_title', '')}）"
             src = self.add_evidence(lid, "lesson_task", text)
             entries.append(src)
+            self.task_meta[src["id"]] = {
+                "kind": "notice",
+                "lesson_id": lid,
+                "lesson_title": item.get("lesson_title", ""),
+                "text": item.get("text", ""),
+            }
             notice_items.append({
                 "lesson_id": lid,
                 "lesson_title": item.get("lesson_title", ""),
@@ -1316,6 +1361,73 @@ class ReplayTurn:
                     if entries else "暂未找到已提取的作业或重要事项记录，建议用 search_lesson 搜索“作业 / 考核 / 提交”关键词。",
             **self.evidence_payload(entries),
         }
+
+    def has_lesson_brief_parts(self, lesson_id: str) -> bool:
+        if self.store is None:
+            return False
+        analysis = self.store.get(self.owner, "analysis", lesson_id) or {}
+        sections = [s for s in analysis.get("sections") or [] if s.get("kind") != "gap"]
+        if len(sections) >= 2:
+            return True
+        materials = self.store.get(self.owner, "materials", lesson_id) or {}
+        chapters = materials.get("platform_chapters") or []
+        return len(chapters) >= 2
+
+    def brief_as_outline(self, lesson_id: str, tool: str) -> dict:
+        started = perf_counter()
+        if not self.lesson(lesson_id):
+            return {"error": "课次超出当前范围"}
+        if self.replay_window and self.replay_window.strict:
+            return {"error": "整讲提纲跨出指定时段，请读取该时段的字幕"}
+        materials = self.store.get(self.owner, "materials", lesson_id) or {}
+        analysis = self.store.get(self.owner, "analysis", lesson_id) or {}
+        psummary = materials.get("platform_summary") or {}
+        sections = [s for s in analysis.get("sections") or [] if s.get("kind") != "gap"]
+        chapters = materials.get("platform_chapters") or []
+        use_notes = len(sections) >= 2
+        raw_items = sections[:8] if use_notes else chapters[:8]
+        kind = "lesson_note" if use_notes else "platform_chapter"
+        source_label = "本地时间轴笔记" if use_notes else "智学北航摘要"
+
+        self.brief_meta[lesson_id] = {
+            "overview": str(psummary.get("overview") or ""),
+            "keywords": list(psummary.get("keywords") or [])[:12],
+            "source_label": source_label,
+        }
+        parts = []
+        entries = []
+        for idx, item in enumerate(raw_items, 1):
+            title = str(item.get("title") or "").strip()
+            summary = str(item.get("summary") or "").strip()
+            text = f"{title}：{summary}".strip("：")
+            if not text:
+                continue
+            start = item.get("start")
+            end = item.get("end")
+            src = self.add_evidence(lesson_id, kind, text, start=start, end=end)
+            entries.append(src)
+            parts.append({
+                "part": idx,
+                **({"title": title} if title else {}),
+                "sampled_from": {"start": start, "end": end},
+                "evidence_ids": [src["id"]],
+            })
+        self.record_step("lesson_brief" if tool == "outline" else tool, len(parts), started,
+                         lesson_id=lesson_id, parameters={"lesson_id": lesson_id})
+        return {"coverage": source_label, "parts": parts, **self.evidence_payload(entries)}
+
+    def has_course_digest_data(self) -> bool:
+        if self.store is None:
+            return False
+        for lesson in self.scope["lessons"]:
+            lid = lesson["id"]
+            analysis = self.store.get(self.owner, "analysis", lid) or {}
+            if any(s.get("kind") != "gap" for s in analysis.get("sections") or []):
+                return True
+            materials = self.store.get(self.owner, "materials", lid) or {}
+            if materials.get("platform_summary") or materials.get("platform_chapters"):
+                return True
+        return False
 
     def list_lesson_sections(self, lesson_id: str) -> dict:
         """List chronological parts and source excerpts for a single lesson's section-by-section summary."""
@@ -1804,8 +1916,12 @@ async def run_model(turn, configuration, question):
                           or OUTLINE_QUESTION.search(compact_question)
                           or RELATIVE_LESSON.search(question) and re.search(OVERVIEW_REQUEST, question)))
     if single_sections or single_outline:
-        read_outline = turn.list_lesson_sections if single_sections else turn.get_lesson_outline
-        outline = read_outline(lessons[0]["id"])
+        lid = lessons[0]["id"]
+        if turn.has_lesson_brief_parts(lid):
+            outline = turn.brief_as_outline(lid, "lesson_sections" if single_sections else "outline")
+        else:
+            read_outline = turn.list_lesson_sections if single_sections else turn.get_lesson_outline
+            outline = read_outline(lid)
         if not outline["replay_evidence"]:
             kind = "课堂分段" if single_sections else "提纲"
             return Answer(sections=[], insufficient=f"这节课缺少足够的字幕，暂时无法整理{kind}。")
@@ -1819,11 +1935,14 @@ async def run_model(turn, configuration, question):
             prompt_body["matched_lectures"] = list(map(lesson_locator, coverage_targets))
             instructions += "\nmatched_lectures 是已找到直接原文的课次。逐讲说明实际讲了什么。按可核对的命中回答，无需推断其他讲是否提到。"
         else:
-            starting = turn.get_course_outline() if course_overview else (
-                turn.prefetch_followup_evidence(question) or turn.prefetch_replay_excerpt(question)
-                or turn.prefetch_shared_evidence(question)
-                or (turn.prefetch_single_lesson_evidence(question) if not turn.resumed_evidence else None)
-            )
+            if course_overview:
+                starting = turn.get_course_digest() if turn.has_course_digest_data() else turn.get_course_outline()
+            else:
+                starting = (
+                    turn.prefetch_followup_evidence(question) or turn.prefetch_replay_excerpt(question)
+                    or turn.prefetch_shared_evidence(question)
+                    or (turn.prefetch_single_lesson_evidence(question) if not turn.resumed_evidence else None)
+                )
         if starting:
             prompt_body["starting_evidence"] = starting
             if "supplement" in starting:
@@ -2775,15 +2894,23 @@ def answer_question(store, owner, database, configuration, body, *, resume_recor
                 store.put(owner, "replay_checkpoint", record["id"], turn.checkpoint())
         if reveal:
             record.update(reveal)
+            record["ui_blocks"] = build_revealed_quiz_blocks(record["id"], reveal)
             turn.partial = bool(reveal["answer"]["insufficient"])
         elif hide and answer.sections:
-            store.put(owner, "replay_practice", record["id"], {"answer": record["answer"], "citations": record["citations"]})
+            store.put(owner, "replay_practice", record["id"], {
+                "answer": record["answer"],
+                "citations": record["citations"],
+                "ui_blocks": record.get("ui_blocks", []),
+            })
             questions = [{"text": section._practice_question, "evidence_ids": [], "quotes": []}
                          for section in answer.sections]
             record["practice_answers_hidden"] = True
             record["answer"] = {"sections": questions,
                                 "insufficient": "部分练习缺少可核对的资料。" if answer.insufficient else ""}
             record["citations"] = {}
+            record["ui_blocks"] = build_ui_blocks(
+                turn, answer, {}, {}, record_id=record["id"], question=question, practice_hidden=True,
+            )
         record["model"] = configuration[1]
         if local_reply:
             record["model_info"] = True
@@ -2993,4 +3120,77 @@ def make_answer_record(store, owner, turn, scope_id, question, answer, record_id
             turn.partial = True
     if isinstance(answer, PlatformLessonAnswer):
         record["coverage_notice"] = "来源：智学北航智能摘要"
+    ui_blocks = build_ui_blocks(
+        turn,
+        answer,
+        citations,
+        materials_by_lesson,
+        record_id=record_id,
+        question=question,
+        lesson_sections=record.get("lesson_sections"),
+        is_platform_lesson=isinstance(answer, PlatformLessonAnswer),
+    )
+    if ui_blocks:
+        record["ui_blocks"] = ui_blocks
     return record
+
+
+def transcript_context(store, database, owner, lesson_id, start, end=None, pad=30.0):
+    """Return local surrounding transcript lines around a replay timestamp without calling any model."""
+    pad = max(5.0, min(float(pad), 90.0))
+    window_start = max(0.0, float(start) - pad)
+    anchor_end = float(end) if end is not None and float(end) > float(start) else float(start)
+    window_end = anchor_end + pad
+
+    materials = store.get(owner, "materials", lesson_id) or {}
+    segments = [
+        {
+            "id": str(row.get("id", f"seg-{idx}")),
+            "start": float(row["start"]),
+            "end": float(row["end"]),
+            "text": clean_text(row.get("text", "")),
+        }
+        for idx, row in enumerate(materials.get("segments") or [])
+        if row.get("start") is not None and row.get("end") is not None
+        and float(row["end"]) >= window_start and float(row["start"]) <= window_end
+    ]
+    if not segments and database.is_file():
+        try:
+            with closing(readonly(database)) as db:
+                rows = db.execute(
+                    """SELECT id, start, end, original FROM subtitles
+                        WHERE lesson=? AND end>=? AND start<=?
+                        ORDER BY start, end, id LIMIT 40""",
+                    (lesson_id, window_start, window_end),
+                ).fetchall()
+                segments = [
+                    {
+                        "id": str(row["id"]),
+                        "start": float(row["start"]),
+                        "end": float(row["end"]),
+                        "text": clean_text(row["original"]),
+                    }
+                    for row in rows
+                    if row["original"]
+                ]
+        except sqlite3.Error:
+            segments = []
+    return {
+        "lesson_id": lesson_id,
+        "start": window_start,
+        "end": window_end,
+        "segments": segments[:40],
+    }
+
+
+def reveal_practice_record(store, owner, record_id):
+    """Reveal locally saved practice answers and hydrated quiz blocks for a record."""
+    saved = store.get(owner, "replay_practice", record_id)
+    if not saved:
+        return None
+    return {
+        "record_id": record_id,
+        "answer": saved["answer"],
+        "citations": saved["citations"],
+        "ui_blocks": build_revealed_quiz_blocks(record_id, saved),
+    }

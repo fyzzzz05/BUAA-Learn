@@ -13,6 +13,7 @@ import {
   Map as MapIcon,
   MessageCircle,
   Paperclip,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -23,12 +24,14 @@ import {
 import {api} from '@/app/api'
 import {useApp} from '@/app/store'
 import {courseHref} from '@/app/router'
+import {AssistantBlocks} from './AssistantBlocks'
 import type {
   AssistantCitation,
   AssistantContextPayload,
   AssistantRunSnapshot,
   AssistantScope,
   AssistantTurn,
+  AssistantUIBlock,
   AssistantUsagePayload,
 } from '@/app/types'
 import {SearchSelect, type SelectOption} from '@/shared/ui/search-select'
@@ -70,6 +73,13 @@ const STEP_LABELS: Record<string, string> = {
   request_course_materials: '请求补充课程资料',
 }
 
+const PHASE_LABELS: Record<string, string> = {
+  routing: '正在理解问题范围…',
+  retrieval: '正在检索本地课堂资料…',
+  answer: '正在整理结构化回答…',
+  review: '正在核对出处与原话…',
+}
+
 interface DraftAttachment {
   name: string
   data: string
@@ -80,8 +90,9 @@ function formatCitationBadge(cite: AssistantCitation): string {
     return `${cite.filename || '附件'}${cite.page ? ` · P.${cite.page}` : ''}`
   }
   const kind = SOURCE_TYPES[cite.type] || '出处'
+  const lessonName = cite.lesson || cite.lesson_title
   if (cite.type === 'platform_summary' || cite.type === 'lesson_task') {
-    return cite.lesson_title ? `${kind} · ${cite.lesson_title}` : kind
+    return lessonName ? `${kind} · ${lessonName}` : kind
   }
   if (
     cite.type === 'transcript' ||
@@ -130,7 +141,7 @@ export function AssistantPage({
   initialRange?: {start: number; end: number} | null
   onNavigate: (href: string) => void
 }) {
-  const {state, notify, login} = useApp()
+  const {state, notify, login, refresh} = useApp()
   const [context, setContext] = useState<AssistantContextPayload | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -151,11 +162,14 @@ export function AssistantPage({
     turnId: string
     citation: AssistantCitation
   } | null>(null)
+  const [lightboxSlide, setLightboxSlide] = useState<{url: string; title: string} | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [decidingMaterial, setDecidingMaterial] = useState<string | null>(null)
 
   const scrollRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
+  const inspectorVideoRef = useRef<HTMLVideoElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const eventSourceRef = useRef<EventSource | null>(null)
 
@@ -229,13 +243,16 @@ export function AssistantPage({
         if (snapshot.status !== 'queued' && snapshot.status !== 'running') {
           es.close()
           eventSourceRef.current = null
-          if (snapshot.record) {
-            const rec = snapshot.record
+          const rec = snapshot.result ?? snapshot.record
+          if (rec) {
             setTurns(prev => [...prev.filter(t => t.id !== rec.id), rec])
             setActiveRun(null)
             void loadContext()
           } else if (snapshot.status === 'failed') {
+            setActiveRun(null)
             notify(snapshot.error || '问答执行失败', 'danger')
+          } else if (snapshot.status === 'cancelled') {
+            setActiveRun(null)
           }
         }
       } catch {
@@ -449,6 +466,67 @@ export function AssistantPage({
     })
   }
 
+  function handleAskRange(lessonId: string, start: number, end: number, promptHint?: string) {
+    const lessonScope = `lesson:${lessonId}`
+    if (context?.scopes.some(s => s.id === lessonScope)) {
+      setSelectedScope(lessonScope)
+    }
+    const safeStart = Math.max(0, Math.floor(start))
+    const safeEnd = Math.max(safeStart + 10, Math.ceil(end))
+    setReplayRange({start: safeStart, end: safeEnd})
+    if (promptHint && !question.trim()) {
+      setQuestion(`请详细讲一下「${promptHint}」这部分的关键内容和老师是怎么解释的？`)
+    }
+    window.requestAnimationFrame(() => composerRef.current?.focus())
+  }
+
+  function handleSwitchLessonScope(lessonId: string) {
+    const lessonScope = `lesson:${lessonId}`
+    if (context?.scopes.some(s => s.id === lessonScope)) {
+      setSelectedScope(lessonScope)
+      setReplayRange(null)
+    }
+    window.requestAnimationFrame(() => composerRef.current?.focus())
+  }
+
+  function handleJumpToLesson(courseId: string, lessonId: string, start?: number | null) {
+    onNavigate(courseHref(courseId, lessonId, start))
+  }
+
+  async function handleToggleTask(taskId: string, done: boolean) {
+    await api(`/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({done}),
+    })
+    void refresh()
+  }
+
+  async function handleRevealPractice(recordId: string) {
+    try {
+      const revealed = await api<{
+        record_id: string
+        answer: AssistantTurn['answer']
+        citations: Record<string, AssistantCitation>
+        ui_blocks: AssistantUIBlock[]
+      }>(`/assistant/practice/${encodeURIComponent(recordId)}/reveal`, {method: 'POST'})
+      setTurns(prev =>
+        prev.map(t =>
+          t.id === recordId
+            ? {
+                ...t,
+                answer: revealed.answer,
+                citations: revealed.citations,
+                ui_blocks: revealed.ui_blocks,
+                practice_answers_hidden: false,
+              }
+            : t,
+        ),
+      )
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '暂时无法揭晓参考答案', 'danger')
+    }
+  }
+
   const currentScopeObj = context?.scopes.find(s => s.id === selectedScope)
   const scenarioCards = currentScopeObj
     ? currentScopeObj.id.startsWith('course:')
@@ -506,9 +584,10 @@ export function AssistantPage({
         ]
     : []
 
+  const contextUsed = usage?.context_tokens ?? usage?.context_used ?? 0
   const contextPct =
-    usage?.context_window && usage?.context_used
-      ? Math.min(100, Math.round((usage.context_used / usage.context_window) * 100))
+    usage?.context_window && contextUsed
+      ? Math.min(100, Math.round((contextUsed / usage.context_window) * 100))
       : 0
 
   return (
@@ -673,34 +752,33 @@ export function AssistantPage({
                       )}
 
                       <div className="wb-answer-card">
-                        {((turn.source_summary && turn.source_summary.length > 0) ||
-                          turn.coverage_meta ||
-                          turn.coverage_notice) && (
-                          <div className="wb-assurance-bar">
-                            <span className="wb-assurance-left">
-                              <ShieldCheck size={14} aria-hidden="true" />
-                              <span>
-                                {turn.source_summary?.length
-                                  ? `依据：${turn.source_summary.join(' · ')}`
-                                  : turn.coverage_notice || '基于本地课程资料'}
-                              </span>
-                            </span>
-                            {turn.coverage_meta && (
-                              <span className="wb-assurance-meta">
-                                已覆盖 {turn.coverage_meta.indexed} 讲
-                                {turn.coverage_meta.unindexed > 0
-                                  ? ` · 另有 ${turn.coverage_meta.unindexed} 讲未抓取`
-                                  : ''}
-                              </span>
-                            )}
-                          </div>
+                        {turn.coverage_notice && (
+                          <div className="wb-answer-notice">{turn.coverage_notice}</div>
                         )}
 
-                        {turn.coverage_notice && turn.source_summary?.length ? (
-                          <div className="wb-answer-notice">{turn.coverage_notice}</div>
-                        ) : null}
-
-                        {turn.lesson_sections && turn.lesson_sections.length > 0 ? (
+                        {turn.ui_blocks && turn.ui_blocks.length > 0 ? (
+                          <AssistantBlocks
+                            blocks={turn.ui_blocks}
+                            callbacks={{
+                              turnId: turn.id,
+                              citations: turn.citations ?? {},
+                              activeCitationId:
+                                activeCitation?.turnId === turn.id
+                                  ? activeCitation.citation.id
+                                  : undefined,
+                              courseId: turn.course_id || currentScopeObj?.course_id,
+                              formatBadge: formatCitationBadge,
+                              onSelectCitation: cite =>
+                                setActiveCitation({turnId: turn.id, citation: cite}),
+                              onOpenLightbox: setLightboxSlide,
+                              onAskRange: handleAskRange,
+                              onSwitchLessonScope: handleSwitchLessonScope,
+                              onJumpToLesson: handleJumpToLesson,
+                              onToggleTask: handleToggleTask,
+                              onRevealPractice: handleRevealPractice,
+                            }}
+                          />
+                        ) : turn.lesson_sections && turn.lesson_sections.length > 0 ? (
                           <ol className="wb-answer-timeline">
                             {sections.map((sec, idx) => {
                               const meta = turn.lesson_sections?.find(s => s.section_index === idx)
@@ -816,14 +894,27 @@ export function AssistantPage({
                         )}
 
                         <div className="wb-answer-footer">
-                          <button
-                            type="button"
-                            className="wb-btn wb-btn-ghost wb-btn-xs"
-                            onClick={() => copyTurnAnswer(turn)}
-                          >
-                            {copiedId === turn.id ? <Check size={13} /> : <Copy size={13} />}
-                            <span>{copiedId === turn.id ? '已复制' : '复制'}</span>
-                          </button>
+                          <div className="wb-answer-footer-left">
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-ghost wb-btn-xs"
+                              onClick={() => copyTurnAnswer(turn)}
+                            >
+                              {copiedId === turn.id ? <Check size={13} /> : <Copy size={13} />}
+                              <span>{copiedId === turn.id ? '已复制' : '复制'}</span>
+                            </button>
+                            {turn.source_summary && turn.source_summary.length > 0 && (
+                              <span className="wb-answer-source-meta">
+                                <ShieldCheck size={12} aria-hidden="true" />
+                                <span>
+                                  {turn.source_summary.join(' · ')}
+                                  {turn.coverage_meta?.unindexed
+                                    ? ` · ${turn.coverage_meta.unindexed} 讲未抓取`
+                                    : ''}
+                                </span>
+                              </span>
+                            )}
+                          </div>
                           {turn.model && <span className="wb-mono-meta">{turn.model}</span>}
                         </div>
                       </div>
@@ -845,7 +936,7 @@ export function AssistantPage({
                         <strong>
                           {activeRun.status === 'interrupted'
                             ? '上次问答因本地服务重启中断'
-                            : '正在检索本地课堂资料…'}
+                            : PHASE_LABELS[activeRun.progress?.phase || ''] || '正在检索本地课堂资料…'}
                         </strong>
                         {activeRun.status === 'interrupted' && (
                           <button
@@ -910,6 +1001,7 @@ export function AssistantPage({
               )}
 
               <textarea
+                ref={composerRef}
                 value={question}
                 onChange={e => setQuestion(e.target.value)}
                 onKeyDown={e => {
@@ -1055,8 +1147,8 @@ export function AssistantPage({
               </div>
 
               <div className="wb-inspector-body">
-                {activeCitation.citation.lesson_title && (
-                  <h4>{activeCitation.citation.lesson_title}</h4>
+                {(activeCitation.citation.lesson || activeCitation.citation.lesson_title) && (
+                  <h4>{activeCitation.citation.lesson || activeCitation.citation.lesson_title}</h4>
                 )}
                 {(activeCitation.citation.course || activeCitation.citation.location) && (
                   <p className="wb-muted-text">
@@ -1064,32 +1156,92 @@ export function AssistantPage({
                   </p>
                 )}
 
-                {(activeCitation.citation.image_url || activeCitation.citation.ppt_url) && (
-                  <img
-                    className="wb-inspector-slide-img"
-                    src={activeCitation.citation.image_url || activeCitation.citation.ppt_url}
-                    alt="引用课件截图"
-                  />
+                {(activeCitation.citation.image ||
+                  activeCitation.citation.image_url ||
+                  activeCitation.citation.ppt_url) && (
+                  <button
+                    type="button"
+                    className="wb-inspector-slide-btn"
+                    onClick={() =>
+                      setLightboxSlide({
+                        url:
+                          activeCitation.citation.image ||
+                          activeCitation.citation.image_url ||
+                          activeCitation.citation.ppt_url ||
+                          '',
+                        title:
+                          activeCitation.citation.lesson ||
+                          activeCitation.citation.lesson_title ||
+                          '引用课件截图',
+                      })
+                    }
+                  >
+                    <img
+                      className="wb-inspector-slide-img"
+                      src={
+                        activeCitation.citation.image ||
+                        activeCitation.citation.image_url ||
+                        activeCitation.citation.ppt_url
+                      }
+                      alt="引用课件截图"
+                    />
+                  </button>
+                )}
+
+                {(activeCitation.citation.video || activeCitation.citation.ppt_video) && (
+                  <div className="wb-inspector-video">
+                    <video
+                      key={`${activeCitation.citation.id}-${activeCitation.citation.start ?? 0}`}
+                      ref={inspectorVideoRef}
+                      src={activeCitation.citation.video || activeCitation.citation.ppt_video || undefined}
+                      controls
+                      playsInline
+                      onLoadedMetadata={() => {
+                        if (inspectorVideoRef.current && activeCitation.citation.start !== undefined) {
+                          inspectorVideoRef.current.currentTime = activeCitation.citation.start
+                        }
+                      }}
+                    />
+                    {activeCitation.citation.start !== undefined && (
+                      <button
+                        type="button"
+                        className="wb-btn wb-btn-secondary wb-btn-xs"
+                        onClick={() => {
+                          if (!inspectorVideoRef.current) return
+                          inspectorVideoRef.current.currentTime = activeCitation.citation.start!
+                          void inspectorVideoRef.current.play().catch(() => {})
+                        }}
+                      >
+                        <Play size={12} aria-hidden="true" />
+                        <span>从 {formatClock(activeCitation.citation.start)} 播放</span>
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 <blockquote className="wb-inspector-quote">
                   {activeCitation.citation.excerpt || activeCitation.citation.text || '（无摘录文本）'}
                 </blockquote>
 
-                {activeCitation.citation.lesson_id && currentScopeObj?.course_id && (
-                  <button
-                    type="button"
-                    className="wb-btn wb-btn-secondary wb-btn-full"
-                    onClick={() =>
-                      onNavigate(
-                        courseHref(currentScopeObj.course_id, activeCitation.citation.lesson_id),
-                      )
-                    }
-                  >
-                    <span>打开对应课次工作台</span>
-                    <ArrowUpRight size={14} aria-hidden="true" />
-                  </button>
-                )}
+                {activeCitation.citation.lesson_id &&
+                  (activeCitation.citation.course_id || currentScopeObj?.course_id) && (
+                    <button
+                      type="button"
+                      className="wb-btn wb-btn-secondary wb-btn-full"
+                      onClick={() =>
+                        onNavigate(
+                          courseHref(
+                            activeCitation.citation.course_id || currentScopeObj!.course_id,
+                            activeCitation.citation.lesson_id,
+                            activeCitation.citation.start,
+                          ),
+                        )
+                      }
+                    >
+                      <span>打开对应课次工作台</span>
+                      <ArrowUpRight size={14} aria-hidden="true" />
+                    </button>
+                  )}
               </div>
             </div>
           </motion.aside>
@@ -1124,6 +1276,42 @@ export function AssistantPage({
           </div>
         )}
       </SlideOverDrawer>
+      {/* Slide Lightbox */}
+      <AnimatePresence>
+        {lightboxSlide && (
+          <>
+            <motion.div
+              className="wb-cmd-backdrop"
+              initial={{opacity: 0}}
+              animate={{opacity: 1}}
+              exit={{opacity: 0}}
+              onClick={() => setLightboxSlide(null)}
+            />
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label={lightboxSlide.title}
+              className="wb-slide-lightbox"
+              initial={{opacity: 0, scale: 0.96}}
+              animate={{opacity: 1, scale: 1}}
+              exit={{opacity: 0, scale: 0.96}}
+            >
+              <div className="wb-slide-lightbox-bar">
+                <span>{lightboxSlide.title}</span>
+                <button
+                  type="button"
+                  className="wb-icon-btn"
+                  onClick={() => setLightboxSlide(null)}
+                  aria-label="关闭大图"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <img src={lightboxSlide.url} alt={lightboxSlide.title} />
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
     </div>
   )
 }

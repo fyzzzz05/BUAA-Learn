@@ -28,6 +28,8 @@ from .replay_assistant import (
     assistant_scopes,
     assistant_usage,
     replay_progress,
+    reveal_practice_record,
+    transcript_context,
 )
 from .replay_runs import ReplayRuns
 from .service import Service
@@ -249,6 +251,29 @@ def create_app(directory=None, *, desktop_token=None):
     @app.get("/api/assistant/diagnostics")
     def assistant_diagnostics_view() -> dict:
         return {"runs": assistant_diagnostics(store, owner())}
+
+    @app.get("/api/assistant/transcript-context")
+    def assistant_transcript_context(
+        lesson_id: Annotated[str, Query(pattern=r"^[A-Za-z0-9_-]{1,64}$")],
+        start: Annotated[float, Query(ge=0)],
+        end: Annotated[float | None, Query(ge=0)] = None,
+        pad: Annotated[float, Query(ge=5, le=90)] = 30.0,
+    ) -> dict:
+        account = owner()
+        try:
+            service.owned_lesson(account, lesson_id)
+        except PortalError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return transcript_context(store, replay_database, account, lesson_id, start, end, pad)
+
+    @app.post("/api/assistant/practice/{record_id}/reveal")
+    def reveal_assistant_practice(
+        record_id: Annotated[str, ApiPath(pattern=r"^[a-f0-9]{32}$")],
+    ) -> dict:
+        revealed = reveal_practice_record(store, owner(), record_id)
+        if not revealed:
+            raise HTTPException(404, "找不到该练习题的参考答案")
+        return revealed
 
     @app.get("/api/state")
     def state() -> dict:

@@ -17,6 +17,7 @@ export interface ParsedRoute {
   scope?: string
   subTab?: string
   replayRange?: {start: number; end: number} | null
+  seekTime?: number | null
 }
 
 function safeDecode(value: string): string {
@@ -43,10 +44,14 @@ export function parseHash(hash: string): ParsedRoute {
 
   if (head === 'course' && segments[1]) {
     const lessonIdx = segments.indexOf('lesson')
+    const rawTime = params.get('t')
+    const parsedTime = rawTime !== null && rawTime !== '' ? Number(rawTime) : NaN
+    const seekTime = Number.isFinite(parsedTime) && parsedTime >= 0 ? parsedTime : null
     return {
       page: 'course',
       courseId: segments[1],
       lessonId: lessonIdx >= 0 ? segments[lessonIdx + 1] : undefined,
+      seekTime,
     }
   }
 
@@ -67,9 +72,14 @@ export function parseHash(hash: string): ParsedRoute {
   return {page: 'timetable'}
 }
 
-export function courseHref(courseId: string, lessonId?: string): string {
+export function courseHref(courseId: string, lessonId?: string, seekTime?: number | null): string {
   const base = `#/course/${encodeURIComponent(courseId)}`
-  return lessonId ? `${base}/lesson/${encodeURIComponent(lessonId)}` : base
+  if (!lessonId) return base
+  const path = `${base}/lesson/${encodeURIComponent(lessonId)}`
+  if (seekTime !== undefined && seekTime !== null && Number.isFinite(seekTime) && seekTime >= 0) {
+    return `${path}?t=${Math.floor(seekTime)}`
+  }
+  return path
 }
 
 export function assistantHref(scope?: string, lessonId?: string, range?: {start: number; end: number} | null): string {

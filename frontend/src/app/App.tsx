@@ -97,6 +97,7 @@ function RoutedApp() {
           <LessonWorkspacePage
             courseId={route.courseId}
             lessonId={route.lessonId}
+            initialTime={route.seekTime}
             onNavigate={navigate}
           />
         ) : route.page === 'assistant' ? (

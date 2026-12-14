@@ -258,28 +258,178 @@ export interface AssistantCitation {
     | 'lesson_task'
     | 'attachment'
   lesson_id?: string
+  lesson?: string
   lesson_title?: string
   course?: string
+  course_id?: string
   start?: number
   end?: number
+  chapter?: number
   slide?: number
   screenshot_page?: number
+  screenshot_time?: number
   nearby?: boolean
   filename?: string
   page?: number
   text?: string
   excerpt?: string
+  image?: string | null
   image_url?: string
+  ppt_video?: string | null
   ppt_url?: string
+  video?: string | null
   location?: string
-  corrected?: boolean
+  corrected?: string | boolean
+}
+
+export interface AssistantQuote {
+  evidence_id: string
+  text: string
 }
 
 export interface AssistantAnswerSection {
   text: string
   evidence_ids?: string[]
-  quotes?: string[]
+  quotes?: (string | AssistantQuote)[]
 }
+
+export interface UIProseBlock {
+  id: string
+  type: 'prose'
+  sections: AssistantAnswerSection[]
+}
+
+export interface UILessonOutlineItem {
+  index: number
+  title: string
+  summary: string
+  start?: number | null
+  end?: number | null
+  evidence_ids: string[]
+  slide_image?: string | null
+  slide_time?: number | null
+  video_url?: string | null
+}
+
+export interface UILessonOutlineBlock {
+  id: string
+  type: 'lesson_outline'
+  lesson_id: string
+  course_id?: string
+  title: string
+  source_label?: string
+  overview?: string
+  keywords?: string[]
+  duration?: number | null
+  items: UILessonOutlineItem[]
+}
+
+export interface UISlideDeckItem {
+  evidence_id: string
+  lesson_id: string
+  course_id?: string
+  lesson_title?: string
+  label: string
+  start?: number | null
+  end?: number | null
+  image?: string | null
+  caption?: string
+  ocr_text?: string
+  nearby?: boolean
+  video_url?: string | null
+}
+
+export interface UISlideDeckBlock {
+  id: string
+  type: 'slide_deck'
+  title: string
+  compare_mode?: boolean
+  items: UISlideDeckItem[]
+}
+
+export interface UITranscriptClipItem {
+  evidence_id: string
+  lesson_id: string
+  course_id?: string
+  lesson_title?: string
+  start?: number | null
+  end?: number | null
+  text: string
+  highlight?: string
+  slide_image?: string | null
+  video_url?: string | null
+}
+
+export interface UITranscriptClipBlock {
+  id: string
+  type: 'transcript_clip'
+  title: string
+  items: UITranscriptClipItem[]
+}
+
+export interface UICourseMapItem {
+  lesson_id: string
+  title: string
+  date?: string
+  summary: string
+  keywords?: string[]
+  evidence_ids: string[]
+  start?: number | null
+}
+
+export interface UICourseMapBlock {
+  id: string
+  type: 'course_map'
+  course_id?: string
+  course: string
+  indexed_count?: number
+  unindexed_count?: number
+  items: UICourseMapItem[]
+}
+
+export interface UIDeadlineItem {
+  evidence_id: string
+  kind: 'assignment' | 'notice'
+  task_id?: string
+  lesson_id?: string
+  course_id?: string
+  lesson_title?: string
+  text: string
+  deadline?: string
+  done?: boolean
+}
+
+export interface UIDeadlineListBlock {
+  id: string
+  type: 'deadline_list'
+  title: string
+  items: UIDeadlineItem[]
+}
+
+export interface UIQuizItem {
+  index: number
+  question: string
+  answer?: string
+  evidence_ids?: string[]
+  revealed?: boolean
+}
+
+export interface UIQuizCardBlock {
+  id: string
+  type: 'quiz_card'
+  record_id: string
+  hidden_on_server?: boolean
+  items: UIQuizItem[]
+}
+
+export type AssistantUIBlock =
+  | UIProseBlock
+  | UILessonOutlineBlock
+  | UISlideDeckBlock
+  | UITranscriptClipBlock
+  | UICourseMapBlock
+  | UIDeadlineListBlock
+  | UIQuizCardBlock
 
 export interface AssistantProgressStep {
   tool?: string
@@ -292,6 +442,7 @@ export interface AssistantProgressStep {
   start?: number
   end?: number
   status?: string
+  elapsed_ms?: number
 }
 
 export interface AssistantMaterialRequest {
@@ -320,7 +471,17 @@ export interface AssistantTurn {
   source_summary?: string[]
   coverage_meta?: {indexed: number; unindexed: number}
   lesson_sections?: {part: number; start: number; end: number; section_index?: number}[]
-  progress?: {status?: string; summary?: string; steps?: AssistantProgressStep[]}
+  ui_blocks?: AssistantUIBlock[]
+  practice_answers_hidden?: boolean
+  progress?: {
+    status?: string
+    phase?: string
+    summary?: string
+    steps?: AssistantProgressStep[]
+    elapsed_ms?: number
+    model_requests?: number
+    review_requests?: number
+  }
   answer: {sections?: AssistantAnswerSection[]; insufficient?: string}
   citations: Record<string, AssistantCitation>
   material_request?: AssistantMaterialRequest
@@ -340,18 +501,33 @@ export interface AssistantRunSnapshot {
   conversation?: string
   model?: string
   error?: string
-  progress?: {status?: string; summary?: string; steps?: AssistantProgressStep[]}
+  progress?: {
+    status?: string
+    phase?: string
+    summary?: string
+    steps?: AssistantProgressStep[]
+    elapsed_ms?: number
+    model_requests?: number
+    review_requests?: number
+  }
+  result?: AssistantTurn
   record?: AssistantTurn
 }
 
 export interface AssistantUsagePayload {
   model?: string
-  context_window?: number
-  context_used?: number
+  context_model?: string | null
+  context_window?: number | null
+  context_tokens?: number | null
+  context_used?: number | null
+  input_tokens?: number
+  output_tokens?: number
   prompt_tokens?: number
   completion_tokens?: number
   total_tokens?: number
+  turns?: number
   requests?: number
+  available?: boolean
 }
 
 export interface DiagnosticRun {
