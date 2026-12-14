@@ -51,3 +51,34 @@ macOS 关闭窗口后应用仍运行，自动化可继续；使用菜单退出�
 当前构建未配置 Apple Developer ID、公证或 Windows 代码签名证书，属于未签名测试版。系统可能显示来源或信誉提示；面向广泛分发前需要维护者配置自己的签名身份。在 **模型与设置 → 应用更新** 手动检查 GitHub Releases 的对应平台安装包。应用校验 SHA-256 后，Windows 可退出并启动安装程序，macOS 可退出并打开 DMG，随后在 Finder 中替换应用。卸载默认保留本机学习数据。
 
 macOS 的最低系统要求由 Electron 及随附 Chromium 决定；构建与冒烟测试不等同于每个系统版本的实机兼容测试。Windows 暂提供 x64，暂不提供 Windows ARM64 原生包。
+
+## Tauri v2 跨平台构建
+
+安装 Node.js 24 和稳定版 Rust。macOS 需要 Xcode Command Line Tools，Windows x64 需要 Visual Studio Build Tools 的“使用 C++ 的桌面开发”工作负载、Windows SDK 和 WebView2。各平台先在仓库根目录构建前端。
+
+```sh
+npm --prefix frontend ci --no-audit --no-fund
+npm --prefix frontend run build -- --desktop-only
+```
+
+桌面端运行 `npx --yes "@tauri-apps/cli@^2" build`。安装包位于 `src-tauri/target/release/bundle/`，macOS 生成 DMG，Windows 生成 NSIS EXE 和 MSI。
+
+Android arm64 需要 JDK 17 和 Android SDK Command-line Tools。以下以 Linux x64 为例，按本机安装位置调整 `ANDROID_HOME`，macOS 将 `linux-x86_64` 换成 `darwin-x86_64`。
+
+```sh
+export ANDROID_HOME="$HOME/Android/Sdk"
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+export NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+bin="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export CC_aarch64_linux_android="$bin/aarch64-linux-android24-clang"
+export AR_aarch64_linux_android="$bin/llvm-ar"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+rustup target add aarch64-linux-android
+if [ ! -d src-tauri/gen/android ]; then
+  npx --yes "@tauri-apps/cli@^2" android init --ci
+fi
+npx --yes "@tauri-apps/cli@^2" android build --apk --target aarch64 --debug
+```
+
+调试 APK 位于 `src-tauri/gen/android/app/build/outputs/apk/`。GitHub Actions 的 **Tauri cross-platform** 保留各平台测试包 14 天，macOS 使用临时签名，Windows 未签名，Android 使用调试签名。
