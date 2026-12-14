@@ -1,0 +1,1241 @@
+use crate::auth::{AuthManager, Work};
+// Authenticated loopback server. No WebView or Tauri runtime is needed to run it.
+use axum::{
+    body::Bytes,
+    extract::{rejection::JsonRejection, Path, Request, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri},
+    middleware::{self, Next},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, patch, post, put},
+    Json, Router,
+};
+use buaa_core::{
+    automation,
+    store::{RecordKind as Kind, Store, StoreError},
+};
+use chrono::Utc;
+use percent_encoding::percent_decode_str;
+use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    io,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+};
+use subtle::ConstantTimeEq;
+use tokio::{fs, net::TcpListener, sync::oneshot};
+
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://resource.msa.buaa.edu.cn; media-src https://resource.msa.buaa.edu.cn; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const SESSION: &str = "buaa_local_session";
+
+pub enum StaticAssets {
+    Directory(PathBuf),
+    // APK assets need not have ordinary filesystem paths.
+    Bundled(HashMap<String, Bytes>),
+}
+
+pub struct BridgeConfig {
+    pub data_directory: PathBuf,
+    pub assets: StaticAssets,
+}
+
+impl BridgeConfig {
+    pub fn new(data_directory: PathBuf) -> Self {
+        Self {
+            data_directory,
+            assets: StaticAssets::Directory(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../buaa_agent/static"),
+            ),
+        }
+    }
+}
+
+/// Keep this handle alive while the WebView is using the bridge. Dropping it
+/// also closes the shutdown channel. Never log the tokens or bootstrap URL.
+pub struct BridgeHandle {
+    pub addr: SocketAddr,
+    pub port: u16,
+    pub bootstrap_token: String,
+    pub session_token: String,
+    pub shutdown: oneshot::Sender<()>,
+}
+
+struct Bridge {
+    addr: SocketAddr,
+    bootstrap_token: String,
+    consumed: AtomicBool,
+    session_token: String,
+    data_directory: PathBuf,
+    store: Arc<Mutex<Store>>,
+    auth: Arc<AuthManager>,
+    assets: StaticAssets,
+}
+
+type Shared = Arc<Bridge>;
+
+pub(crate) fn token() -> String {
+    OsRng
+        .sample_iter(Alphanumeric)
+        .take(48)
+        .map(char::from)
+        .collect()
+}
+
+pub async fn start_bridge(
+    config: BridgeConfig,
+    auth: Arc<AuthManager>,
+) -> io::Result<BridgeHandle> {
+    let assets = match config.assets {
+        StaticAssets::Directory(path) => StaticAssets::Directory(fs::canonicalize(path).await?),
+        bundled => bundled,
+    };
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let addr = listener.local_addr()?;
+    let (shutdown, stop) = oneshot::channel();
+    let handle = BridgeHandle {
+        addr,
+        port: addr.port(),
+        bootstrap_token: token(),
+        session_token: token(),
+        shutdown,
+    };
+    let state = Arc::new(Bridge {
+        addr,
+        bootstrap_token: handle.bootstrap_token.clone(),
+        consumed: AtomicBool::new(false),
+        session_token: handle.session_token.clone(),
+        data_directory: config.data_directory,
+        store: auth.db.clone(),
+        auth,
+        assets,
+    });
+    let app = Router::new()
+        .route("/api/desktop/health", get(health))
+        .route("/api/state", get(app_state))
+        .route("/api/courses/{course_id}", get(course))
+        .route("/api/lessons/{lesson_id}", get(lesson))
+        .route("/api/tasks/{task_id}", patch(task))
+        .route("/api/courses/{course_id}/automation", put(automation_rule))
+        .route("/api/assistant", get(assistant))
+        .route("/api/assistant/runs", get(assistant_runs))
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/logout", post(logout))
+        .route(
+            "/api/sync",
+            post(|State(s): State<Shared>| queue(s, Work::Sync)),
+        )
+        .route(
+            "/api/courses/{course_id}/sync",
+            post(|State(s): State<Shared>, Path(id): Path<String>| queue(s, Work::Course(id))),
+        )
+        .route(
+            "/api/lessons/{lesson_id}/materials",
+            post(|State(s): State<Shared>, Path(id): Path<String>| queue(s, Work::Materials(id))),
+        )
+        .fallback_service(get(static_file).with_state(state.clone()))
+        .layer(middleware::from_fn_with_state(state.clone(), boundary))
+        .with_state(state);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stop.await;
+            })
+            .await;
+    });
+    Ok(handle)
+}
+
+fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(first)
+}
+
+fn matches_token(candidate: &str, secret: &str) -> bool {
+    candidate.as_bytes().ct_eq(secret.as_bytes()).into()
+}
+
+fn authenticated(headers: &HeaderMap, secret: &str) -> bool {
+    single_header(headers, "x-buaa-desktop").is_some_and(|value| matches_token(value, secret))
+        || headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|h| h.to_str().ok())
+            .flat_map(|cookies| cookies.split(';'))
+            .filter_map(|cookie| cookie.trim().split_once('='))
+            .any(|(name, value)| name == SESSION && matches_token(value, secret))
+}
+
+fn forbidden(detail: &str) -> Response {
+    (StatusCode::FORBIDDEN, Json(json!({"detail":detail}))).into_response()
+}
+
+fn authorize(state: &Bridge, req: &Request) -> Option<Response> {
+    let headers = req.headers();
+    let host = single_header(headers, "host").unwrap_or_default();
+    let deny = || Some(forbidden("请通过 BUAA Learn 应用访问"));
+    if host != state.addr.to_string() && host != format!("localhost:{}", state.addr.port()) {
+        return deny();
+    }
+    let path = req.uri().path();
+    if path == "/bootstrap" {
+        let candidate = req
+            .uri()
+            .query()
+            .and_then(|s| s.strip_prefix("token="))
+            .unwrap_or_default();
+        if req.method() != Method::GET
+            || !matches_token(candidate, &state.bootstrap_token)
+            || state.consumed.swap(true, Ordering::AcqRel)
+        {
+            return deny();
+        }
+        let cookie = format!(
+            "{SESSION}={}; HttpOnly; SameSite=Strict; Path=/",
+            state.session_token
+        );
+        return Some(([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response());
+    }
+    if !authenticated(headers, &state.session_token) {
+        return deny();
+    }
+    if path.starts_with("/api/")
+        && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
+    {
+        let valid_origin = !headers.contains_key(header::ORIGIN)
+            || single_header(headers, "origin").is_some_and(|origin| {
+                origin == format!("http://{host}") || origin == format!("https://{host}")
+            });
+        if single_header(headers, "x-buaa-local") != Some("1") || !valid_origin {
+            return Some(forbidden("请通过本地学习页面发起操作"));
+        }
+    }
+    None
+}
+
+async fn boundary(State(state): State<Shared>, req: Request, next: Next) -> Response {
+    let mut response = match authorize(&state, &req) {
+        Some(response) => response,
+        None => next.run(req).await,
+    };
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
+    response
+}
+
+async fn static_file(State(state): State<Shared>, uri: Uri) -> Result<Response, StatusCode> {
+    let missing = StatusCode::NOT_FOUND;
+    let decoded = percent_decode_str(uri.path())
+        .decode_utf8()
+        .map_err(|_| missing)?;
+    let name = match decoded.as_ref() {
+        "/" => "index.html",
+        path => path.strip_prefix('/').ok_or(missing)?,
+    };
+    if name.contains(['\\', ':', '\0'])
+        || name.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(missing);
+    }
+    let bytes = match &state.assets {
+        StaticAssets::Directory(root) => {
+            let path = fs::canonicalize(root.join(name))
+                .await
+                .map_err(|_| missing)?;
+            if !path.starts_with(root) || !fs::metadata(&path).await.is_ok_and(|m| m.is_file()) {
+                return Err(missing);
+            }
+            Bytes::from(fs::read(path).await.map_err(|_| missing)?)
+        }
+        StaticAssets::Bundled(files) => files.get(name).cloned().ok_or(missing)?,
+    };
+    let mime = mime_guess::from_path(name).first_or_octet_stream();
+    Ok(([(header::CONTENT_TYPE, mime.to_string())], bytes).into_response())
+}
+
+async fn health(State(state): State<Shared>) -> Json<Value> {
+    Json(
+        json!({"status":"ready","version":env!("CARGO_PKG_VERSION"),"runtime":"tauri-rust",
+        "data_directory":state.data_directory}),
+    )
+}
+
+struct ApiError(StatusCode, &'static str);
+const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "未找到本地记录");
+const INTERNAL: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "本地数据操作失败");
+
+impl From<JsonRejection> for ApiError {
+    fn from(error: JsonRejection) -> Self {
+        Self(error.status(), "请求内容格式不正确")
+    }
+}
+
+impl From<StoreError> for ApiError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::InvalidTask | StoreError::InvalidIdentifier => MISSING,
+            _ => INTERNAL,
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"detail":self.1}))).into_response()
+    }
+}
+
+type ApiResult = Result<Json<Value>, ApiError>;
+
+// Resolve the owner inside the same lock as the operation. An offline profile
+// may read its cached records, but callers can never select a different owner.
+async fn database(
+    state: Shared,
+    operation: impl FnOnce(&mut Store, &str, &str) -> Result<Value, ApiError> + Send + 'static,
+) -> ApiResult {
+    tokio::task::spawn_blocking(move || {
+        let mut store = state.store.lock().map_err(|_| INTERNAL)?;
+        let profile = store.get_setting("profile")?;
+        let owner = profile["owner"].as_str().unwrap_or_default().trim();
+        let name = profile["name"].as_str().unwrap_or_default();
+        operation(&mut store, owner, name).map(Json)
+    })
+    .await
+    .map_err(|_| INTERNAL)?
+}
+
+async fn account(
+    state: Shared,
+    operation: impl FnOnce(&mut Store, &str) -> Result<Value, ApiError> + Send + 'static,
+) -> ApiResult {
+    database(state, move |store, owner, _| {
+        if owner.is_empty() {
+            return Err(ApiError(
+                StatusCode::UNAUTHORIZED,
+                "请先登录北航统一身份认证",
+            ));
+        }
+        operation(store, owner)
+    })
+    .await
+}
+
+async fn assistant(State(state): State<Shared>) -> ApiResult {
+    account(state, |_, _| {
+        Ok(json!({"scopes":[],"history":[],"models":[]}))
+    })
+    .await
+}
+
+async fn assistant_runs(State(state): State<Shared>) -> ApiResult {
+    account(state, |_, _| Ok(json!({"runs":[]}))).await
+}
+
+fn rows(value: &Value) -> &[Value] {
+    value.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+fn timetable(
+    store: &Store,
+    owner: &str,
+    semester: &Value,
+    schedule: &Value,
+) -> Result<Value, StoreError> {
+    if let Some(mut cached) = store.get(owner, Kind::Meta, "semester_schedule")? {
+        if cached["semester"] == semester["id"] && cached["rows"].is_array() {
+            cached["complete"] = json!(true);
+            return Ok(cached);
+        }
+    }
+    let recent = store
+        .get(owner, Kind::Meta, "automation_schedule")?
+        .unwrap_or_default();
+    let fallback = if recent["rows"].is_array() {
+        &recent
+    } else {
+        schedule
+    };
+    Ok(json!({"rows":rows(&fallback["rows"]),"complete":false,"synced_at":fallback["synced_at"]}))
+}
+
+async fn login(State(s): State<Shared>) -> Result<(StatusCode, Json<Value>), ApiError> {
+    tokio::task::spawn_blocking(move || {
+        s.auth.start_login();
+        (StatusCode::ACCEPTED, Json(s.auth.status()))
+    })
+    .await
+    .map_err(|_| INTERNAL)
+}
+async fn logout(State(s): State<Shared>) -> ApiResult {
+    tokio::task::spawn_blocking(move || {
+        s.auth.logout();
+        Json(s.auth.status())
+    })
+    .await
+    .map_err(|_| INTERNAL)
+}
+async fn queue(s: Shared, w: Work) -> Result<(StatusCode, Json<Value>), ApiError> {
+    tokio::task::spawn_blocking(move || {
+        s.auth
+            .enqueue(w)
+            .map(|v| (StatusCode::ACCEPTED, Json(v)))
+            .map_err(|m| ApiError(StatusCode::UNAUTHORIZED, m))
+    })
+    .await
+    .map_err(|_| INTERNAL)?
+}
+async fn app_state(State(state): State<Shared>) -> ApiResult {
+    let auth = state.auth.status();
+    database(state, move |store, owner, name| {
+        if auth["profile"]["owner"].as_str().unwrap_or_default()!=owner{return Err(ApiError(StatusCode::CONFLICT,"账户已切换，请重试"))}
+        let model = store.get_setting("model")?;
+        let mut result = json!({
+            "auth":auth,
+            "semester":{}, "courses":[], "schedule":{"rows":[]}, "timetable":{"rows":[],"complete":false},
+            "jobs":[], "automations":[], "tasks":[], "notices":[],
+            "model":{"base_url":model["base_url"].as_str().unwrap_or_default(),
+                "model":model["model"].as_str().unwrap_or_default(), "has_key":false,"ready":false,
+                "assistant_models":rows(&model["assistant_models"]).iter().filter_map(Value::as_str).collect::<Vec<_>>()}
+        });
+        if owner.is_empty() {
+            return Ok(result);
+        }
+        result["auth"]["profile"] = json!({"owner":owner,"name":name});
+        let semester = store.get(owner, Kind::Meta, "semester")?.filter(Value::is_object).unwrap_or_else(|| json!({}));
+        let mut courses = store.list(owner, Kind::Course)?;
+        if let Some(id) = semester["id"].as_str() {
+            courses.retain(|c| c["semester"] == id);
+        }
+        courses.sort_by_key(|c| (std::cmp::Reverse(c["recording_count"].as_u64().unwrap_or(0)),
+            c["code"].as_str().unwrap_or_default().to_owned()));
+        let schedule = store.get(owner, Kind::Meta, "schedule")?.filter(|v| v["rows"].is_array()).unwrap_or_else(|| json!({"rows":[]}));
+        result["timetable"] = timetable(store, owner, &semester, &schedule)?;
+        result["schedule"] = schedule;
+        result["semester"] = semester;
+        result["courses"] = Value::Array(courses);
+        let (mut active, recent): (Vec<_>, Vec<_>) = store.list(owner, Kind::Job)?.into_iter()
+            .partition(|job| matches!(job["status"].as_str(), Some("queued" | "running")));
+        active.extend(recent.into_iter().take(30));
+        result["jobs"] = Value::Array(active);
+        result["automations"] = Value::Array(store.list(owner, Kind::Automation)?);
+        let mut tasks = store.list(owner, Kind::Task)?;
+        tasks.retain(|task| task["superseded"] != true);
+        result["tasks"] = Value::Array(tasks);
+        let mut notices = Vec::new();
+        for group in store.list_notice_groups(owner)? {
+            for point in rows(&group["notices"]).iter().filter(|v| v.is_object()) {
+                let mut notice = point.clone();
+                for key in ["course_id","course_name","lesson_id","lesson_title"] {
+                    notice[key] = group[key].clone();
+                }
+                notices.push(notice);
+            }
+        }
+        result["notices"] = Value::Array(notices);
+        Ok(result)
+    }).await
+}
+
+fn titles<'a>(items: impl Iterator<Item = &'a Value>) -> String {
+    items
+        .take(3)
+        .filter_map(|v| v["title"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn enrich(lesson: &mut Value, analysis: &Value, material: &Value) {
+    let mut sections = rows(&analysis["sections"])
+        .iter()
+        .filter(|s| s["kind"] != "gap")
+        .peekable();
+    let chapters = rows(&material["platform_chapters"]);
+    let summary = &material["platform_summary"];
+    let brief = if sections.peek().is_some() {
+        titles(sections)
+    } else if let Some(text) = summary["overview"].as_str().filter(|s| !s.is_empty()) {
+        text.chars().take(80).collect()
+    } else {
+        titles(chapters.iter())
+    };
+    let keywords = rows(&summary["keywords"])
+        .iter()
+        .filter_map(Value::as_str)
+        .take(4)
+        .collect::<Vec<_>>();
+    if !brief.is_empty() {
+        lesson["brief"] = json!(brief);
+    }
+    if !keywords.is_empty() {
+        lesson["keywords"] = json!(keywords);
+    }
+    lesson["has_platform_summary"] =
+        json!(!chapters.is_empty() || summary.as_object().is_some_and(|o| !o.is_empty()));
+    lesson["has_materials"] = json!(!material.is_null());
+    lesson["has_analysis"] = json!(!analysis.is_null());
+    if lesson["duration"].is_null() && lesson["duration_seconds"].is_number() {
+        lesson["duration"] = lesson["duration_seconds"].clone();
+    }
+    if lesson["teacher"].is_null() && lesson["teachers"].is_string() {
+        lesson["teacher"] = lesson["teachers"].clone();
+    }
+}
+
+async fn course(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    account(state, move |store, owner| {
+        let course = store.get(owner, Kind::Course, &id)?.ok_or(MISSING)?;
+        let mut lessons = store.list(owner, Kind::Lesson)?;
+        lessons.retain(|lesson| lesson["course_id"] == id);
+        lessons.sort_by(|a, b| b["date"].as_str().cmp(&a["date"].as_str()));
+        for item in &mut lessons {
+            let lesson_id = item["id"].as_str().ok_or(INTERNAL)?;
+            let analysis = store
+                .get(owner, Kind::Analysis, lesson_id)?
+                .unwrap_or_default();
+            let material = store
+                .get(owner, Kind::Material, lesson_id)?
+                .unwrap_or_default();
+            enrich(item, &analysis, &material);
+        }
+        let rule = store.get(owner, Kind::Automation, &id)?;
+        Ok(json!({"course":course,"lessons":lessons,"automation":rule}))
+    })
+    .await
+}
+
+async fn lesson(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    account(state, move |store, owner| {
+        let mut lesson = store
+            .get(owner, Kind::Lesson, &id)?
+            .filter(Value::is_object)
+            .ok_or(MISSING)?;
+        let materials = store.get(owner, Kind::Material, &id)?.unwrap_or_default();
+        let analysis = store.get(owner, Kind::Analysis, &id)?.unwrap_or_default();
+        let pdf = store.get(owner, Kind::SlidesPdf, &id)?;
+        enrich(&mut lesson, &analysis, &materials);
+        Ok(json!({"lesson":lesson,"materials":materials,"analysis":analysis,"slides_pdf":pdf}))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct TaskInput {
+    done: bool,
+}
+
+async fn task(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    input: Result<Json<TaskInput>, JsonRejection>,
+) -> ApiResult {
+    account(state, move |store, owner| {
+        let Json(input) = input?;
+        Ok(store.set_task_done(owner, &id, input.done)?)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct AutomationInput {
+    enabled: bool,
+    #[serde(default)]
+    auto_analyze: bool,
+    interval_minutes: Option<u32>,
+}
+
+async fn automation_rule(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    input: Result<Json<AutomationInput>, JsonRejection>,
+) -> ApiResult {
+    account(state, move |store, owner| {
+        let Json(input) = input?;
+        if !input.enabled && input.auto_analyze {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "开启自动笔记前请先开启自动获取",
+            ));
+        }
+        if input.interval_minutes.unwrap_or(120) != 120 {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "自动检查间隔必须为 120 分钟",
+            ));
+        }
+        store.get(owner, Kind::Course, &id)?.ok_or(MISSING)?;
+        let mut rule = store
+            .get(owner, Kind::Automation, &id)?
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({"known":[]}));
+        let now = Utc::now();
+        rule["course_id"] = json!(id);
+        rule["enabled"] = json!(input.enabled);
+        rule["auto_analyze"] = json!(input.auto_analyze);
+        rule["updated_at"] = json!(now);
+        let schedule = store
+            .get(owner, Kind::Meta, "automation_schedule")?
+            .unwrap_or_default();
+        let timetable = rows(&schedule["rows"])
+            .iter()
+            .filter_map(|v| serde_json::from_value(v.clone()).ok())
+            .collect::<Vec<_>>();
+        let rule = serde_json::from_value(rule).map_err(|_| INTERNAL)?;
+        let planned =
+            automation::plan(&rule, &timetable, now.fixed_offset()).map_err(|_| INTERNAL)?;
+        let result = json!(planned);
+        store.put(owner, Kind::Automation, &id, &result)?;
+        Ok(result)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use buaa_core::network::{self, NetworkError, SchoolSession, Transport};
+    use reqwest::{Client, RequestBuilder};
+    use tempfile::TempDir;
+
+    use crate::secrets::{MemorySecretStore, SecretStore};
+    use crate::sso::{derive_owner_id, PortalLoginPayload};
+    #[derive(Default)]
+    struct MockHost(Mutex<String>);
+    impl crate::auth::LoginHost for MockHost {
+        fn start_login(&self, nonce: String) -> Result<(), String> {
+            *self.0.lock().unwrap() = nonce;
+            Ok(())
+        }
+        fn navigate_recording(&self, _: url::Url) -> Result<(), String> {
+            Ok(())
+        }
+        fn read_recording_cookies(&self) -> Result<Vec<(String, String, String)>, String> {
+            Ok(vec![(
+                "_token".into(),
+                "msa.buaa.edu.cn".into(),
+                r#"s:6:"_token";i:0;s:3:"rec";"#.into(),
+            )])
+        }
+        fn close_login(&self) {}
+    }
+    impl crate::transport::SchoolTransport for Recording {
+        fn recording_id(&self, _: url::Url) -> Result<String, NetworkError> {
+            Ok("r".into())
+        }
+    }
+    #[derive(Default, Clone)]
+    struct Recording(Arc<Mutex<&'static str>>);
+
+    impl Transport for Recording {
+        fn send(&self, request: &network::Request) -> Result<network::Response, NetworkError> {
+            let path = url::Url::parse(&request.url).unwrap();
+            let mode = *self.0.lock().unwrap();
+            if mode == "offline" {
+                return Err(NetworkError::Transport);
+            }
+            if mode == "expired"
+                || (mode == "recording" && path.path().contains("catalogue"))
+                || (mode == "refresh"
+                    && !path.path().ends_with("refreshToken")
+                    && request
+                        .headers
+                        .iter()
+                        .any(|(_, v)| v == "Inco-portal-secret"))
+            {
+                return Ok(network::Response {
+                    status: 401,
+                    body: String::new(),
+                });
+            }
+            let body = match path.path() {
+                "/spocnewht/sys/refreshToken" => {
+                    json!({"code":200,"content":{"token":"new-secret","refreshToken":"new-refresh"}})
+                }
+                "/spocnewht/component/queryXnxq" => json!({"code":200,"content":[{"xnxq":"term"}]}),
+                "/spocnewht/jxkj/queryKclb" => {
+                    json!({"code":200,"content":[{"kcid":"c","kcmc":"课程","juese":"3"}]})
+                }
+                "/spocnewht/jxkj/queryRlData" => json!({"code":200,"content":[]}),
+                "/spocnewht/kc/queryYhSflx" => json!({"code":200,"content":"2"}),
+                "/spocnewht/yun/getHxyTimestampAndSignature2" => {
+                    json!({"code":200,"content":{"ktsl_url":"https://msa.buaa.edu.cn","bind_id":2,"signature":"sig-secret"}})
+                }
+                "/courseapi/v2/course/catalogue" => {
+                    json!({"code":0,"result":{"data":[{"sub_id":"1","title":"课堂","content":r#"{"save_playback":{"contents":[1],"contents_duration":2}}"#}]}})
+                }
+                "/courseapi/v3/portal-home-setting/get-sub-info" => {
+                    json!({"code":0,"data":{"resource_guid":"g","duration":2}})
+                }
+                "/courseapi/v3/web-socket/search-trans-result" => {
+                    json!({"code":0,"list":[{"all_content":[{"Text":"课堂内容","BeginSec":0,"EndSec":2}]}]})
+                }
+                "/pptnote/v1/schedule/search-ppt" => json!({"code":0,"list":[]}),
+                "/courseapi/v2/intelligent-summary/detail" => {
+                    json!({"success":true,"result":{"code":200,"data":[
+                        {"type":"AutoChapters","content":[{"start":10,"end":3000,"headline":"章节","summary":"摘要"}]},
+                        {"type":"Summarization","content":{"summary":"概览"}},
+                        {"type":"MeetingAssistance","content":{"Keywords":["甲","乙","丙","丁","戊"]}}
+                    ]}})
+                }
+                _ => return Err(NetworkError::Transport),
+            };
+            Ok(network::Response {
+                status: 200,
+                body: body.to_string(),
+            })
+        }
+    }
+
+    struct Server {
+        auth: Arc<AuthManager>,
+        host: Arc<MockHost>,
+        secrets: Arc<MemorySecretStore>,
+        school: Recording,
+        handle: BridgeHandle,
+        client: Client,
+        dir: TempDir,
+    }
+
+    impl Server {
+        async fn start(seed: bool) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = Store::open(&dir.path().join("test.sqlite3")).unwrap();
+            if seed {
+                store
+                    .set_setting(
+                        "profile",
+                        &json!({"owner":"a","name":"同学","token":"hidden"}),
+                    )
+                    .unwrap();
+                store
+                    .set_setting("model", &json!({"model":"m","api_key":"hidden"}))
+                    .unwrap();
+                for (kind, id, data) in [
+                    (Kind::Meta, "semester", json!({"id":"s"})),
+                    (
+                        Kind::Meta,
+                        "semester_schedule",
+                        json!({"semester":"s","rows":[{"course_id":"c"}]}),
+                    ),
+                    (
+                        Kind::Course,
+                        "c",
+                        json!({"id":"c","name":"课程","semester":"s"}),
+                    ),
+                    (
+                        Kind::Course,
+                        "old",
+                        json!({"id":"old","name":"上学期","semester":"x"}),
+                    ),
+                    (
+                        Kind::Analysis,
+                        "2",
+                        json!({"lesson_id":"2","course_id":"c","course_name":"课程","lesson_title":"另一课",
+                        "sections":[{"kind":"gap","title":"缺失"},{"kind":"chapter","title":"笔记"}],
+                        "notices":[{"text":"下周测验"}]}),
+                    ),
+                    (
+                        Kind::Task,
+                        "t",
+                        json!({"id":"t","text":"作业","done":false,"course_id":"c","course_name":"课程","lesson_id":"1","lesson_title":"课堂"}),
+                    ),
+                    (Kind::Task, "old", json!({"id":"old","superseded":true})),
+                ] {
+                    store.put("a", kind, id, &data).unwrap();
+                }
+                let mut session = SchoolSession::new(
+                    Recording::default(),
+                    "p".into(),
+                    String::new(),
+                    "01".into(),
+                )
+                .unwrap();
+                session.set_recording_token("r".into()).unwrap();
+                for (id, title, date) in
+                    [("1", "课堂", "2026-05-01"), ("2", "另一课", "2026-05-02")]
+                {
+                    let lesson = json!({"id":id,"course_id":"c","title":title,"date":date,
+                        "has_recording":true,"recording_course_id":"r"});
+                    store.put("a", Kind::Lesson, id, &lesson).unwrap();
+                    let mut material = json!(session.materials("r", id).unwrap());
+                    material["course_id"] = json!("c");
+                    material["recording_course_id"] = json!("r");
+                    store.save_materials("a", "c", id, &material).unwrap();
+                }
+                store
+                    .put(
+                        "b",
+                        Kind::Course,
+                        "private",
+                        &json!({"id":"private","semester":"s"}),
+                    )
+                    .unwrap();
+            }
+            let config = BridgeConfig::new(dir.path().to_owned());
+            let secrets = Arc::new(MemorySecretStore::default());
+            let host = Arc::new(MockHost::default());
+            let school = Recording::default();
+            let transport = school.clone();
+            let auth = AuthManager::restore_from_store(
+                store,
+                secrets.clone(),
+                host.clone(),
+                Arc::new(move || Ok(Box::new(transport.clone()))),
+            );
+            let handle = start_bridge(config, auth.clone()).await.unwrap();
+            let client = Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .build()
+                .unwrap();
+            Self {
+                handle,
+                auth,
+                host,
+                secrets,
+                school,
+                client,
+                dir,
+            }
+        }
+
+        async fn post(&self, path: &str, status: u16) -> Value {
+            let r = self
+                .request(Method::POST, path)
+                .header("X-BUAA-Local", "1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), status);
+            r.json().await.unwrap()
+        }
+        async fn settle(&self) -> Value {
+            for _ in 0..200 {
+                let state = self.get("/api/state").await;
+                if state["jobs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|j| matches!(j["status"].as_str(), Some("completed" | "failed")))
+                {
+                    return state;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("jobs pending")
+        }
+        async fn connect(&self, id: &str) -> Value {
+            assert_eq!(self.post("/api/auth/login", 202).await["state"], "waiting");
+            let nonce = self.host.0.lock().unwrap().clone();
+            self.auth.submit(&nonce, payload(id));
+            self.settle().await
+        }
+        async fn job(&self, path: &str, status: &str) -> Value {
+            let job = self.post(path, 202).await;
+            let state = self.settle().await;
+            assert_eq!(
+                state["jobs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|j| j["id"] == job["id"])
+                    .unwrap()["status"],
+                status,
+                "{state}"
+            );
+            state
+        }
+        fn url(&self, path: &str) -> String {
+            format!("http://{}{path}", self.handle.addr)
+        }
+
+        fn request(&self, method: Method, path: &str) -> RequestBuilder {
+            self.client.request(method, self.url(path)).header(
+                header::COOKIE,
+                format!("other=1; {SESSION}={}", self.handle.session_token),
+            )
+        }
+
+        async fn get(&self, path: &str) -> Value {
+            let response = self.request(Method::GET, path).send().await.unwrap();
+            assert_eq!(response.status(), 200);
+            response.json().await.unwrap()
+        }
+    }
+
+    fn security(response: &reqwest::Response) {
+        let h = response.headers();
+        assert_eq!(h[header::CACHE_CONTROL], "no-store");
+        assert_eq!(h[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(h[header::CONTENT_SECURITY_POLICY], CSP);
+    }
+
+    #[tokio::test]
+    async fn host_session_and_one_time_bootstrap_are_enforced() {
+        let s = Server::start(false).await;
+        assert_eq!(s.handle.addr.ip().to_string(), "127.0.0.1");
+        let bootstrap = s.url(&format!("/bootstrap?token={}", s.handle.bootstrap_token));
+        for request in [
+            s.client.get(s.url("/")),
+            s.client
+                .get(s.url("/api/state"))
+                .header("X-BUAA-Desktop", "wrong"),
+            s.client.get(s.url("/bootstrap?token=bad")),
+            s.client.get(&bootstrap).header("host", "example.org"),
+            s.request(Method::GET, "/api/state")
+                .header("host", "localhost:1"),
+        ] {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 403);
+            security(&response);
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["detail"],
+                "请通过 BUAA Learn 应用访问"
+            );
+        }
+        let (a, b) = tokio::join!(
+            s.client.get(&bootstrap).send(),
+            s.client.get(&bootstrap).send()
+        );
+        let mut responses = [a.unwrap(), b.unwrap()];
+        responses.sort_by_key(|r| r.status());
+        let [success, failure] = responses;
+        assert_eq!(success.status(), 303);
+        assert_eq!(failure.status(), 403);
+        security(&success);
+        assert_eq!(success.headers()[header::LOCATION], "/");
+        let set_cookie = success.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert_eq!(
+            set_cookie,
+            format!(
+                "{SESSION}={}; HttpOnly; SameSite=Strict; Path=/",
+                s.handle.session_token
+            )
+        );
+        let page = s
+            .client
+            .get(s.url("/"))
+            .header(header::COOKIE, set_cookie.split(';').next().unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(page.status(), 200);
+        security(&page);
+        assert!(page.text().await.unwrap().contains("/app.js"));
+        assert_eq!(s.client.get(bootstrap).send().await.unwrap().status(), 403);
+        let response = s
+            .client
+            .get(s.url("/api/state"))
+            .header("host", format!("localhost:{}", s.handle.port))
+            .header("X-BUAA-Desktop", &s.handle.session_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let offline: Value = response.json().await.unwrap();
+        assert_eq!(offline["auth"]["profile"], json!({}));
+        assert_eq!(offline["auth"]["logged_in"], false);
+        for key in ["jobs", "tasks", "courses", "notices", "automations"] {
+            assert_eq!(offline[key], json!([]));
+        }
+        assert_eq!(offline["schedule"]["rows"], json!([]));
+        assert_eq!(offline["timetable"]["rows"], json!([]));
+        s.handle.shutdown.send(()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn static_assets_are_confined_to_the_root() {
+        let s = Server::start(false).await;
+        let js = s.request(Method::GET, "/app.js").send().await.unwrap();
+        assert_eq!(js.status(), 200);
+        assert!(js.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .contains("javascript"));
+        for path in [
+            "/..%2fapp.py",
+            "/%2e%2e%5capp.py",
+            "/%2fetc%2fpasswd",
+            "/no-such-file",
+        ] {
+            let response = s.request(Method::GET, path).send().await.unwrap();
+            assert_eq!(response.status(), 404);
+            security(&response);
+        }
+    }
+
+    #[tokio::test]
+    async fn account_routes_require_an_owner_even_with_a_valid_local_session() {
+        let s = Server::start(false).await;
+        let store = Store::open(&s.dir.path().join("test.sqlite3")).unwrap();
+        store
+            .set_setting("profile", &json!({"owner":"  "}))
+            .unwrap();
+        assert_eq!(s.get("/api/state").await["auth"]["logged_in"], false);
+        assert_eq!(s.get("/api/desktop/health").await["status"], "ready");
+        for request in [
+            s.request(Method::GET, "/api/courses/c"),
+            s.request(Method::GET, "/api/lessons/1"),
+            s.request(Method::GET, "/api/assistant"),
+            s.request(Method::GET, "/api/assistant/runs"),
+            s.request(Method::PATCH, "/api/tasks/t"),
+            s.request(Method::PUT, "/api/courses/c/automation"),
+            s.request(Method::PATCH, "/api/tasks/t")
+                .json(&json!({"done":true})),
+            s.request(Method::PUT, "/api/courses/c/automation")
+                .json(&json!({"enabled":true})),
+        ] {
+            let response = request.header("X-BUAA-Local", "1").send().await.unwrap();
+            assert_eq!(response.status(), 401);
+            security(&response);
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!({"detail":"请先登录北航统一身份认证"})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn account_state_and_lesson_materials_round_trip() {
+        let s = Server::start(true).await;
+        assert_eq!(
+            s.get("/api/desktop/health").await,
+            json!({"status":"ready","runtime":"tauri-rust",
+            "version":"0.4.0-alpha.1","data_directory":s.dir.path()})
+        );
+        let state = s.get("/api/state").await;
+        assert_eq!(state["auth"]["profile"], json!({"owner":"a","name":"同学"}));
+        assert!(state["model"].get("api_key").is_none());
+        assert_eq!(state["model"]["model"], "m");
+        assert_eq!(rows(&state["courses"]).len(), 1);
+        assert_eq!(state["timetable"]["complete"], true);
+        assert_eq!(rows(&state["tasks"]).len(), 1);
+        assert_eq!(state["notices"][0]["text"], "下周测验");
+        assert_eq!(state["notices"][0]["lesson_id"], "2");
+        assert_eq!(
+            s.request(Method::GET, "/api/courses/private")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        let course = s.get("/api/courses/c").await;
+        assert_eq!(course["course"]["name"], "课程");
+        assert_eq!(course["automation"], Value::Null);
+        assert_eq!(course["lessons"][0]["brief"], "笔记");
+        assert_eq!(course["lessons"][1]["brief"], "概览");
+        assert_eq!(
+            course["lessons"][1]["keywords"],
+            json!(["甲", "乙", "丙", "丁"])
+        );
+        assert_eq!(course["lessons"][1]["has_platform_summary"], true);
+        let lesson = s.get("/api/lessons/1").await;
+        assert_eq!(lesson["lesson"]["id"], "1");
+        assert_eq!(
+            lesson["lesson"]["materials_digest"],
+            lesson["materials"]["digest"]
+        );
+        assert_eq!(lesson["materials"]["segments"][0]["text"], "课堂内容");
+        assert_eq!(
+            lesson["materials"]["platform_chapters"][0],
+            json!({"start":0.01,"end":2.0,"title":"章节","summary":"摘要"})
+        );
+        assert_eq!(lesson["materials"]["platform_summary"]["overview"], "概览");
+        assert_eq!(s.get("/api/assistant/runs").await, json!({"runs":[]}));
+        assert_eq!(lesson.get("slides_pdf"), Some(&Value::Null));
+        assert_eq!(lesson.get("analysis"), Some(&Value::Null));
+        assert_eq!(
+            s.get("/api/assistant").await,
+            json!({"scopes":[],"history":[],"models":[]})
+        );
+        let login = s
+            .request(Method::POST, "/api/auth/login")
+            .header("X-BUAA-Local", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status(), 202);
+        assert_eq!(login.json::<Value>().await.unwrap()["state"], "waiting");
+    }
+
+    #[tokio::test]
+    async fn csrf_rejections_and_valid_writes_persist() {
+        let s = Server::start(true).await;
+        let patch = || {
+            s.request(Method::PATCH, "/api/tasks/t")
+                .json(&json!({"done":true}))
+        };
+        for request in [
+            patch(),
+            patch()
+                .header("X-BUAA-Local", "1")
+                .header("Origin", "https://foreign.example"),
+            patch()
+                .header("X-BUAA-Local", "1")
+                .header("Origin", "http://127.0.0.1:1"),
+        ] {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 403);
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["detail"],
+                "请通过本地学习页面发起操作"
+            );
+        }
+        assert_eq!(s.get("/api/state").await["tasks"][0]["done"], false);
+        let updated = patch()
+            .header("X-BUAA-Local", "1")
+            .header("Origin", s.url(""))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(updated.status(), 200);
+        assert_eq!(updated.json::<Value>().await.unwrap()["done"], true);
+        let missing = s
+            .request(Method::PATCH, "/api/tasks/missing")
+            .header("X-BUAA-Local", "1")
+            .json(&json!({"done":true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), 404);
+        let put = |enabled: bool| {
+            s.request(Method::PUT, "/api/courses/c/automation")
+                .header("X-BUAA-Local", "1")
+                .json(&json!({"enabled":enabled,"auto_analyze":true,"interval_minutes":120}))
+        };
+        assert_eq!(put(false).send().await.unwrap().status(), 400);
+        assert_eq!(s.get("/api/state").await["automations"], json!([]));
+        assert_eq!(put(true).send().await.unwrap().status(), 200);
+        assert_eq!(s.get("/api/courses/c").await["automation"]["enabled"], true);
+        let persisted = Store::open(&s.dir.path().join("test.sqlite3")).unwrap();
+        assert_eq!(
+            persisted.get("a", Kind::Task, "t").unwrap().unwrap()["done"],
+            true
+        );
+        assert_eq!(
+            persisted.get("a", Kind::Automation, "c").unwrap().unwrap()["auto_analyze"],
+            true
+        );
+    }
+
+    fn payload(id: &str) -> PortalLoginPayload {
+        PortalLoginPayload {
+            user_id: id.into(),
+            name: String::new(),
+            token: "portal-secret".into(),
+            refresh_token: "refresh-secret".into(),
+            role: "01".into(),
+        }
+    }
+    #[tokio::test]
+    async fn login_restore_sync_and_materials() {
+        let s = Server::start(false).await;
+        s.post("/api/sync", 401).await;
+        let state = s.connect("abc").await;
+        assert_eq!(state["auth"]["logged_in"], true);
+        assert_eq!(state["auth"]["recording_authorized"], true);
+        assert_eq!(state["auth"]["profile"]["name"], "北航同学");
+        let creds = s.secrets.load(&derive_owner_id("abc")).unwrap().unwrap();
+        assert!(creds.recording.as_deref() == Some("rec"));
+        assert_eq!(
+            s.job("/api/sync", "completed").await["courses"][0]["id"],
+            "c"
+        );
+        s.job("/api/courses/c/sync", "completed").await;
+        s.job("/api/lessons/1/materials", "completed").await;
+        let lesson = s.get("/api/lessons/1").await;
+        assert_eq!(lesson["materials"]["platform_summary"]["overview"], "概览");
+        assert_eq!(lesson["materials"]["platform_chapters"][0]["title"], "章节");
+        let path = s.dir.path().join("test.sqlite3");
+        for file in std::fs::read_dir(s.dir.path()).unwrap().flatten() {
+            let bytes = std::fs::read(file.path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("-secret"));
+        }
+        assert!(!state.to_string().contains("-secret"));
+        let restored = AuthManager::restore_from_store(
+            Store::open(&path).unwrap(),
+            s.secrets.clone(),
+            s.host.clone(),
+            Arc::new(|| Ok(Box::new(Recording::default()))),
+        );
+        assert_eq!(restored.status(), state["auth"]);
+    }
+    #[tokio::test]
+    async fn refresh_transport_and_expiry() {
+        let s = Server::start(false).await;
+        s.connect("abc").await;
+        let owner = derive_owner_id("abc");
+        *s.school.0.lock().unwrap() = "refresh";
+        s.job("/api/sync", "completed").await;
+        let c = s.secrets.load(&owner).unwrap().unwrap();
+        assert!(c.token == "new-secret" && c.refresh == "new-refresh");
+        *s.school.0.lock().unwrap() = "offline";
+        assert!(s.job("/api/sync", "failed").await["auth"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("VPN"));
+        assert!(s.secrets.load(&owner).unwrap() == Some(c));
+        *s.school.0.lock().unwrap() = "recording";
+        assert_eq!(
+            s.job("/api/courses/c/sync", "failed").await["auth"]["recording_authorized"],
+            false
+        );
+        s.post("/api/lessons/1/materials", 401).await;
+        assert!(s.secrets.load(&owner).unwrap().unwrap().recording.is_none());
+        *s.school.0.lock().unwrap() = "expired";
+        s.job("/api/sync", "failed").await;
+        assert_eq!(
+            s.post("/api/sync", 401).await["detail"],
+            "学校登录已过期，请重新登录"
+        );
+        assert!(s.secrets.load(&owner).unwrap().is_none());
+    }
+    #[tokio::test]
+    async fn isolation_and_logout() {
+        let s = Server::start(false).await;
+        s.connect("A").await;
+        s.job("/api/courses/c/sync", "completed").await;
+        s.connect("B").await;
+        assert_eq!(s.get("/api/courses/c").await["lessons"], json!([]));
+        assert!(s.secrets.load(&derive_owner_id("B")).unwrap().is_some());
+        assert_eq!(s.post("/api/auth/logout", 200).await["logged_in"], false);
+        assert!(s.secrets.load(&derive_owner_id("A")).unwrap().is_some());
+        assert!(s.secrets.load(&derive_owner_id("B")).unwrap().is_none());
+        assert_eq!(s.get("/api/state").await["courses"][0]["id"], "c");
+        s.connect("A").await;
+        assert_eq!(s.get("/api/courses/c").await["lessons"][0]["id"], "1");
+    }
+    #[tokio::test]
+    async fn closed_or_forged_login_cannot_commit() {
+        let s = Server::start(false).await;
+        s.post("/api/auth/login", 202).await;
+        let n = s.host.0.lock().unwrap().clone();
+        s.auth.submit("wrong", payload("A"));
+        assert!(s.auth.waiting(&n));
+        s.auth.closed(&n);
+        s.auth.submit(&n, payload("A"));
+        assert_eq!(s.auth.status()["state"], "offline");
+        assert!(s.secrets.load(&derive_owner_id("A")).unwrap().is_none());
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The learning page uses the authenticated loopback API only.",
+  "windows": ["main"],
+  "permissions": []
+}

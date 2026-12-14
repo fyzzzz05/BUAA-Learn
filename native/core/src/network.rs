@@ -109,6 +109,9 @@ impl<T: Transport> SchoolSession<T> {
             recording_token: None,
         })
     }
+    pub fn clear_recording_token(&mut self) {
+        self.recording_token = None;
+    }
     pub fn set_recording_token(&mut self, token: String) -> Result<(), NetworkError> {
         if token.trim().is_empty() {
             return Err(NetworkError::RecordingAuth);
@@ -466,6 +469,20 @@ impl<T: Transport> SchoolSession<T> {
             .filter(|value| value.is_finite() && *value >= 0.0)
             .filter(|duration| *duration > 0.0)
             .unwrap_or(lesson_duration);
+        // Some recordings never receive an intelligent summary.
+        let (platform_chapters, platform_summary) = self
+            .recording(
+                "classroom.msa.buaa.edu.cn",
+                "/courseapi/v2/intelligent-summary/detail",
+                &[("sub_id", lesson_id.into()), ("resource_guid", guid)],
+            )
+            .map(|body| {
+                (
+                    materials::parse_platform_chapters(&body, duration),
+                    materials::parse_platform_summary(&body),
+                )
+            })
+            .unwrap_or_default();
         let video_rows: Vec<&Value> = match info.get("video_list") {
             Some(Value::Array(rows)) => rows.iter().collect(),
             Some(Value::Object(rows)) => rows.values().collect(),
@@ -506,6 +523,8 @@ impl<T: Transport> SchoolSession<T> {
             lesson_id: lesson_id.into(),
             segments,
             slides,
+            platform_chapters,
+            platform_summary,
             videos,
             duration,
             coverage,
@@ -525,6 +544,10 @@ pub struct MaterialData {
     pub lesson_id: String,
     pub segments: Vec<Segment>,
     pub slides: Vec<Slide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_chapters: Option<Vec<materials::PlatformChapter>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_summary: Option<materials::PlatformSummary>,
     pub videos: Vec<Video>,
     pub duration: f64,
     pub coverage: materials::Coverage,
@@ -743,7 +766,9 @@ mod tests {
             material.slides[0].url,
             "https://resource.msa.buaa.edu.cn/a.png"
         );
-        assert_eq!(session.transport.requests.borrow().len(), 4);
+        assert_eq!(session.transport.requests.borrow().len(), 5);
+        assert!(material.platform_chapters.is_none());
+        assert!(material.platform_summary.is_none());
         assert!(session
             .transport
             .requests
@@ -761,6 +786,12 @@ mod tests {
                     r#"{"code":0,"list":[{"all_content":[{"Text":"课","BeginSec":1,"EndSec":2}]}]}"#,
                 ),
                 response(r#"{"code":0,"total":0,"list":[]}"#),
+                response(
+                    r#"{"success":true,"result":{"code":200,"data":[
+                    {"type":"AutoChapters","content":[{"start":500,"end":110000,"headline":"标题","summary":"摘要"}]},
+                    {"type":"Summarization","content":{"summary":"课堂概览"}}
+                ]}}"#,
+                ),
             ]),
         };
         let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
@@ -768,6 +799,47 @@ mod tests {
         let result = session.materials_with_duration("c", "l", 100.0).unwrap();
         assert_eq!(result.duration, 100.0);
         assert_eq!(result.coverage.ratio, Some(0.01));
+        let chapter = &result.platform_chapters.unwrap()[0];
+        assert_eq!((chapter.start, chapter.end), (0.5, 100.0));
+        assert_eq!(
+            result.platform_summary.unwrap().overview.as_deref(),
+            Some("课堂概览")
+        );
+        assert_eq!(session.transport.requests.borrow()[3].0,
+            "https://classroom.msa.buaa.edu.cn/courseapi/v2/intelligent-summary/detail?sub_id=l&resource_guid=g");
         assert!(session.materials_with_duration("c", "l", -1.0).is_err());
+    }
+
+    #[test]
+    fn optional_summary_errors_do_not_discard_materials() {
+        for last in [
+            response(""),
+            response("{}"),
+            Response {
+                status: 403,
+                body: String::new(),
+            },
+        ] {
+            let stub = Stub {
+                requests: RefCell::new(Vec::new()),
+                responses: RefCell::new(vec![
+                    response(r#"{"code":0,"data":{"resource_guid":"g"}}"#),
+                    response(
+                        r#"{"code":0,"list":[{"all_content":[{"Text":"课","BeginSec":1,"EndSec":2}]}]}"#,
+                    ),
+                    response(r#"{"code":0,"list":[]}"#),
+                    last,
+                ]),
+            };
+            let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+            session.set_recording_token("r".into()).unwrap();
+            let result = session.materials_with_duration("c", "l", 100.0).unwrap();
+            assert_eq!(result.segments[0].text, "课");
+            assert!(result.platform_chapters.is_none() && result.platform_summary.is_none());
+            let json = serde_json::to_value(result).unwrap();
+            assert!(
+                json.get("platform_chapters").is_none() && json.get("platform_summary").is_none()
+            );
+        }
     }
 }
