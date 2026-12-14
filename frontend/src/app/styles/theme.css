@@ -3785,12 +3785,37 @@ details[open] > summary .wb-tl-chevron {
   }
 }
 
+/* ═══ Mobile Tab Bar, Drawer Backdrop & Video Fallback (YUZ-23) ═══ */
+.wb-mobile-tabbar,
+.wb-mobile-drawer-backdrop {
+  display: none;
+}
+
+.wb-video-fallback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--wb-amber-soft);
+  color: var(--wb-amber);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.wb-video-fallback .wb-inline-link {
+  color: var(--wb-brand);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* ═══ Responsive ═══ */
 @media (max-width: 1080px) {
   .wb-lesson-inspector,
   .wb-assistant-inspector {
     position: fixed;
-    top: 58px;
+    top: calc(58px + env(safe-area-inset-top, 0px));
     right: 0;
     bottom: 0;
     z-index: 50;
@@ -3802,40 +3827,209 @@ details[open] > summary .wb-tl-chevron {
 }
 
 @media (max-width: 768px) {
+  :root {
+    --wb-mobile-tabbar-h: 58px;
+  }
+  html,
+  body {
+    overflow-x: clip;
+  }
+  .wb-app-shell {
+    min-height: 100dvh;
+  }
+  .wb-app-shell.is-full-viewport {
+    height: 100dvh;
+  }
+  .wb-workspace {
+    min-width: 0;
+    padding-bottom: calc(var(--wb-mobile-tabbar-h) + env(safe-area-inset-bottom, 0px));
+  }
   .wb-page {
-    padding: 18px 16px 36px;
+    padding: 16px 14px 32px;
   }
   .wb-topbar {
-    padding: 0 14px;
+    padding: env(safe-area-inset-top, 0px) 12px 0;
+    min-height: calc(52px + env(safe-area-inset-top, 0px));
+    gap: 8px;
+  }
+  .wb-topbar-left {
+    min-width: 0;
+    gap: 6px;
+  }
+  .wb-topbar-sep {
+    display: none;
+  }
+  .wb-breadcrumb {
+    font-size: 14.5px;
+    max-width: 44vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wb-topbar-right {
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .wb-job-pill-text {
+    display: none;
+  }
+  .wb-cmd-trigger {
+    padding: 6px 8px;
   }
   .wb-cmd-trigger span,
   .wb-cmd-trigger kbd {
     display: none;
   }
+  .wb-mobile-drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 44;
+    background: rgba(15, 23, 42, 0.28);
+    backdrop-filter: blur(1px);
+  }
   .wb-lesson-catalog {
     position: fixed;
-    top: 58px;
+    top: calc(52px + env(safe-area-inset-top, 0px));
     left: 0;
-    bottom: 0;
+    bottom: calc(var(--wb-mobile-tabbar-h) + env(safe-area-inset-bottom, 0px));
+    width: min(312px, 86vw);
+    max-width: 86vw;
     z-index: 45;
     box-shadow: var(--wb-shadow-lg);
   }
+  .wb-lesson-inspector,
+  .wb-assistant-inspector {
+    top: env(safe-area-inset-top, 0px);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100vw;
+    border-left: 0;
+    z-index: 70;
+  }
   .wb-stage-header,
   .wb-stage-scroll {
-    padding-inline: 16px;
+    padding-inline: 14px;
+  }
+  .wb-stage-header {
+    padding-block: 12px;
+    gap: 10px;
+  }
+  .wb-stage-top,
+  .wb-stage-bar,
+  .wb-stage-exports,
+  .wb-assistant-bar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .wb-segmented {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .wb-segmented::-webkit-scrollbar {
+    display: none;
+  }
+  .wb-inspector-video video {
+    width: 100%;
+    max-height: 44dvh;
+    border-radius: 10px;
+    background: #0f172a;
   }
   .wb-assistant-scroll,
   .wb-composer-dock {
-    padding-inline: 14px;
+    padding-inline: 12px;
+  }
+  .wb-composer-dock {
+    padding-bottom: 10px;
+  }
+  .wb-course-grid,
+  .wb-cards-grid {
+    grid-template-columns: 1fr;
+  }
+  .wb-cmd-dialog {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    left: 12px;
+    right: 12px;
+    transform: none;
+    top: calc(14px + env(safe-area-inset-top, 0px));
   }
   .wb-auto-head-row,
   .wb-auto-row {
-    grid-template-columns: 48px minmax(0, 1fr) 82px;
-    padding: 0 12px;
+    grid-template-columns: 44px minmax(0, 1fr) 76px;
+    padding: 0 10px;
   }
   .wb-job-row {
     grid-template-columns: 1fr;
     gap: 8px;
+  }
+  .wb-app-footer {
+    padding: 14px 14px 20px;
+    font-size: 11.5px;
+  }
+  .wb-mobile-tabbar {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 42;
+    height: calc(var(--wb-mobile-tabbar-h) + env(safe-area-inset-bottom, 0px));
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
+    background: rgba(250, 249, 246, 0.96);
+    backdrop-filter: blur(12px);
+    border-top: 1px solid var(--wb-border);
+  }
+  .wb-mobile-tab {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    border-radius: 10px;
+    color: var(--wb-muted);
+    text-decoration: none;
+    outline: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: color 0.14s ease, background-color 0.14s ease;
+  }
+  .wb-mobile-tab:focus-visible {
+    background: var(--wb-brand-soft);
+    color: var(--wb-brand);
+  }
+  .wb-mobile-tab.is-active {
+    color: var(--wb-brand);
+    font-weight: 600;
+  }
+  .wb-mobile-tab-icon {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .wb-mobile-tab-badge {
+    position: absolute;
+    top: -5px;
+    right: -12px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--wb-brand);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 16px;
+    text-align: center;
+  }
+  .wb-mobile-tab-label {
+    font-size: 11px;
+    line-height: 1.2;
   }
 }
 

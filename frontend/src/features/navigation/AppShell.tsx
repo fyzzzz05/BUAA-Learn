@@ -43,6 +43,13 @@ const MAIN_NAV = [
   {id: 'automations', href: '#/automations', label: '课程自动化', icon: Timer},
 ] as const
 
+const MOBILE_TAB_NAV = [
+  {id: 'timetable', href: '#/timetable', label: '课表', icon: CalendarDays},
+  {id: 'courses', href: '#/courses', label: '课程', icon: Library},
+  {id: 'assistant', href: '#/assistant', label: '助手', icon: MessageCircle},
+  {id: 'tasks', href: '#/tasks', label: '作业', icon: NotebookPen},
+] as const
+
 const BOTTOM_NAV = [
   {id: 'jobs', href: '#/jobs', label: '任务状态', icon: Clock3},
   {id: 'settings', href: '#/settings', label: '模型与设置', icon: Settings2},
@@ -433,6 +440,32 @@ function ShellInner({
             BUAA Learn 为本地优先的非官方学习工具，重要安排请以课堂原话为准。
           </footer>
         )}
+
+        <nav className="wb-mobile-tabbar" aria-label="移动端主导航">
+          {MOBILE_TAB_NAV.map(link => {
+            const Icon = link.icon
+            const isActive = activeNav === link.id
+            return (
+              <a
+                key={link.id}
+                href={link.href}
+                className={`wb-mobile-tab ${isActive ? 'is-active' : ''}`}
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => setOpenMobile(false)}
+              >
+                <span className="wb-mobile-tab-icon">
+                  <Icon size={19} aria-hidden="true" />
+                  {link.id === 'tasks' && pendingTaskCount > 0 && (
+                    <span className="wb-mobile-tab-badge">
+                      {pendingTaskCount > 99 ? '99+' : pendingTaskCount}
+                    </span>
+                  )}
+                </span>
+                <span className="wb-mobile-tab-label">{link.label}</span>
+              </a>
+            )
+          })}
+        </nav>
       </div>
 
       <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} onNavigate={onNavigate} />

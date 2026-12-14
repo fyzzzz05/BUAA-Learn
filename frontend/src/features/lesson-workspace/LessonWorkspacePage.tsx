@@ -31,6 +31,7 @@ import type {
   TranscriptSegment,
 } from '@/app/types'
 import {formatClock, formatShortDate, readStorage, writeStorage} from '@/shared/lib/format'
+import {shareOrDownloadUrl} from '@/shared/lib/shareFile'
 import {
   EmptyState,
   SegmentedTabs,
@@ -66,7 +67,10 @@ export function LessonWorkspacePage({
   const [loadingLesson, setLoadingLesson] = useState(false)
   const [error, setError] = useState('')
 
-  const [catalogOpen, setCatalogOpen] = useState(true)
+  const [catalogOpen, setCatalogOpen] = useState(() =>
+    typeof window === 'undefined' ? true : window.innerWidth > 768,
+  )
+  const [videoPlaybackError, setVideoPlaybackError] = useState(false)
   const [activeTab, setActiveTab] = useState<LessonTab>('timeline')
   const [timelineSource, setTimelineSource] = useState<'local' | 'platform'>('local')
   const [transcriptQuery, setTranscriptQuery] = useState('')
@@ -116,6 +120,7 @@ export function LessonWorkspacePage({
     try {
       const detail = await api<LessonDetailPayload>(`/lessons/${encodeURIComponent(id)}`)
       setLessonData(detail)
+      setVideoPlaybackError(false)
       writeStorage(`buaa-last-lesson:${owner}:${courseId}`, id)
     } catch (err) {
       notify(err instanceof Error ? err.message : '无法加载课次详情', 'danger')
@@ -286,6 +291,13 @@ export function LessonWorkspacePage({
 
   return (
     <div className={`wb-lesson-shell ${catalogOpen ? '' : 'is-catalog-collapsed'} ${inspector ? 'has-inspector' : ''}`}>
+      {catalogOpen && (
+        <div
+          className="wb-mobile-drawer-backdrop"
+          onClick={() => setCatalogOpen(false)}
+          aria-hidden="true"
+        />
+      )}
       {/* Left Pane: Lesson Catalog */}
       <aside className="wb-lesson-catalog" aria-label="课程课次目录">
         <div className="wb-catalog-head">
@@ -361,7 +373,12 @@ export function LessonWorkspacePage({
                   type="button"
                   className={`wb-catalog-item ${active ? 'is-active' : ''}`}
                   aria-current={active ? 'true' : undefined}
-                  onClick={() => onNavigate(courseHref(courseId, item.id))}
+                  onClick={() => {
+                    onNavigate(courseHref(courseId, item.id))
+                    if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+                      setCatalogOpen(false)
+                    }
+                  }}
                 >
                   <strong>{item.title}</strong>
                   {item.brief && <span className="wb-catalog-brief">{item.brief}</span>}
@@ -499,6 +516,19 @@ export function LessonWorkspacePage({
                       className="wb-btn wb-btn-ghost wb-btn-xs"
                       href={`/api/lessons/${encodeURIComponent(lesson.id)}/transcript.txt`}
                       download
+                      onClick={e => {
+                        if (typeof window === 'undefined' || window.innerWidth > 768) return
+                        const href = `/api/lessons/${encodeURIComponent(lesson.id)}/transcript.txt`
+                        e.preventDefault()
+                        void shareOrDownloadUrl(
+                          href,
+                          `${lesson.title || lesson.id}-课堂文本.txt`,
+                          'text/plain',
+                          `${lesson.course_name} · ${lesson.title}`,
+                        ).then(outcome => {
+                          if (outcome === 'fallback') window.location.assign(href)
+                        })
+                      }}
                     >
                       <FileText size={13} aria-hidden="true" />
                       <span>TXT</span>
@@ -509,6 +539,19 @@ export function LessonWorkspacePage({
                       className="wb-btn wb-btn-ghost wb-btn-xs"
                       href={`/api/lessons/${encodeURIComponent(lesson.id)}/export`}
                       download
+                      onClick={e => {
+                        if (typeof window === 'undefined' || window.innerWidth > 768) return
+                        const href = `/api/lessons/${encodeURIComponent(lesson.id)}/export`
+                        e.preventDefault()
+                        void shareOrDownloadUrl(
+                          href,
+                          `${lesson.title || lesson.id}-学习笔记.md`,
+                          'text/markdown',
+                          `${lesson.course_name} · ${lesson.title}`,
+                        ).then(outcome => {
+                          if (outcome === 'fallback') window.location.assign(href)
+                        })
+                      }}
                     >
                       <Download size={13} aria-hidden="true" />
                       <span>Markdown</span>
@@ -1048,13 +1091,30 @@ export function LessonWorkspacePage({
                       src={materials.video_url}
                       controls
                       playsInline
+                      onError={() => setVideoPlaybackError(true)}
                       onLoadedMetadata={() => {
+                        setVideoPlaybackError(false)
                         if (videoRef.current && inspector.startTime !== undefined) {
                           videoRef.current.currentTime = inspector.startTime
                         }
                       }}
                     />
-                    {inspector.startTime !== undefined && (
+                    {videoPlaybackError && (
+                      <div className="wb-video-fallback" role="status">
+                        <span>当前设备暂不支持直接播放此回放流。</span>
+                        {lesson?.source_url && (
+                          <a
+                            href={lesson.source_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="wb-inline-link"
+                          >
+                            前往原回放页
+                          </a>
+                        )}
+                      </div>
+                    )}
+                    {inspector.startTime !== undefined && !videoPlaybackError && (
                       <button
                         type="button"
                         className="wb-btn wb-btn-secondary wb-btn-xs"
