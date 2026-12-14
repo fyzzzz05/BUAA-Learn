@@ -8,6 +8,7 @@ use thiserror::Error;
 pub mod analysis_pipeline;
 pub mod automation;
 pub mod automation_execution;
+pub mod course_pack;
 pub mod extraction;
 pub mod extraction_ffi;
 pub mod ffi;
