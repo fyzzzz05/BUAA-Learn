@@ -85,6 +85,18 @@ pub struct PortalLoginPayload {
     pub name: String,
 }
 impl PortalLoginPayload {
+    pub fn parse_eval_result(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == "null" || trimmed == "undefined" {
+            return None;
+        }
+        if let Ok(payload) = serde_json::from_str::<Self>(trimmed) {
+            return Some(payload);
+        }
+        // Some WebViews JSON-encode a returned JSON string once more.
+        let inner: String = serde_json::from_str(trimmed).ok()?;
+        serde_json::from_str::<Self>(inner.trim()).ok()
+    }
     pub fn validate(mut self) -> Result<Self, &'static str> {
         if self.role != "01" {
             return Err("请在教学空间切换为学生角色后重试");
@@ -148,6 +160,22 @@ mod tests {
     #[test]
     fn student() {
         assert_eq!(derive_owner_id("abc"), "ba7816bf8f01cfea414140de");
+        let raw_obj =
+            r#"{"token":"t","refresh_token":"r","role":"01","user_id":"abc","name":"同学"}"#;
+        assert_eq!(
+            PortalLoginPayload::parse_eval_result(raw_obj)
+                .unwrap()
+                .user_id,
+            "abc"
+        );
+        let double_encoded = serde_json::to_string(raw_obj).unwrap();
+        assert_eq!(
+            PortalLoginPayload::parse_eval_result(&double_encoded)
+                .unwrap()
+                .user_id,
+            "abc"
+        );
+        assert!(PortalLoginPayload::parse_eval_result("null").is_none());
         assert_eq!(
             PortalLoginPayload {
                 token: "x".into(),

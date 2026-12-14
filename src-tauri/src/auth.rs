@@ -195,7 +195,7 @@ impl AuthManager {
     }
     pub fn closed(&self, n: &str) {
         let mut s = self.state.lock().unwrap();
-        if s.pending.as_deref() == Some(n) {
+        if s.pending.as_deref() == Some(n) && !s.claimed {
             s.pending = None;
             s.phase = AuthState::Offline;
             s.message = "登录窗口已关闭，请重试";
@@ -268,7 +268,7 @@ impl AuthManager {
         };
         if let Some(term) = terms.first() {
             let courses = session.courses(term).map_err(message)?;
-            for c in courses.iter().take(3) {
+            for c in courses.iter().take(2) {
                 if !self.pending(n) {
                     return Err(EXPIRED);
                 }
@@ -284,6 +284,7 @@ impl AuthManager {
                     continue;
                 }
                 if let Some(r) = self.poll_cookie(n, &previous) {
+                    eprintln!("[buaa-login] captured recording authorization cookie");
                     session.set_recording_token(r).map_err(message)?;
                     break;
                 }
@@ -311,14 +312,14 @@ impl AuthManager {
         Ok(())
     }
     fn poll_cookie(&self, n: &str, previous: &[String]) -> Option<String> {
-        for _ in 0..40 {
+        for _ in 0..16 {
             if !self.pending(n) {
                 break;
             }
-            if let Some(token) = self
-                .host
-                .read_recording_cookies()
-                .ok()?
+            let Ok(cookies) = self.host.read_recording_cookies() else {
+                break;
+            };
+            if let Some(token) = cookies
                 .iter()
                 .filter_map(|(k, d, v)| extract_recording_bearer(k, d, v))
                 .find(|token| !previous.contains(token))

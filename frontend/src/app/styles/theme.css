@@ -1027,6 +1027,7 @@ a {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  justify-content: flex-start;
   gap: 3px;
   padding: 9px 10px 7px 11px;
   border: 1px solid color-mix(in srgb, var(--course-color) 18%, transparent);
@@ -1037,6 +1038,25 @@ a {
   text-align: left;
   overflow: hidden;
   transition: transform 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+.wb-tt-course.is-compact {
+  padding: 5px 9px 4px 10px;
+  gap: 1px;
+}
+.wb-tt-course.is-compact strong {
+  font-size: 12px;
+  line-height: 1.25;
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.wb-tt-course.is-compact .wb-tt-course-time {
+  font-size: 10px;
+  line-height: 1.2;
+}
+.wb-tt-course.is-compact .wb-tt-course-room {
+  display: none;
 }
 .wb-tt-course:hover {
   transform: translateY(-1px);

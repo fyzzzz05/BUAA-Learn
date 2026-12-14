@@ -98,10 +98,10 @@ const LOGIN: &str = "buaa-login";
 const READ_PORTAL: &str = r#"(() => {
  if (location.origin !== 'https://spoc.buaa.edu.cn') return null;
  try {
- const token=localStorage.getItem('token'), u=JSON.parse(localStorage.getItem('userinfo'));
+ const token=localStorage.getItem('token'), u=JSON.parse(localStorage.getItem('userinfo')||'null');
  if(!token || !u?.jsdm || !u?.yhdm) return null;
- return {token, refresh_token:localStorage.getItem('refreshToken')||'',role:String(u.jsdm),
- user_id:String(u.yhdm),name:String(u.xm||u.yhmc||u.realname||'北航同学')};
+ return JSON.stringify({token, refresh_token:localStorage.getItem('refreshToken')||'',role:String(u.jsdm),
+ user_id:String(u.yhdm),name:String(u.xm||u.yhmc||u.realname||'北航同学')});
  } catch {return null}
 })()"#;
 
@@ -161,22 +161,47 @@ impl auth::LoginHost for NativeLogin {
             return Ok(());
         }
         std::thread::spawn(move || {
+            let mut last_origin = String::new();
             while auth.waiting(&nonce) {
-                let (tx, rx) = std::sync::mpsc::channel();
-                if window
-                    .eval_with_callback(READ_PORTAL, move |raw| {
-                        let _ = tx.send(raw);
-                    })
-                    .is_err()
-                {
-                    auth.closed(&nonce);
-                    let _ = window.destroy();
-                    break;
-                }
-                if let Ok(raw) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
-                    if let Ok(payload) = serde_json::from_str(&raw) {
-                        auth.submit(&nonce, payload);
+                let current_url = match window.url() {
+                    Ok(u) => u,
+                    Err(_) => {
+                        auth.closed(&nonce);
+                        let _ = window.destroy();
                         break;
+                    }
+                };
+                let origin_tag = format!(
+                    "{}://{}{}",
+                    current_url.scheme(),
+                    current_url.host_str().unwrap_or_default(),
+                    current_url.path()
+                );
+                if origin_tag != last_origin {
+                    eprintln!("[buaa-login] navigated to {origin_tag}");
+                    last_origin = origin_tag;
+                }
+                if current_url.scheme() == "https"
+                    && current_url.host_str() == Some("spoc.buaa.edu.cn")
+                    && !current_url.path().starts_with("/spocnewht/cas")
+                {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    if window
+                        .eval_with_callback(READ_PORTAL, move |raw| {
+                            let _ = tx.send(raw);
+                        })
+                        .is_err()
+                    {
+                        auth.closed(&nonce);
+                        let _ = window.destroy();
+                        break;
+                    }
+                    if let Ok(raw) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                        if let Some(payload) = sso::PortalLoginPayload::parse_eval_result(&raw) {
+                            eprintln!("[buaa-login] captured spoc portal session");
+                            auth.submit(&nonce, payload);
+                            break;
+                        }
                     }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
@@ -185,6 +210,10 @@ impl auth::LoginHost for NativeLogin {
         Ok(())
     }
     fn navigate_recording(&self, u: Url) -> Result<(), String> {
+        eprintln!(
+            "[buaa-login] navigating recording auth host={}",
+            u.host_str().unwrap_or_default()
+        );
         self.window()?
             .navigate(u)
             .map_err(|_| "录播连接失败".into())
@@ -192,19 +221,40 @@ impl auth::LoginHost for NativeLogin {
     fn read_recording_cookies(&self) -> Result<Vec<(String, String, String)>, String> {
         let w = self.window()?;
         let mut result = Vec::new();
-        for host in [
-            "classroom.msa.buaa.edu.cn",
-            "yjapi.msa.buaa.edu.cn",
-            "portal.msa.buaa.edu.cn",
-        ] {
-            let u = Url::parse(&format!("https://{host}/")).unwrap();
-            for c in w.cookies_for_url(u).map_err(|_| "无法读取录播授权")? {
+        // On WKWebView (macOS), wry's cookies_for_url checks exact domain equality and
+        // misses parent-domain cookies such as `.msa.buaa.edu.cn`. Read the isolated
+        // login window's cookie store directly on desktop, then apply strict allowlist
+        // filtering in `sso::extract_recording_bearer`.
+        #[cfg(not(target_os = "android"))]
+        {
+            for c in w.cookies().map_err(|_| "无法读取录播授权")? {
                 if c.name() == "_token" {
                     result.push((
                         c.name().into(),
-                        c.domain().unwrap_or(host).into(),
+                        c.domain().unwrap_or_default().into(),
                         c.value().into(),
-                    ))
+                    ));
+                }
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            for host in [
+                "msa.buaa.edu.cn",
+                "buaa.edu.cn",
+                "classroom.msa.buaa.edu.cn",
+                "yjapi.msa.buaa.edu.cn",
+                "portal.msa.buaa.edu.cn",
+            ] {
+                let u = Url::parse(&format!("https://{host}/")).unwrap();
+                for c in w.cookies_for_url(u).map_err(|_| "无法读取录播授权")? {
+                    if c.name() == "_token" {
+                        result.push((
+                            c.name().into(),
+                            c.domain().unwrap_or(host).into(),
+                            c.value().into(),
+                        ));
+                    }
                 }
             }
         }
