@@ -194,6 +194,10 @@ export function CoursePackPage({
       if (!selectedCourseId || !config) return
       setExporting(true)
       try {
+        const effectiveCustom =
+          config.preset === 'custom' && config.custom.lesson_ids.length === 0 && overview
+            ? {...config.custom, lesson_ids: overview.lessons.map(l => l.lesson_id)}
+            : config.custom
         const result = await api<CoursePackExportResult>(
           `/courses/${encodeURIComponent(selectedCourseId)}/pack/export`,
           {
@@ -203,7 +207,7 @@ export function CoursePackPage({
               preset: config.preset,
               format: config.format,
               max_volume_bytes: config.max_volume_bytes,
-              custom: config.custom,
+              custom: effectiveCustom,
             }),
           },
         )
