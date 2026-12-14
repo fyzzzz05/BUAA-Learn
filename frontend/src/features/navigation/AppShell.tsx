@@ -391,13 +391,6 @@ function ShellInner({
           </div>
 
           <div className="wb-topbar-right">
-            {activeJob && (
-              <a href="#/jobs" className="wb-job-pill" title={activeJob.message || '后台任务运行中'}>
-                <span className="wb-spinner" aria-hidden="true" />
-                <span className="wb-job-pill-text">{activeJob.message || '后台处理中…'}</span>
-              </a>
-            )}
-
             <button
               type="button"
               className="wb-cmd-trigger"

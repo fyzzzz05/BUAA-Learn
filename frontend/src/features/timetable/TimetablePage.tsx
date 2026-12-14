@@ -45,7 +45,11 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
   const courses = state?.courses ?? []
   const timetable = state?.timetable ?? {rows: []}
   const syncing = Boolean(
-    state?.jobs.some(j => j.kind === 'timetable' && (j.status === 'queued' || j.status === 'running')),
+    state?.jobs.some(
+      j =>
+        (j.kind === 'timetable' || j.kind === 'timetable-sync' || j.kind === 'sync') &&
+        (j.status === 'queued' || j.status === 'running'),
+    ),
   )
 
   const view = useMemo(

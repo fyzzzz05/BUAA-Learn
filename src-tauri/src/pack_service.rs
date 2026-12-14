@@ -42,6 +42,16 @@ pub(crate) fn cache_slides(root: &FilePath, o: &str, m: &Value) {
     if !safe(o) || rows(&m["slides"]).is_empty() {
         return;
     }
+    let urls: Vec<String> = rows(&m["slides"])
+        .iter()
+        .map(|slide| text(&slide["url"]).to_owned())
+        .filter(|url| {
+            url.starts_with("https://resource.msa.buaa.edu.cn/") && !slide_path(root, o, url).exists()
+        })
+        .collect();
+    if urls.is_empty() {
+        return;
+    }
     let Ok(client) = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(12))
@@ -49,29 +59,38 @@ pub(crate) fn cache_slides(root: &FilePath, o: &str, m: &Value) {
     else {
         return;
     };
-    for slide in rows(&m["slides"]) {
-        let url = text(&slide["url"]);
-        let path = slide_path(root, o, url);
-        if !url.starts_with("https://resource.msa.buaa.edu.cn/") || path.exists() {
-            continue;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = urls.len().min(6);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                let Some(url) = urls.get(idx) else {
+                    break;
+                };
+                let path = slide_path(root, o, url);
+                if path.exists() {
+                    continue;
+                }
+                let Ok(res) = client.get(url).send().and_then(|r| r.error_for_status()) else {
+                    continue;
+                };
+                let mut data = vec![];
+                if res
+                    .take(slide_image::MAX_BYTES as u64 + 1)
+                    .read_to_end(&mut data)
+                    .is_ok()
+                    && slide_image::inspect(&data).is_ok()
+                    && disk::create_dir_all(path.parent().unwrap()).is_ok()
+                {
+                    let tmp = path.with_extension(token());
+                    if disk::write(&tmp, data).is_ok() {
+                        let _ = disk::rename(&tmp, path);
+                    }
+                }
+            });
         }
-        let Ok(res) = client.get(url).send().and_then(|r| r.error_for_status()) else {
-            continue;
-        };
-        let mut data = vec![];
-        if res
-            .take(slide_image::MAX_BYTES as u64 + 1)
-            .read_to_end(&mut data)
-            .is_ok()
-            && slide_image::inspect(&data).is_ok()
-            && disk::create_dir_all(path.parent().unwrap()).is_ok()
-        {
-            let tmp = path.with_extension(token());
-            if disk::write(&tmp, data).is_ok() {
-                let _ = disk::rename(&tmp, path);
-            }
-        }
-    }
+    });
 }
 
 pub(super) async fn progress(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult {

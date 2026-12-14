@@ -732,6 +732,7 @@ impl AuthManager {
                 .map_err(invalid)
         };
         let mut items = load()?;
+        save(&items, true, Value::Null)?;
         if items.is_empty() {
             if let Err(e) = self.sync(a, s, Work::Course(id.into())) {
                 save(&items, false, json!(reason(&e)))?;
@@ -765,70 +766,148 @@ impl AuthManager {
             item["message"] = "".into();
             targets.push(i);
         }
-        for i in targets {
-            let lid = field(&items[i], "lesson_id").to_owned();
-            items[i]["status"] = "fetching".into();
-            items[i]["message"] = "".into();
-            save(&items, true, Value::Null)?;
-            let result = self
-                .checkpoint(a, s)
-                .and_then(|_| self.sync(a, s, Work::Materials(lid.clone())));
-            match result {
-                Ok(()) => {
-                    let (lesson, material) = {
-                        let db = self.db.lock().unwrap();
-                        (
-                            db.get(o, Kind::Lesson, &lid)
-                                .map_err(invalid)?
-                                .ok_or(Error::InvalidResponse)?,
-                            db.get(o, Kind::Material, &lid)
-                                .map_err(invalid)?
-                                .ok_or(Error::InvalidResponse)?,
-                        )
-                    };
-                    items[i] = inventory(&lesson, &material);
-                    if items[i]["status"] == "pending" {
-                        items[i]["status"] = "partial".into();
-                        items[i]["message"] = "暂无课堂材料".into()
-                    }
-                    if items[i]["has_slides"] == true {
-                        cached.push(lid)
+        save(&items, true, Value::Null)?;
+        if !targets.is_empty() {
+            self.checkpoint(a, s)?;
+            let creds = s.credentials();
+            let portal_token = field(&creds, "token").to_owned();
+            let role = field(&creds, "role").to_owned();
+            let recording = creds["recording"].as_str().map(str::to_owned);
+            let shared_items = Mutex::new(items);
+            let shared_cached = Mutex::new(cached);
+            let fatal_error: Mutex<Option<Error>> = Mutex::new(None);
+            let aborted = std::sync::atomic::AtomicBool::new(false);
+            let cursor = std::sync::atomic::AtomicUsize::new(0);
+            let worker_count = targets.len().min(4);
+            std::thread::scope(|scope| {
+                for _ in 0..worker_count {
+                    scope.spawn(|| {
+                        let Ok(transport) = (self.factory)() else {
+                            return;
+                        };
+                        let Ok(mut worker_session) = Session::new(
+                            Client(transport),
+                            portal_token.clone(),
+                            String::new(),
+                            role.clone(),
+                        ) else {
+                            return;
+                        };
+                        if let Some(rec) = &recording {
+                            if worker_session.set_recording_token(rec.clone()).is_err() {
+                                return;
+                            }
+                        }
+                        loop {
+                            if aborted.load(std::sync::atomic::Ordering::Acquire) {
+                                break;
+                            }
+                            let pos = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(&i) = targets.get(pos) else {
+                                break;
+                            };
+                            let lid = {
+                                let mut guard = shared_items.lock().unwrap();
+                                let lid = field(&guard[i], "lesson_id").to_owned();
+                                guard[i]["status"] = "fetching".into();
+                                guard[i]["message"] = "".into();
+                                let _ = save(&guard, true, Value::Null);
+                                lid
+                            };
+                            if !self.state.lock().unwrap().current(a) {
+                                aborted.store(true, std::sync::atomic::Ordering::Release);
+                                let mut guard = shared_items.lock().unwrap();
+                                guard[i]["status"] = "pending".into();
+                                let mut err_slot = fatal_error.lock().unwrap();
+                                if err_slot.is_none() {
+                                    *err_slot = Some(Error::LoginRequired);
+                                }
+                                break;
+                            }
+                            let result = self.sync(a, &mut worker_session, Work::Materials(lid.clone()));
+                            match result {
+                                Ok(()) => {
+                                    let loaded = {
+                                        let db = self.db.lock().unwrap();
+                                        match (
+                                            db.get(o, Kind::Lesson, &lid),
+                                            db.get(o, Kind::Material, &lid),
+                                        ) {
+                                            (Ok(Some(lesson)), Ok(Some(material))) => {
+                                                Some((lesson, material))
+                                            }
+                                            _ => None,
+                                        }
+                                    };
+                                    let mut guard = shared_items.lock().unwrap();
+                                    if let Some((lesson, material)) = loaded {
+                                        guard[i] = inventory(&lesson, &material);
+                                        if guard[i]["status"] == "pending" {
+                                            guard[i]["status"] = "partial".into();
+                                            guard[i]["message"] = "暂无课堂材料".into();
+                                        }
+                                        if guard[i]["has_slides"] == true {
+                                            shared_cached.lock().unwrap().push(lid);
+                                        }
+                                    }
+                                    let _ = save(&guard, true, Value::Null);
+                                }
+                                Err(e @ (Error::LoginRequired | Error::RecordingAuth)) => {
+                                    aborted.store(true, std::sync::atomic::Ordering::Release);
+                                    let mut guard = shared_items.lock().unwrap();
+                                    guard[i]["status"] = "pending".into();
+                                    let mut err_slot = fatal_error.lock().unwrap();
+                                    if err_slot.is_none() {
+                                        *err_slot = Some(e);
+                                    }
+                                    break;
+                                }
+                                Err(e) => {
+                                    let mut guard = shared_items.lock().unwrap();
+                                    guard[i]["status"] = if matches!(e, Error::MissingMaterials) {
+                                        "partial"
+                                    } else {
+                                        "failed"
+                                    }
+                                    .into();
+                                    guard[i]["message"] = message(e).into();
+                                    let _ = save(&guard, true, Value::Null);
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            items = shared_items.into_inner().unwrap();
+            cached = shared_cached.into_inner().unwrap();
+            if let Some(e) = fatal_error.into_inner().unwrap() {
+                for item in &mut items {
+                    if item["status"] == "fetching" {
+                        item["status"] = "pending".into();
                     }
                 }
-                Err(e @ (Error::LoginRequired | Error::RecordingAuth)) => {
-                    items[i]["status"] = "pending".into();
-                    save(&items, false, json!(reason(&e)))?;
-                    return Err(e);
-                }
-                Err(e) => {
-                    items[i]["status"] = if matches!(e, Error::MissingMaterials) {
-                        "partial"
-                    } else {
-                        "failed"
-                    }
-                    .into();
-                    items[i]["message"] = message(e).into();
-                }
+                save(&items, false, json!(reason(&e)))?;
+                return Err(e);
             }
         }
-        // Finish school requests first. Existing material records may predate the local image cache.
+        // Mark material fetch complete immediately so Light/ExamReview packs are ready;
+        // cache PPT images concurrently in the background without blocking batch completion.
+        save(&items, false, Value::Null)?;
         if !cached.is_empty() {
-            save(&items, true, Value::Null)?;
-            for lid in cached {
-                if !self.state.lock().unwrap().current(a) {
-                    break;
-                }
-                let material = self
-                    .db
-                    .lock()
-                    .unwrap()
-                    .get(o, Kind::Material, &lid)
-                    .map_err(invalid)?;
-                if let Some(m) = material {
-                    crate::bridge::pack_service::cache_slides(&root, o, &m)
-                }
+            let db = self.db.clone();
+            let owner = o.to_owned();
+            let state_ref = self.state.lock().unwrap().current(a);
+            if state_ref {
+                thread::spawn(move || {
+                    for lid in cached {
+                        let material = db.lock().unwrap().get(&owner, Kind::Material, &lid);
+                        if let Ok(Some(m)) = material {
+                            crate::bridge::pack_service::cache_slides(&root, &owner, &m);
+                        }
+                    }
+                });
             }
         }
-        save(&items, false, Value::Null)
+        Ok(())
     }
 }

@@ -1,10 +1,8 @@
 import {useCallback, useEffect, useMemo, useState} from 'react'
 import {
   AlertTriangle,
-  Check,
   ChevronDown,
   ChevronRight,
-  Copy,
   Download,
   FileArchive,
   LogIn,
@@ -50,6 +48,12 @@ const MISSING_LABELS: Record<string, string> = {
   no_slides: '缺课件',
 }
 
+const PRESET_CONTENTS: Record<Exclude<PackPreset, 'custom'>, string[]> = {
+  light: ['课程索引', '智学摘要', '关键词', '章节目录'],
+  exam_review: ['课程索引', '智学摘要', '章节目录', '带时间戳原文', '作业与考试线索'],
+  full: ['课程索引', '智学摘要', '章节目录', '带时间戳原文', '去重 PPT 课件'],
+}
+
 const MIME_BY_FORMAT: Record<PackFormat, string> = {
   zip: 'application/zip',
   markdown: 'text/markdown',
@@ -87,8 +91,6 @@ export function CoursePackPage({
   const [startingBatch, setStartingBatch] = useState(false)
   const [error, setError] = useState('')
   const [lessonsOpen, setLessonsOpen] = useState(false)
-  const [promptsOpen, setPromptsOpen] = useState(false)
-  const [copied, setCopied] = useState(false)
 
   const loadCoursePack = useCallback(async (id: string, silent = false) => {
     if (!id) return
@@ -115,13 +117,13 @@ export function CoursePackPage({
     }
   }, [selectedCourseId, loadCoursePack])
 
-  // Poll while batch-fetch is running
-  const batchRunning = batch?.status === 'running'
+  // Poll quickly while batch-fetch is running
+  const batchRunning = batch?.status === 'running' || startingBatch
   useEffect(() => {
     if (!batchRunning || !selectedCourseId) return
     const timer = window.setInterval(() => {
       void loadCoursePack(selectedCourseId, true)
-    }, 2200)
+    }, 800)
     return () => window.clearInterval(timer)
   }, [batchRunning, selectedCourseId, loadCoursePack])
 
@@ -154,7 +156,8 @@ export function CoursePackPage({
             retry_failed_only: retryFailedOnly,
           }),
         })
-        notify(retryFailedOnly ? '已重试失败课次' : '已开始批量获取本课材料', 'default')
+        notify(retryFailedOnly ? '已重试失败课次' : '已开始并行获取本课材料', 'default')
+        setLessonsOpen(true)
         await loadCoursePack(selectedCourseId, true)
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
@@ -232,19 +235,6 @@ export function CoursePackPage({
     [selectedCourseId, config, overview?.course_name, loadCoursePack, notify, triggerDownload],
   )
 
-  const handleCopyPrompts = useCallback(async () => {
-    const text = overview?.prompts_markdown?.trim()
-    if (!text) return
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
-      notify('已复制复习提示词模板', 'success')
-      window.setTimeout(() => setCopied(false), 1800)
-    } catch {
-      notify('复制失败，请展开后手动复制', 'danger')
-    }
-  }, [overview?.prompts_markdown, notify])
-
   const courseOptions = useMemo(
     () =>
       courses.map(c => ({
@@ -299,6 +289,11 @@ export function CoursePackPage({
   const incrementalCount = (summary?.new_lessons || 0) + (summary?.updated_lessons || 0)
   const failedCount = batch?.failed || 0
   const hasLastExport = Boolean(overview?.last_export)
+  const batchTotal = batch?.total || 0
+  const batchDone =
+    (batch?.completed || 0) + (batch?.partial || 0) + (batch?.no_recording || 0) + (batch?.failed || 0)
+  const batchPercent = batchTotal > 0 ? Math.min(100, Math.round((batchDone / batchTotal) * 100)) : 0
+  const fetchingLessons = (batch?.lessons ?? []).filter(l => l.status === 'fetching')
 
   return (
     <div className="wb-page wb-pack-page">
@@ -381,6 +376,31 @@ export function CoursePackPage({
         <div className="wb-pack-layout">
           {/* Status & Material Coverage Strip */}
           <section className="wb-pack-section">
+            {batchRunning && (
+              <div className="wb-pack-progress" role="status" aria-live="polite">
+                <div className="wb-pack-progress-head">
+                  <span className="wb-pack-progress-title">
+                    <RefreshCw size={13} className="wb-spin" aria-hidden="true" />
+                    {batchTotal === 0
+                      ? '正在同步本课录播目录…'
+                      : `正在并行获取课堂材料（${batchDone} / ${batchTotal} 讲）`}
+                  </span>
+                  {batchTotal > 0 && <strong className="wb-pack-progress-pct">{batchPercent}%</strong>}
+                </div>
+                <div className="wb-pack-progress-track">
+                  <div
+                    className={`wb-pack-progress-fill ${batchTotal === 0 ? 'is-indeterminate' : ''}`}
+                    style={{width: batchTotal > 0 ? `${Math.max(4, batchPercent)}%` : '35%'}}
+                  />
+                </div>
+                {fetchingLessons.length > 0 && (
+                  <div className="wb-pack-progress-active">
+                    获取中：{fetchingLessons.map(l => l.title).join(' · ')}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="wb-pack-metrics">
               <div className="wb-pack-metric">
                 <span className="wb-pack-metric-label">可用课次</span>
@@ -523,6 +543,17 @@ export function CoursePackPage({
               </div>
             </div>
 
+            {config.preset !== 'custom' && (
+              <div className="wb-pack-preset-contents" aria-label="当前预设包含内容">
+                <span className="wb-pack-preset-contents-label">包含</span>
+                {PRESET_CONTENTS[config.preset].map(tag => (
+                  <span key={tag} className="wb-pack-chip">
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            )}
+
             {config.preset === 'custom' && (
               <div className="wb-pack-custom">
                 <div className="wb-pack-checks">
@@ -652,34 +683,6 @@ export function CoursePackPage({
               )}
             </div>
           </section>
-
-          {/* Review Prompts */}
-          {overview.prompts_markdown && (
-            <section className="wb-pack-section">
-              <div className="wb-pack-prompt-head">
-                <button
-                  type="button"
-                  className="wb-pack-toggle-row"
-                  aria-expanded={promptsOpen}
-                  onClick={() => setPromptsOpen(v => !v)}
-                >
-                  {promptsOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                  <span>配套复习提示词（导入外部 AI 后直接粘贴）</span>
-                </button>
-                <button
-                  type="button"
-                  className="wb-btn wb-btn-secondary wb-btn-sm"
-                  onClick={() => void handleCopyPrompts()}
-                >
-                  {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                  <span>{copied ? '已复制' : '一键复制'}</span>
-                </button>
-              </div>
-              {promptsOpen && (
-                <pre className="wb-pack-prompt-pre">{overview.prompts_markdown}</pre>
-              )}
-            </section>
-          )}
         </div>
       ) : null}
     </div>
