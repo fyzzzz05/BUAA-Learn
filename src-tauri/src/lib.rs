@@ -42,13 +42,13 @@ pub fn run() {
             std::fs::create_dir_all(&data_directory)?;
             let store = Store::open(&data_directory.join("buaa.sqlite3"))?;
             let config = BridgeConfig {
-                data_directory,
+                data_directory: data_directory.clone(),
                 assets,
             };
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(target_os = "windows")]
             let secrets = Arc::new(secrets::OsSecrets);
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            let secrets = Arc::new(secrets::MemorySecretStore::default());
+            #[cfg(not(target_os = "windows"))]
+            let secrets = Arc::new(secrets::FileSecretStore::new(&data_directory));
             let auth = auth::AuthManager::restore_from_store(
                 store,
                 secrets,

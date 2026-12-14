@@ -1385,10 +1385,20 @@ mod tests {
                 .set_setting("profile", &json!({"owner": owner, "name": "同学"}))
                 .unwrap();
             store
-                .put(&owner, Kind::Course, "c", &json!({"id": "c", "name": "课", "semester": "s"}))
+                .put(
+                    &owner,
+                    Kind::Course,
+                    "c",
+                    &json!({"id": "c", "name": "课", "semester": "s"}),
+                )
                 .unwrap();
             store
-                .put(&owner, Kind::Job, "j1", &json!({"id": "j1", "status": "running", "kind": "batch-fetch"}))
+                .put(
+                    &owner,
+                    Kind::Job,
+                    "j1",
+                    &json!({"id": "j1", "status": "running", "kind": "batch-fetch"}),
+                )
                 .unwrap();
             store
                 .put(
@@ -1407,8 +1417,14 @@ mod tests {
             Arc::new(|| Ok(Box::new(Recording::default()))),
         );
         let db = auth.db.lock().unwrap();
-        assert_eq!(db.get(&owner, Kind::Job, "j1").unwrap().unwrap()["status"], "failed");
-        let recovered = db.get(&owner, Kind::Meta, "batch_fetch:c").unwrap().unwrap();
+        assert_eq!(
+            db.get(&owner, Kind::Job, "j1").unwrap().unwrap()["status"],
+            "failed"
+        );
+        let recovered = db
+            .get(&owner, Kind::Meta, "batch_fetch:c")
+            .unwrap()
+            .unwrap();
         assert_ne!(recovered["status"], "running");
     }
     #[tokio::test]

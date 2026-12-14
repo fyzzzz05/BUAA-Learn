@@ -651,13 +651,7 @@ fn recover_interrupted_state(store: &mut Store, owner: &str) {
                                     item["status"] = "pending".into();
                                 }
                             }
-                            let settled = snapshot(
-                                cid,
-                                items,
-                                false,
-                                &prev["error"],
-                                now.clone(),
-                            );
+                            let settled = snapshot(cid, items, false, &prev["error"], now.clone());
                             let _ = store.put(owner, Kind::Meta, &key, &settled);
                         }
                     }
@@ -777,7 +771,11 @@ impl AuthManager {
             a
         };
         let mut session = active.session.lock().unwrap();
-        self.run(&active, &mut session, Work::Batch(id.into(), b, root, active.owner.clone()))
+        self.run(
+            &active,
+            &mut session,
+            Work::Batch(id.into(), b, root, active.owner.clone()),
+        )
     }
     fn batch(
         &self,
@@ -902,7 +900,8 @@ impl AuthManager {
                                 }
                                 break;
                             }
-                            let result = self.sync(a, &mut worker_session, Work::Materials(lid.clone()));
+                            let result =
+                                self.sync(a, &mut worker_session, Work::Materials(lid.clone()));
                             match result {
                                 Ok(()) => {
                                     let loaded = {

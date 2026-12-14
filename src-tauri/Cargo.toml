@@ -35,9 +35,6 @@ tempfile = "3"
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 
-[target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3", features = ["apple-native"] }
-
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 

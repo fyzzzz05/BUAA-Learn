@@ -46,7 +46,8 @@ pub(crate) fn cache_slides(root: &FilePath, o: &str, m: &Value) {
         .iter()
         .map(|slide| text(&slide["url"]).to_owned())
         .filter(|url| {
-            url.starts_with("https://resource.msa.buaa.edu.cn/") && !slide_path(root, o, url).exists()
+            url.starts_with("https://resource.msa.buaa.edu.cn/")
+                && !slide_path(root, o, url).exists()
         })
         .collect();
     if urls.is_empty() {
@@ -704,7 +705,8 @@ pub(super) async fn run_start(
     std::thread::spawn(move || {
         let root = shared.data_directory.clone();
         let auth_status = shared.auth.status();
-        let can_fetch = auth_status["logged_in"] == true && auth_status["recording_authorized"] == true;
+        let can_fetch =
+            auth_status["logged_in"] == true && auth_status["recording_authorized"] == true;
         let force_sync = payload
             .get("sync_before_export")
             .and_then(Value::as_bool)
@@ -741,7 +743,10 @@ pub(super) async fn run_start(
                     "error": null
                 }),
             );
-            if let Err(err_msg) = shared.auth.run_batch_sync(&id, Batch::default(), root.clone()) {
+            if let Err(err_msg) = shared
+                .auth
+                .run_batch_sync(&id, Batch::default(), root.clone())
+            {
                 set_run(
                     &shared,
                     &owner,
