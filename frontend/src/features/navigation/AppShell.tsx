@@ -11,6 +11,7 @@ import {
   LogOut,
   MessageCircle,
   NotebookPen,
+  Package,
   Search,
   Settings2,
   Timer,
@@ -37,8 +38,9 @@ import {ToastViewport} from '@/shared/ui/workbench'
 
 const MAIN_NAV = [
   {id: 'timetable', href: '#/timetable', label: '课程表', icon: CalendarDays},
-  {id: 'assistant', href: '#/assistant', label: '学习助手', icon: MessageCircle},
   {id: 'courses', href: '#/courses', label: '本学期课程', icon: Library},
+  {id: 'pack', href: '#/pack', label: 'AI 资料包', icon: Package},
+  {id: 'assistant', href: '#/assistant', label: '学习助手', icon: MessageCircle},
   {id: 'tasks', href: '#/tasks', label: '作业与事项', icon: NotebookPen},
   {id: 'automations', href: '#/automations', label: '课程自动化', icon: Timer},
 ] as const
@@ -46,8 +48,8 @@ const MAIN_NAV = [
 const MOBILE_TAB_NAV = [
   {id: 'timetable', href: '#/timetable', label: '课表', icon: CalendarDays},
   {id: 'courses', href: '#/courses', label: '课程', icon: Library},
+  {id: 'pack', href: '#/pack', label: '资料包', icon: Package},
   {id: 'assistant', href: '#/assistant', label: '助手', icon: MessageCircle},
-  {id: 'tasks', href: '#/tasks', label: '作业', icon: NotebookPen},
 ] as const
 
 const BOTTOM_NAV = [
@@ -455,11 +457,6 @@ function ShellInner({
               >
                 <span className="wb-mobile-tab-icon">
                   <Icon size={19} aria-hidden="true" />
-                  {link.id === 'tasks' && pendingTaskCount > 0 && (
-                    <span className="wb-mobile-tab-badge">
-                      {pendingTaskCount > 99 ? '99+' : pendingTaskCount}
-                    </span>
-                  )}
                 </span>
                 <span className="wb-mobile-tab-label">{link.label}</span>
               </a>

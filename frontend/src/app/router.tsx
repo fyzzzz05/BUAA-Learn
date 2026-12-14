@@ -5,6 +5,7 @@ export type RoutePage =
   | 'assistant'
   | 'courses'
   | 'course'
+  | 'pack'
   | 'tasks'
   | 'automations'
   | 'jobs'
@@ -37,6 +38,7 @@ export function parseHash(hash: string): ParsedRoute {
   const head = segments[0] || 'timetable'
   if (head === 'timetable') return {page: 'timetable'}
   if (head === 'courses') return {page: 'courses'}
+  if (head === 'pack') return {page: 'pack', courseId: segments[1] || undefined}
   if (head === 'tasks') return {page: 'tasks'}
   if (head === 'automations') return {page: 'automations'}
   if (head === 'settings') return {page: 'settings'}
@@ -80,6 +82,10 @@ export function courseHref(courseId: string, lessonId?: string, seekTime?: numbe
     return `${path}?t=${Math.floor(seekTime)}`
   }
   return path
+}
+
+export function packHref(courseId?: string): string {
+  return courseId ? `#/pack/${encodeURIComponent(courseId)}` : '#/pack'
 }
 
 export function assistantHref(scope?: string, lessonId?: string, range?: {start: number; end: number} | null): string {

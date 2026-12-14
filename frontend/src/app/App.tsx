@@ -5,6 +5,7 @@ import {useRoute} from './router'
 import {AppShell} from '@/features/navigation/AppShell'
 import {TimetablePage} from '@/features/timetable/TimetablePage'
 import {CoursesPage} from '@/features/courses/CoursesPage'
+import {CoursePackPage} from '@/features/pack/CoursePackPage'
 import {LessonWorkspacePage} from '@/features/lesson-workspace/LessonWorkspacePage'
 import {AssistantPage} from '@/features/assistant/AssistantPage'
 import {TasksPage} from '@/features/tasks/TasksPage'
@@ -55,6 +56,7 @@ const PAGE_TITLES: Record<string, string> = {
   timetable: '课程表',
   assistant: '学习助手',
   courses: '本学期课程',
+  pack: 'AI 资料包',
   tasks: '作业与事项',
   automations: '课程自动化',
   jobs: '任务状态',
@@ -93,6 +95,8 @@ function RoutedApp() {
           <TimetablePage onNavigate={navigate} />
         ) : route.page === 'courses' ? (
           <CoursesPage onNavigate={navigate} />
+        ) : route.page === 'pack' ? (
+          <CoursePackPage courseId={route.courseId} onNavigate={navigate} />
         ) : route.page === 'course' && route.courseId ? (
           <LessonWorkspacePage
             courseId={route.courseId}

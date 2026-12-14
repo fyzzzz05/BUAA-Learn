@@ -1,7 +1,7 @@
 import {useMemo, useState} from 'react'
-import {ArrowUpRight, BookOpen, Library, LogIn, RefreshCw, Search} from 'lucide-react'
+import {ArrowUpRight, BookOpen, Library, LogIn, Package, RefreshCw, Search} from 'lucide-react'
 import {useApp} from '@/app/store'
-import {courseHref} from '@/app/router'
+import {courseHref, packHref} from '@/app/router'
 import {EmptyState, PageHeader, SkeletonBlock, StatusBadge} from '@/shared/ui/workbench'
 import {termLabel} from '@/features/timetable/model'
 
@@ -152,7 +152,25 @@ export function CoursesPage({onNavigate}: {onNavigate: (href: string) => void}) 
                       ) : (
                         <StatusBadge tone="neutral">未同步课次</StatusBadge>
                       )}
-                      {course.code && <span className="wb-mono-code">{course.code}</span>}
+                      <span
+                        role="link"
+                        tabIndex={0}
+                        className="wb-course-pack-link"
+                        onClick={e => {
+                          e.stopPropagation()
+                          onNavigate(packHref(course.id))
+                        }}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            onNavigate(packHref(course.id))
+                          }
+                        }}
+                      >
+                        <Package size={13} aria-hidden="true" />
+                        <span>资料包</span>
+                      </span>
                     </div>
                   </button>
                 )

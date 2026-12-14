@@ -543,3 +543,106 @@ export interface DiagnosticRun {
   prompt_chars?: number
   steps?: AssistantProgressStep[]
 }
+
+export type PackPreset = 'light' | 'exam_review' | 'full' | 'custom'
+export type PackFormat = 'zip' | 'markdown' | 'txt' | 'pdf'
+export type PackExportMode = 'full' | 'new_lessons_only' | 'new_and_updated'
+
+export interface BatchFetchLesson {
+  lesson_id: string
+  title: string
+  date?: string
+  status: 'ready' | 'partial' | 'no_recording' | 'failed' | 'pending' | 'fetching'
+  has_transcript: boolean
+  has_summary: boolean
+  has_chapters: boolean
+  has_slides: boolean
+  message?: string
+}
+
+export interface BatchFetchState {
+  course_id: string
+  status: 'idle' | 'running' | 'completed' | 'partial' | 'failed'
+  total: number
+  completed: number
+  partial: number
+  no_recording: number
+  failed: number
+  pending: number
+  error?: string | null
+  updated_at?: string
+  lessons: BatchFetchLesson[]
+}
+
+export interface CoursePackCustomConfig {
+  lesson_ids: string[]
+  include_summary: boolean
+  include_chapters: boolean
+  include_transcript: boolean
+  include_clues: boolean
+  include_slides_pdf: boolean
+}
+
+export interface CoursePackConfig {
+  preset: PackPreset
+  format: PackFormat
+  max_volume_bytes: number
+  custom: CoursePackCustomConfig
+}
+
+export interface CoursePackLastExport {
+  exported_at: string
+  preset: PackPreset
+  format: PackFormat
+  included_lessons: number
+  artifact_id: string
+  filename: string
+  download_url: string
+}
+
+export interface CoursePackMissingItem {
+  lesson_id: string
+  title: string
+  missing: string[]
+}
+
+export interface CoursePackLessonRow {
+  lesson_id: string
+  title: string
+  date?: string
+  status: 'new' | 'updated' | 'unchanged'
+  has_transcript: boolean
+  has_summary: boolean
+  has_chapters: boolean
+  has_slides: boolean
+  missing: string[]
+}
+
+export interface CoursePackOverview {
+  course_id: string
+  course_name: string
+  config: CoursePackConfig
+  last_export: CoursePackLastExport | null
+  summary: {
+    total_lessons: number
+    available_lessons: number
+    new_lessons: number
+    updated_lessons: number
+    unchanged_lessons: number
+    missing_items: CoursePackMissingItem[]
+  }
+  lessons: CoursePackLessonRow[]
+  prompts_markdown: string
+}
+
+export interface CoursePackExportResult {
+  empty_diff: boolean
+  message?: string
+  artifact_id: string | null
+  filename: string | null
+  download_url: string | null
+  included_lessons: number
+  volume_count: number
+  prompts_markdown: string
+  missing_items?: CoursePackMissingItem[]
+}
