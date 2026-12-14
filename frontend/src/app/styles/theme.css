@@ -3825,14 +3825,49 @@ details[open] > summary .wb-tl-chevron {
   background: color-mix(in srgb, var(--wb-brand) 16%, transparent);
 }
 
-.wb-pack-header-actions {
+.wb-pack-course-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 14px 18px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
 }
-.wb-pack-course-picker {
-  min-width: 210px;
+.wb-pack-course-bar-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+.wb-pack-course-badge {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--wb-brand-soft);
+  color: var(--wb-brand);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.wb-pack-course-select-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  flex: 1;
+  max-width: 400px;
+}
+.wb-pack-course-bar-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
 }
 .wb-pack-layout {
   display: flex;

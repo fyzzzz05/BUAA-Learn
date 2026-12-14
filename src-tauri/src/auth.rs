@@ -754,6 +754,31 @@ pub fn batch_state(db: &Store, o: &str, id: &str) -> Result<Value, buaa_core::st
     ))
 }
 impl AuthManager {
+    pub fn run_batch_sync(
+        &self,
+        id: &str,
+        b: Batch,
+        root: std::path::PathBuf,
+    ) -> Result<(), &'static str> {
+        let active = {
+            let s = self.state.lock().unwrap();
+            let a = s.active.clone().ok_or(if s.message == EXPIRED {
+                EXPIRED
+            } else {
+                "请先登录北航统一身份认证"
+            })?;
+            if !s.recording {
+                return Err(if s.message == RECORDING {
+                    RECORDING
+                } else {
+                    "录播授权未完成，请重新登录"
+                });
+            }
+            a
+        };
+        let mut session = active.session.lock().unwrap();
+        self.run(&active, &mut session, Work::Batch(id.into(), b, root, active.owner.clone()))
+    }
     fn batch(
         &self,
         a: &Arc<Active>,

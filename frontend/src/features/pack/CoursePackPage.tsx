@@ -1,6 +1,7 @@
-import {useCallback, useEffect, useMemo, useState} from 'react'
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {
   AlertTriangle,
+  BookOpen,
   ChevronDown,
   ChevronRight,
   Download,
@@ -8,7 +9,6 @@ import {
   LogIn,
   Package,
   RefreshCw,
-  RotateCcw,
 } from 'lucide-react'
 import {api, ApiError} from '@/app/api'
 import {useApp} from '@/app/store'
@@ -17,8 +17,8 @@ import type {
   BatchFetchState,
   CoursePackConfig,
   CoursePackCustomConfig,
-  CoursePackExportResult,
   CoursePackOverview,
+  CoursePackRunState,
   PackExportMode,
   PackFormat,
 } from '@/app/types'
@@ -47,6 +47,13 @@ const MIME_BY_FORMAT: Record<PackFormat, string> = {
   pdf: 'application/pdf',
 }
 
+function deriveFormat(custom: CoursePackCustomConfig): PackFormat {
+  const hasText = custom.include_summary || custom.include_chapters || custom.include_transcript
+  const hasPdf = custom.include_slides_pdf
+  if (!hasText && hasPdf) return 'pdf'
+  return 'zip'
+}
+
 function normalizeToCustom(cfg: CoursePackConfig): CoursePackConfig {
   if (cfg.preset === 'custom') return cfg
   const custom: CoursePackCustomConfig = {
@@ -63,13 +70,6 @@ function normalizeToCustom(cfg: CoursePackConfig): CoursePackConfig {
     format: deriveFormat(custom),
     custom,
   }
-}
-
-function deriveFormat(custom: CoursePackCustomConfig): PackFormat {
-  const hasText = custom.include_summary || custom.include_chapters || custom.include_transcript
-  const hasPdf = custom.include_slides_pdf
-  if (!hasText && hasPdf) return 'pdf'
-  return 'zip'
 }
 
 export function CoursePackPage({
@@ -94,28 +94,60 @@ export function CoursePackPage({
     }
   }, [selectedCourseId, courseId, onNavigate])
 
+  const selectedCourse = useMemo(
+    () => courses.find(c => c.id === selectedCourseId) ?? null,
+    [courses, selectedCourseId],
+  )
+
   const [overview, setOverview] = useState<CoursePackOverview | null>(null)
   const [batch, setBatch] = useState<BatchFetchState | null>(null)
   const [config, setConfig] = useState<CoursePackConfig | null>(null)
+  const [runState, setRunState] = useState<CoursePackRunState | null>(null)
   const [loadingPack, setLoadingPack] = useState(false)
-  const [exporting, setExporting] = useState(false)
-  const [startingBatch, setStartingBatch] = useState(false)
+  const [startingRun, setStartingRun] = useState(false)
+  const [refreshingMaterials, setRefreshingMaterials] = useState(false)
   const [error, setError] = useState('')
   const [lessonsOpen, setLessonsOpen] = useState(false)
   const [lessonFilterOpen, setLessonFilterOpen] = useState(false)
+  const handledRunIdRef = useRef<string | null>(null)
+
+  const triggerDownload = useCallback(
+    async (url: string, filename: string, format: PackFormat, title: string) => {
+      const outcome = await shareOrDownloadUrl(
+        url,
+        filename,
+        MIME_BY_FORMAT[format] || 'application/octet-stream',
+        title,
+      )
+      if (outcome === 'fallback') {
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = filename
+        document.body.appendChild(anchor)
+        anchor.click()
+        anchor.remove()
+      }
+    },
+    [],
+  )
 
   const loadCoursePack = useCallback(async (id: string, silent = false) => {
     if (!id) return
     if (!silent) setLoadingPack(true)
     setError('')
     try {
-      const [packData, batchData] = await Promise.all([
+      const [packData, batchData, runData] = await Promise.all([
         api<CoursePackOverview>(`/courses/${encodeURIComponent(id)}/pack`),
         api<BatchFetchState>(`/courses/${encodeURIComponent(id)}/batch-fetch`),
+        api<CoursePackRunState>(`/courses/${encodeURIComponent(id)}/pack/run`),
       ])
       setOverview(packData)
       setBatch(batchData)
       setConfig(normalizeToCustom(packData.config))
+      setRunState(runData)
+      if (runData.status !== 'running' && runData.run_id && !silent) {
+        handledRunIdRef.current = runData.run_id
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '无法加载课程资料包')
     } finally {
@@ -125,18 +157,60 @@ export function CoursePackPage({
 
   useEffect(() => {
     if (selectedCourseId) {
+      handledRunIdRef.current = null
+      setRunState(null)
       void loadCoursePack(selectedCourseId)
     }
   }, [selectedCourseId, loadCoursePack])
 
-  const batchRunning = batch?.status === 'running' || startingBatch
+  const pipelineRunning =
+    startingRun || runState?.status === 'running' || batch?.status === 'running'
+
   useEffect(() => {
-    if (!batchRunning || !selectedCourseId) return
-    const timer = window.setInterval(() => {
-      void loadCoursePack(selectedCourseId, true)
-    }, 800)
+    if (!pipelineRunning || !selectedCourseId) return
+    const timer = window.setInterval(async () => {
+      try {
+        const [nextRun, nextBatch] = await Promise.all([
+          api<CoursePackRunState>(`/courses/${encodeURIComponent(selectedCourseId)}/pack/run`),
+          api<BatchFetchState>(`/courses/${encodeURIComponent(selectedCourseId)}/batch-fetch`),
+        ])
+        setRunState(nextRun)
+        setBatch(nextBatch)
+        if (
+          nextRun.status === 'completed' &&
+          nextRun.run_id &&
+          handledRunIdRef.current !== nextRun.run_id
+        ) {
+          handledRunIdRef.current = nextRun.run_id
+          const result = nextRun.result
+          if (result?.empty_diff) {
+            notify(result.message || '自上次导出以来没有新增或变更课次', 'default')
+          } else if (result?.download_url && result.filename) {
+            const fmt: PackFormat = result.filename.endsWith('.pdf') ? 'pdf' : 'zip'
+            notify(`已导出 ${result.included_lessons} 讲（${result.filename}）`, 'success')
+            await triggerDownload(
+              result.download_url,
+              result.filename,
+              fmt,
+              selectedCourse?.name || 'BUAA Learn 资料包',
+            )
+          }
+          await loadCoursePack(selectedCourseId, true)
+        } else if (
+          nextRun.status === 'failed' &&
+          nextRun.run_id &&
+          handledRunIdRef.current !== nextRun.run_id
+        ) {
+          handledRunIdRef.current = nextRun.run_id
+          notify(nextRun.error || '资料包导出失败', 'danger')
+          await loadCoursePack(selectedCourseId, true)
+        }
+      } catch {
+        // Ignore transient poll errors.
+      }
+    }, 450)
     return () => window.clearInterval(timer)
-  }, [batchRunning, selectedCourseId, loadCoursePack])
+  }, [pipelineRunning, selectedCourseId, selectedCourse?.name, loadCoursePack, notify, triggerDownload])
 
   const saveConfig = useCallback(
     async (next: CoursePackConfig) => {
@@ -160,66 +234,14 @@ export function CoursePackPage({
     [selectedCourseId, notify],
   )
 
-  const startBatchFetch = useCallback(
-    async (retryFailedOnly = false) => {
-      if (!selectedCourseId) return
-      setStartingBatch(true)
-      try {
-        await api(`/courses/${encodeURIComponent(selectedCourseId)}/batch-fetch`, {
-          method: 'POST',
-          body: JSON.stringify({
-            scope: 'all',
-            retry_failed_only: retryFailedOnly,
-          }),
-        })
-        notify(retryFailedOnly ? '已重试失败课次' : '已开始并行获取本课材料', 'default')
-        setLessonsOpen(true)
-        await loadCoursePack(selectedCourseId, true)
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
-          notify(err.message || '请先登录北航 SSO 并完成录播授权', 'danger')
-        } else {
-          notify(err instanceof Error ? err.message : '无法启动批量获取', 'danger')
-        }
-      } finally {
-        setStartingBatch(false)
-      }
-    },
-    [selectedCourseId, loadCoursePack, notify],
-  )
-
-  const triggerDownload = useCallback(
-    async (url: string, filename: string, format: PackFormat, title: string) => {
-      const outcome = await shareOrDownloadUrl(
-        url,
-        filename,
-        MIME_BY_FORMAT[format] || 'application/octet-stream',
-        title,
-      )
-      if (outcome === 'fallback') {
-        const anchor = document.createElement('a')
-        anchor.href = url
-        anchor.download = filename
-        document.body.appendChild(anchor)
-        anchor.click()
-        anchor.remove()
-      }
-    },
-    [],
-  )
-
-  const handleExport = useCallback(
+  const handleOneStepExport = useCallback(
     async (mode: PackExportMode) => {
-      if (!selectedCourseId || !config || !overview) return
+      if (!selectedCourseId || !config) return
       const format = deriveFormat(config.custom)
-      const effectiveCustom: CoursePackCustomConfig =
-        config.custom.lesson_ids.length === 0
-          ? {...config.custom, lesson_ids: overview.lessons.map(l => l.lesson_id)}
-          : config.custom
-      setExporting(true)
+      setStartingRun(true)
       try {
-        const result = await api<CoursePackExportResult>(
-          `/courses/${encodeURIComponent(selectedCourseId)}/pack/export`,
+        const started = await api<CoursePackRunState>(
+          `/courses/${encodeURIComponent(selectedCourseId)}/pack/run`,
           {
             method: 'POST',
             body: JSON.stringify({
@@ -227,30 +249,41 @@ export function CoursePackPage({
               preset: 'custom',
               format,
               max_volume_bytes: config.max_volume_bytes,
-              custom: effectiveCustom,
+              custom: config.custom,
+              sync_before_export: true,
             }),
           },
         )
-        if (result.empty_diff) {
-          notify(result.message || '自上次导出以来没有新增或变更课次', 'default')
-        } else if (result.download_url && result.filename) {
-          notify(`已导出 ${result.included_lessons} 讲（${result.filename}）`, 'success')
-          await triggerDownload(
-            result.download_url,
-            result.filename,
-            format,
-            overview.course_name || 'BUAA Learn 资料包',
-          )
-        }
-        await loadCoursePack(selectedCourseId, true)
+        setRunState(started)
       } catch (err) {
-        notify(err instanceof Error ? err.message : '资料包导出失败', 'danger')
+        notify(err instanceof Error ? err.message : '无法启动导出任务', 'danger')
       } finally {
-        setExporting(false)
+        setStartingRun(false)
       }
     },
-    [selectedCourseId, config, overview, loadCoursePack, notify, triggerDownload],
+    [selectedCourseId, config, notify],
   )
+
+  const handleRefreshMaterials = useCallback(async () => {
+    if (!selectedCourseId) return
+    setRefreshingMaterials(true)
+    try {
+      await api(`/courses/${encodeURIComponent(selectedCourseId)}/batch-fetch`, {
+        method: 'POST',
+        body: JSON.stringify({scope: 'all', retry_failed_only: false}),
+      })
+      notify('正在同步最新课次材料', 'default')
+      await loadCoursePack(selectedCourseId, true)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        notify(err.message || '请先登录北航 SSO', 'danger')
+      } else {
+        notify(err instanceof Error ? err.message : '同步材料失败', 'danger')
+      }
+    } finally {
+      setRefreshingMaterials(false)
+    }
+  }, [selectedCourseId, loadCoursePack, notify])
 
   const courseOptions = useMemo(
     () =>
@@ -304,13 +337,13 @@ export function CoursePackPage({
 
   const summary = overview?.summary
   const incrementalCount = (summary?.new_lessons || 0) + (summary?.updated_lessons || 0)
-  const failedCount = batch?.failed || 0
   const hasLastExport = Boolean(overview?.last_export)
-  const batchTotal = batch?.total || 0
-  const batchDone =
-    (batch?.completed || 0) + (batch?.partial || 0) + (batch?.no_recording || 0) + (batch?.failed || 0)
-  const batchPercent = batchTotal > 0 ? Math.min(100, Math.round((batchDone / batchTotal) * 100)) : 0
-  const fetchingLessons = (batch?.lessons ?? []).filter(l => l.status === 'fetching')
+  const needsFetch = Boolean(
+    state?.auth.logged_in &&
+      ((summary?.total_lessons ?? 0) === 0 ||
+        (batch?.pending ?? 0) > 0 ||
+        (batch?.failed ?? 0) > 0),
+  )
 
   const hasTextSelected = Boolean(
     config &&
@@ -326,8 +359,8 @@ export function CoursePackPage({
     : !hasTextSelected && config.custom.include_slides_pdf
       ? '去重课件 PDF'
       : hasTextSelected && config.custom.include_slides_pdf
-        ? '按每节课分文件 + 课件 PDF（ZIP）'
-        : '按每节课分文件（ZIP）'
+        ? '按课次分文件 + 课件 PDF（ZIP）'
+        : '按课次分文件（ZIP）'
   const selectedLessonCount =
     !config || !overview
       ? 0
@@ -335,56 +368,33 @@ export function CoursePackPage({
         ? overview.lessons.length
         : config.custom.lesson_ids.length
 
+  const activeProgressLabel =
+    runState?.status === 'running'
+      ? runState.label || '正在处理…'
+      : batch?.status === 'running'
+        ? `正在并行获取课堂材料（${(batch.completed || 0) + (batch.partial || 0) + (batch.no_recording || 0) + (batch.failed || 0)} / ${batch.total || 0} 讲）`
+        : ''
+  const activePercent =
+    runState?.status === 'running'
+      ? runState.percent
+      : batch?.status === 'running' && (batch.total || 0) > 0
+        ? Math.round(
+            (((batch.completed || 0) +
+              (batch.partial || 0) +
+              (batch.no_recording || 0) +
+              (batch.failed || 0)) /
+              batch.total) *
+              100,
+          )
+        : 0
+
   return (
     <div className="wb-page wb-pack-page">
-      <PageHeader
-        title="AI 资料包"
-        meta={<StatusBadge tone="green">无需 API Key</StatusBadge>}
-        actions={
-          <div className="wb-pack-header-actions">
-            <div className="wb-pack-course-picker">
-              <SearchSelect
-                id="pack-course-select"
-                name="pack-course"
-                label="选择课程"
-                placeholder="选择课程"
-                compact
-                options={courseOptions}
-                value={selectedCourseId}
-                onChange={next => onNavigate(packHref(next))}
-              />
-            </div>
-            {failedCount > 0 && (
-              <button
-                type="button"
-                className="wb-btn wb-btn-secondary"
-                disabled={!state?.auth.logged_in || batchRunning}
-                onClick={() => void startBatchFetch(true)}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                <span>重试失败 ({failedCount})</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="wb-btn wb-btn-primary"
-              disabled={!state?.auth.logged_in || batchRunning}
-              onClick={() => void startBatchFetch(false)}
-            >
-              <RefreshCw
-                size={14}
-                className={batchRunning ? 'wb-spin' : undefined}
-                aria-hidden="true"
-              />
-              <span>{batchRunning ? '获取中…' : '获取整学期材料'}</span>
-            </button>
-          </div>
-        }
-      />
+      <PageHeader title="AI 资料包" meta={<StatusBadge tone="green">无需 API Key</StatusBadge>} />
 
       {!state?.auth.logged_in && (
         <div className="wb-alert wb-alert-blue">
-          <span>当前离线：已有本地材料可直接导出；登录北航 SSO 后可拉取新课次。</span>
+          <span>当前离线：已有本地材料可直接导出；登录北航 SSO 后可自动获取新课次。</span>
           <button type="button" className="wb-btn wb-btn-secondary wb-btn-sm" onClick={() => void login()}>
             登录 SSO
           </button>
@@ -395,8 +405,15 @@ export function CoursePackPage({
         <div className="wb-alert wb-alert-amber">
           <span>{batch.error}</span>
           <button type="button" className="wb-btn wb-btn-secondary wb-btn-sm" onClick={() => void login()}>
-            重新登录续传
+            重新登录
           </button>
+        </div>
+      )}
+
+      {runState?.status === 'failed' && runState.error && (
+        <div className="wb-alert wb-alert-amber">
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>{runState.error}</span>
         </div>
       )}
 
@@ -407,72 +424,243 @@ export function CoursePackPage({
         </div>
       )}
 
+      {/* Prominent Course Selector Bar */}
+      <section className="wb-pack-course-bar">
+        <div className="wb-pack-course-bar-main">
+          <span className="wb-pack-course-badge" aria-hidden="true">
+            <BookOpen size={16} />
+          </span>
+          <div className="wb-pack-course-select-wrap">
+            <span className="wb-pack-field-label">当前课程</span>
+            <SearchSelect
+              id="pack-course-select"
+              name="pack-course"
+              label="当前课程"
+              placeholder="选择要导出的课程"
+              options={courseOptions}
+              value={selectedCourseId}
+              onChange={next => onNavigate(packHref(next))}
+            />
+          </div>
+        </div>
+        <div className="wb-pack-course-bar-meta">
+          {selectedCourse?.teachers && <span className="wb-pack-msg">{selectedCourse.teachers}</span>}
+          {overview && (
+            <StatusBadge tone={(summary?.available_lessons ?? 0) > 0 ? 'blue' : 'neutral'}>
+              已就绪 {summary?.available_lessons ?? 0} / {summary?.total_lessons ?? 0} 讲
+            </StatusBadge>
+          )}
+          {state?.auth.logged_in && (
+            <button
+              type="button"
+              className="wb-btn wb-btn-ghost wb-btn-sm"
+              disabled={pipelineRunning || refreshingMaterials}
+              onClick={() => void handleRefreshMaterials()}
+            >
+              <RefreshCw
+                size={13}
+                className={refreshingMaterials ? 'wb-spin' : undefined}
+                aria-hidden="true"
+              />
+              <span>刷新材料</span>
+            </button>
+          )}
+        </div>
+      </section>
+
       {loadingPack && !overview ? (
         <div className="wb-skeleton-stack">
-          <SkeletonBlock className="h-24 w-full" />
           <SkeletonBlock className="h-44 w-full" />
         </div>
       ) : overview && config ? (
         <div className="wb-pack-layout">
           <section className="wb-pack-section">
-            {batchRunning && (
-              <div className="wb-pack-progress" role="status" aria-live="polite">
-                <div className="wb-pack-progress-head">
-                  <span className="wb-pack-progress-title">
-                    <RefreshCw size={13} className="wb-spin" aria-hidden="true" />
-                    {batchTotal === 0
-                      ? '正在同步本课录播目录…'
-                      : `正在并行获取课堂材料（${batchDone} / ${batchTotal} 讲）`}
+            <div className="wb-pack-field">
+              <span className="wb-pack-field-label">导出内容</span>
+              <div className="wb-pack-checks">
+                {(
+                  [
+                    ['include_summary', '智学摘要与关键词'],
+                    ['include_chapters', '章节目录'],
+                    ['include_transcript', '带时间戳课堂原文'],
+                    ['include_slides_pdf', '去重 PPT 课件（PDF）'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key} className="wb-pack-check-item">
+                    <Checkbox
+                      checked={config.custom[key]}
+                      disabled={pipelineRunning}
+                      onCheckedChange={checked =>
+                        void saveConfig({
+                          ...config,
+                          custom: {...config.custom, [key]: Boolean(checked)},
+                        })
+                      }
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            {overview.lessons.length > 0 && (
+              <div>
+                <button
+                  type="button"
+                  className="wb-pack-toggle-row"
+                  aria-expanded={lessonFilterOpen}
+                  onClick={() => setLessonFilterOpen(v => !v)}
+                >
+                  {lessonFilterOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                  <span>
+                    筛选课次（已选 {selectedLessonCount} / {overview.lessons.length} 讲）
                   </span>
-                  {batchTotal > 0 && <strong className="wb-pack-progress-pct">{batchPercent}%</strong>}
-                </div>
-                <div className="wb-pack-progress-track">
-                  <div
-                    className={`wb-pack-progress-fill ${batchTotal === 0 ? 'is-indeterminate' : ''}`}
-                    style={{width: batchTotal > 0 ? `${Math.max(4, batchPercent)}%` : '35%'}}
-                  />
-                </div>
-                {fetchingLessons.length > 0 && (
-                  <div className="wb-pack-progress-active">
-                    获取中：{fetchingLessons.map(l => l.title).join(' · ')}
+                </button>
+                {lessonFilterOpen && (
+                  <div className="wb-pack-custom-lessons">
+                    {overview.lessons.map(row => {
+                      const selected =
+                        config.custom.lesson_ids.length === 0 ||
+                        config.custom.lesson_ids.includes(row.lesson_id)
+                      return (
+                        <label key={row.lesson_id} className="wb-pack-check-item">
+                          <Checkbox
+                            checked={selected}
+                            disabled={pipelineRunning}
+                            onCheckedChange={checked => {
+                              const allIds = overview.lessons.map(l => l.lesson_id)
+                              const base =
+                                config.custom.lesson_ids.length === 0
+                                  ? allIds
+                                  : config.custom.lesson_ids
+                              const nextIds = checked
+                                ? Array.from(new Set([...base, row.lesson_id]))
+                                : base.filter(id => id !== row.lesson_id)
+                              void saveConfig({
+                                ...config,
+                                custom: {...config.custom, lesson_ids: nextIds},
+                              })
+                            }}
+                          />
+                          <span>{row.title}</span>
+                          {row.missing.length > 0 && (
+                            <small>
+                              {row.missing.map(m => MISSING_LABELS[m] || m).join(' · ')}
+                            </small>
+                          )}
+                        </label>
+                      )
+                    })}
                   </div>
                 )}
               </div>
             )}
 
-            <div className="wb-pack-metrics">
-              <div className="wb-pack-metric">
-                <span className="wb-pack-metric-label">可用课次</span>
-                <strong>
-                  {summary?.available_lessons ?? 0} / {summary?.total_lessons ?? 0}
-                </strong>
-              </div>
-              <div className="wb-pack-metric">
-                <span className="wb-pack-metric-label">待更新</span>
-                <strong>
-                  {hasLastExport
-                    ? `+${summary?.new_lessons ?? 0} 新增${summary?.updated_lessons ? ` · ${summary.updated_lessons} 变更` : ''}`
-                    : '首次导出'}
-                </strong>
-              </div>
-              <div className="wb-pack-metric">
-                <span className="wb-pack-metric-label">上次导出</span>
-                <strong>
-                  {overview.last_export
-                    ? `${overview.last_export.included_lessons} 讲 · ${formatShortDate(overview.last_export.exported_at)}`
-                    : '尚未导出'}
-                </strong>
-              </div>
-              {batch && (batch.no_recording > 0 || batch.failed > 0) && (
-                <div className="wb-pack-metric">
-                  <span className="wb-pack-metric-label">缺失 / 失败</span>
-                  <strong>
-                    {batch.no_recording} 无回放{batch.failed > 0 ? ` · ${batch.failed} 失败` : ''}
-                  </strong>
+            {pipelineRunning && (
+              <div className="wb-pack-progress" role="status" aria-live="polite">
+                <div className="wb-pack-progress-head">
+                  <span className="wb-pack-progress-title">
+                    <RefreshCw size={13} className="wb-spin" aria-hidden="true" />
+                    {activeProgressLabel || '正在处理…'}
+                  </span>
+                  {activePercent > 0 && (
+                    <strong className="wb-pack-progress-pct">{activePercent}%</strong>
+                  )}
                 </div>
+                <div className="wb-pack-progress-track">
+                  <div
+                    className={`wb-pack-progress-fill ${activePercent === 0 ? 'is-indeterminate' : ''}`}
+                    style={{width: activePercent > 0 ? `${Math.max(5, activePercent)}%` : '35%'}}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="wb-pack-actions-bar">
+              {hasLastExport && incrementalCount > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    className="wb-btn wb-btn-primary"
+                    disabled={
+                      pipelineRunning ||
+                      !hasAnyContentSelected ||
+                      (overview.lessons.length > 0 && selectedLessonCount === 0)
+                    }
+                    onClick={() =>
+                      void handleOneStepExport(
+                        (summary?.updated_lessons ?? 0) > 0 ? 'new_and_updated' : 'new_lessons_only',
+                      )
+                    }
+                  >
+                    <FileArchive size={15} aria-hidden="true" />
+                    <span>
+                      {pipelineRunning ? '正在处理…' : `仅导出增量 (${incrementalCount} 讲)`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="wb-btn wb-btn-secondary"
+                    disabled={
+                      pipelineRunning ||
+                      !hasAnyContentSelected ||
+                      (overview.lessons.length > 0 && selectedLessonCount === 0)
+                    }
+                    onClick={() => void handleOneStepExport('full')}
+                  >
+                    <Download size={15} aria-hidden="true" />
+                    <span>重新导出完整包</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-primary"
+                  disabled={
+                    pipelineRunning ||
+                    !hasAnyContentSelected ||
+                    (!needsFetch && (summary?.available_lessons ?? 0) === 0) ||
+                    (overview.lessons.length > 0 && selectedLessonCount === 0)
+                  }
+                  onClick={() => void handleOneStepExport('full')}
+                >
+                  <FileArchive size={15} aria-hidden="true" />
+                  <span>
+                    {pipelineRunning
+                      ? '正在处理…'
+                      : needsFetch
+                        ? '获取并导出资料包'
+                        : '导出资料包'}
+                  </span>
+                </button>
+              )}
+
+              {hasAnyContentSelected && <span className="wb-pack-msg">{outputHint}</span>}
+
+              {overview.last_export && !pipelineRunning && (
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-ghost"
+                  onClick={() =>
+                    void triggerDownload(
+                      overview.last_export!.download_url,
+                      overview.last_export!.filename,
+                      overview.last_export!.format,
+                      overview.course_name,
+                    )
+                  }
+                >
+                  <Download size={14} aria-hidden="true" />
+                  <span>
+                    下载上次（{overview.last_export.included_lessons} 讲 ·{' '}
+                    {formatShortDate(overview.last_export.exported_at)}）
+                  </span>
+                </button>
               )}
             </div>
+          </section>
 
+          <section className="wb-pack-section">
             <button
               type="button"
               className="wb-pack-toggle-row"
@@ -480,7 +668,9 @@ export function CoursePackPage({
               onClick={() => setLessonsOpen(v => !v)}
             >
               {lessonsOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-              <span>课次材料状态与缺失清单（{batch?.lessons.length ?? overview.lessons.length} 讲）</span>
+              <span>
+                课次材料状态与缺失清单（{batch?.lessons.length ?? overview.lessons.length} 讲）
+              </span>
             </button>
 
             {lessonsOpen && (
@@ -529,161 +719,6 @@ export function CoursePackPage({
                 ))}
               </div>
             )}
-          </section>
-
-          <section className="wb-pack-section">
-            <div className="wb-pack-field">
-              <span className="wb-pack-field-label">导出内容</span>
-              <div className="wb-pack-checks">
-                {(
-                  [
-                    ['include_summary', '智学摘要与关键词'],
-                    ['include_chapters', '章节目录'],
-                    ['include_transcript', '带时间戳课堂原文'],
-                    ['include_slides_pdf', '去重 PPT 课件（PDF）'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <label key={key} className="wb-pack-check-item">
-                    <Checkbox
-                      checked={config.custom[key]}
-                      onCheckedChange={checked =>
-                        void saveConfig({
-                          ...config,
-                          custom: {...config.custom, [key]: Boolean(checked)},
-                        })
-                      }
-                    />
-                    <span>{label}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
-
-            {overview.lessons.length > 0 && (
-              <div>
-                <button
-                  type="button"
-                  className="wb-pack-toggle-row"
-                  aria-expanded={lessonFilterOpen}
-                  onClick={() => setLessonFilterOpen(v => !v)}
-                >
-                  {lessonFilterOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                  <span>
-                    筛选课次（已选 {selectedLessonCount} / {overview.lessons.length} 讲）
-                  </span>
-                </button>
-                {lessonFilterOpen && (
-                  <div className="wb-pack-custom-lessons">
-                    {overview.lessons.map(row => {
-                      const selected =
-                        config.custom.lesson_ids.length === 0 ||
-                        config.custom.lesson_ids.includes(row.lesson_id)
-                      return (
-                        <label key={row.lesson_id} className="wb-pack-check-item">
-                          <Checkbox
-                            checked={selected}
-                            onCheckedChange={checked => {
-                              const allIds = overview.lessons.map(l => l.lesson_id)
-                              const base =
-                                config.custom.lesson_ids.length === 0
-                                  ? allIds
-                                  : config.custom.lesson_ids
-                              const nextIds = checked
-                                ? Array.from(new Set([...base, row.lesson_id]))
-                                : base.filter(id => id !== row.lesson_id)
-                              void saveConfig({
-                                ...config,
-                                custom: {...config.custom, lesson_ids: nextIds},
-                              })
-                            }}
-                          />
-                          <span>{row.title}</span>
-                          {row.missing.length > 0 && (
-                            <small>
-                              {row.missing.map(m => MISSING_LABELS[m] || m).join(' · ')}
-                            </small>
-                          )}
-                        </label>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="wb-pack-actions-bar">
-              {hasLastExport && incrementalCount > 0 ? (
-                <>
-                  <button
-                    type="button"
-                    className="wb-btn wb-btn-primary"
-                    disabled={
-                      exporting ||
-                      !hasAnyContentSelected ||
-                      selectedLessonCount === 0 ||
-                      (summary?.available_lessons ?? 0) === 0
-                    }
-                    onClick={() =>
-                      void handleExport(
-                        (summary?.updated_lessons ?? 0) > 0 ? 'new_and_updated' : 'new_lessons_only',
-                      )
-                    }
-                  >
-                    <FileArchive size={15} aria-hidden="true" />
-                    <span>{exporting ? '正在生成…' : `仅导出增量 (${incrementalCount} 讲)`}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="wb-btn wb-btn-secondary"
-                    disabled={
-                      exporting ||
-                      !hasAnyContentSelected ||
-                      selectedLessonCount === 0 ||
-                      (summary?.available_lessons ?? 0) === 0
-                    }
-                    onClick={() => void handleExport('full')}
-                  >
-                    <Download size={15} aria-hidden="true" />
-                    <span>导出完整包</span>
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="wb-btn wb-btn-primary"
-                  disabled={
-                    exporting ||
-                    !hasAnyContentSelected ||
-                    selectedLessonCount === 0 ||
-                    (summary?.available_lessons ?? 0) === 0
-                  }
-                  onClick={() => void handleExport('full')}
-                >
-                  <FileArchive size={15} aria-hidden="true" />
-                  <span>{exporting ? '正在生成…' : '导出资料包'}</span>
-                </button>
-              )}
-
-              {hasAnyContentSelected && <span className="wb-pack-msg">输出：{outputHint}</span>}
-
-              {overview.last_export && (
-                <button
-                  type="button"
-                  className="wb-btn wb-btn-ghost"
-                  onClick={() =>
-                    void triggerDownload(
-                      overview.last_export!.download_url,
-                      overview.last_export!.filename,
-                      overview.last_export!.format,
-                      overview.course_name,
-                    )
-                  }
-                >
-                  <Download size={14} aria-hidden="true" />
-                  <span>下载上次包</span>
-                </button>
-              )}
-            </div>
           </section>
         </div>
       ) : null}

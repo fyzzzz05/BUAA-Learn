@@ -77,6 +77,7 @@ struct Bridge {
     store: Arc<Mutex<Store>>,
     auth: Arc<AuthManager>,
     assets: StaticAssets,
+    pack_runs: Mutex<HashMap<(String, String), Value>>,
 }
 
 type Shared = Arc<Bridge>;
@@ -116,6 +117,7 @@ pub async fn start_bridge(
         store: auth.db.clone(),
         auth,
         assets,
+        pack_runs: Mutex::new(HashMap::new()),
     });
     let app = Router::new()
         .route("/api/desktop/health", get(health))
@@ -136,6 +138,10 @@ pub async fn start_bridge(
         .route(
             "/api/courses/{course_id}/pack/export",
             post(pack_service::export),
+        )
+        .route(
+            "/api/courses/{course_id}/pack/run",
+            get(pack_service::run_status).post(pack_service::run_start),
         )
         .route(
             "/api/courses/{course_id}/pack/download/{artifact_id}",

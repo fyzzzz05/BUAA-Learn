@@ -646,3 +646,15 @@ export interface CoursePackExportResult {
   prompts_markdown: string
   missing_items?: CoursePackMissingItem[]
 }
+
+export interface CoursePackRunState {
+  run_id: string | null
+  status: 'idle' | 'running' | 'completed' | 'failed'
+  stage: 'idle' | 'sync_materials' | 'cache_slides' | 'packaging' | 'done' | 'error'
+  label: string
+  done: number
+  total: number
+  percent: number
+  result: CoursePackExportResult | null
+  error: string | null
+}
