@@ -411,16 +411,8 @@ fn directory(
     }
     Ok(path)
 }
-pub(super) async fn export(
-    State(s): State<Shared>,
-    Path(id): Path<String>,
-    input: Result<Json<Value>, JsonRejection>,
-) -> ApiResult {
-    let root = s.data_directory.clone();
-    account(s, move |db, o| export_pack(db, o, &id, &root, input?.0)).await
-}
-fn export_pack(
-    db: &mut Store,
+fn export_pack_with_store(
+    store: &std::sync::Mutex<Store>,
     o: &str,
     id: &str,
     root: &FilePath,
@@ -439,13 +431,17 @@ fn export_pack(
         "new_lessons_only" => IncrementalMode::NewLessonsOnly,
         _ => return Err(INVALID),
     };
-    let (v, mut cfg) = config(db, o, id, Some(patch))?;
-    cfg.mode = mode;
-    let Pack {
-        canonical,
-        mut previous,
-        view,
-    } = load(db, o, id, root)?;
+    let (v, mut cfg, canonical, mut previous, view) = {
+        let mut db = store.lock().map_err(|_| INTERNAL)?;
+        let (v, mut cfg) = config(&mut db, o, id, Some(patch))?;
+        cfg.mode = mode;
+        let Pack {
+            canonical,
+            previous,
+            view,
+        } = load(&db, o, id, root)?;
+        (v, cfg, canonical, previous, view)
+    };
     if cfg.format == PackFormat::Pdf {
         match &mut cfg.preset {
             PackPreset::Custom(opt) => opt.include_slides_pdf = true,
@@ -503,16 +499,41 @@ fn export_pack(
     meta["mime_type"] = json!(mime_guess::from_ext(&ext)
         .first_or_octet_stream()
         .to_string());
-    db.put_batch(
-        o,
-        &[
-            json!({"kind":"meta","id":format!("pack_record:{id}"),"body":last}),
-            json!({"kind":"meta","id":format!("pack_artifact:{aid}"),"body":meta}),
-        ],
-    )?;
+    {
+        let mut db = store.lock().map_err(|_| INTERNAL)?;
+        db.put_batch(
+            o,
+            &[
+                json!({"kind":"meta","id":format!("pack_record:{id}"),"body":last}),
+                json!({"kind":"meta","id":format!("pack_artifact:{aid}"),"body":meta}),
+            ],
+        )?;
+    }
     Ok(
         json!({"empty_diff":false,"artifact_id":aid,"filename":filename,"download_url":url,"included_lessons":included,"volume_count":volumes,"prompts_markdown":render_review_prompts(),"missing_items":view["summary"]["missing_items"]}),
     )
+}
+pub(super) async fn export(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+    input: Result<Json<Value>, JsonRejection>,
+) -> ApiResult {
+    let root = s.data_directory.clone();
+    let patch = input?.0;
+    let cid = id.clone();
+    let Json(owner_val) = account(s.clone(), move |db, o| {
+        db.get(o, Kind::Course, &cid)?.ok_or(MISSING)?;
+        Ok(json!(o))
+    })
+    .await?;
+    let owner = text(&owner_val).to_owned();
+    let shared = s.clone();
+    tokio::task::spawn_blocking(move || {
+        export_pack_with_store(&shared.store, &owner, &id, &root, patch)
+    })
+    .await
+    .map_err(|_| INTERNAL)?
+    .map(Json)
 }
 pub(super) async fn download(
     State(s): State<Shared>,
@@ -596,18 +617,21 @@ fn cache_slides_with_progress(
                 };
                 let path = slide_path(root, owner, url);
                 if !path.exists() {
-                    if let Ok(res) = client.get(url).send().and_then(|r| r.error_for_status()) {
-                        let mut data = vec![];
-                        if res
-                            .take(slide_image::MAX_BYTES as u64 + 1)
-                            .read_to_end(&mut data)
-                            .is_ok()
-                            && slide_image::inspect(&data).is_ok()
-                            && disk::create_dir_all(path.parent().unwrap()).is_ok()
-                        {
-                            let tmp = path.with_extension(token());
-                            if disk::write(&tmp, data).is_ok() {
-                                let _ = disk::rename(&tmp, path);
+                    for _attempt in 0..2 {
+                        if let Ok(res) = client.get(url).send().and_then(|r| r.error_for_status()) {
+                            let mut data = vec![];
+                            if res
+                                .take(slide_image::MAX_BYTES as u64 + 1)
+                                .read_to_end(&mut data)
+                                .is_ok()
+                                && slide_image::inspect(&data).is_ok()
+                                && disk::create_dir_all(path.parent().unwrap()).is_ok()
+                            {
+                                let tmp = path.with_extension(token());
+                                if disk::write(&tmp, data).is_ok() {
+                                    let _ = disk::rename(&tmp, &path);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -861,10 +885,7 @@ pub(super) async fn run_start(
                 export_payload["custom"]["lesson_ids"] = Value::Array(ids);
             }
         }
-        let outcome = {
-            let mut db = shared.store.lock().unwrap();
-            export_pack(&mut db, &owner, &id, &root, export_payload)
-        };
+        let outcome = export_pack_with_store(&shared.store, &owner, &id, &root, export_payload);
         match outcome {
             Ok(res) => set_run(
                 &shared,

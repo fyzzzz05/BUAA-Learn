@@ -306,6 +306,41 @@ fn full_pdf() {
     assert!(String::from_utf8_lossy(&pdf["线性代数-课件.pdf"]).contains("/Count 1 "));
 }
 #[test]
+fn split_by_lesson_exports_per_lesson_pdfs() {
+    let p1 = std::env::temp_dir().join(format!("buaa-split-pdf-1-{}.jpg", std::process::id()));
+    let p2 = std::env::temp_dir().join(format!("buaa-split-pdf-2-{}.jpg", std::process::id()));
+    image::RgbImage::from_pixel(64, 64, image::Rgb([10, 20, 30]))
+        .save(&p1)
+        .unwrap();
+    image::RgbImage::from_pixel(64, 64, image::Rgb([200, 180, 160]))
+        .save(&p2)
+        .unwrap();
+    let mut i = input();
+    i.lessons[0].title = "第一讲".into();
+    i.lessons[0].slide_image_paths = vec![p1.clone()];
+    let mut l2 = lesson("b");
+    l2.title = "第二讲".into();
+    l2.start_at = 2;
+    l2.slide_image_paths = vec![p2.clone()];
+    i.lessons.push(l2);
+    let b = build_course_pack(i).unwrap();
+    let c = SavedPackConfig {
+        preset: PackPreset::Full,
+        format: PackFormat::Markdown,
+        split_by_lesson: true,
+        ..Default::default()
+    };
+    let files = run(&b, &c, None).0;
+    let _ = std::fs::remove_file(p1);
+    let _ = std::fs::remove_file(p2);
+    assert!(files.contains_key("01-第一讲.md"));
+    assert!(files.contains_key("02-第二讲.md"));
+    assert!(files.contains_key("01-第一讲-课件.pdf"));
+    assert!(files.contains_key("02-第二讲-课件.pdf"));
+    assert!(!files.contains_key("线性代数-课件.pdf"));
+    assert!(String::from_utf8_lossy(&files["01-第一讲-课件.pdf"]).contains("/Filter /DCTDecode"));
+}
+#[test]
 fn incremental_commit() {
     let mut i = input();
     let mut c = SavedPackConfig::default();

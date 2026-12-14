@@ -6,8 +6,79 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Seek, Write};
 use std::path::Path;
 
-const TOTAL_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_SLIDES: usize = 1000;
+const TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_SLIDES: usize = 10_000;
+
+/// Returns the PDF `/ColorSpace` name if `bytes` is a standard 8-bit baseline
+/// JPEG that PDF readers can decode directly with `/Filter /DCTDecode`.
+fn passthrough_jpeg_colorspace(
+    bytes: &[u8],
+    expected_w: u32,
+    expected_h: u32,
+) -> Option<&'static str> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2;
+    let mut sof_cs = None;
+    while i + 2 <= bytes.len() {
+        while i < bytes.len() && bytes[i] != 0xFF {
+            i += 1;
+        }
+        while i < bytes.len() && bytes[i] == 0xFF {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let marker = bytes[i];
+        i += 1;
+        if marker == 0xD9 || marker == 0xDA {
+            break;
+        }
+        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+            continue;
+        }
+        if i + 2 > bytes.len() {
+            return None;
+        }
+        let seg_len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+        if seg_len < 2 || i + seg_len > bytes.len() {
+            return None;
+        }
+        let body = &bytes[i + 2..i + seg_len];
+        if marker == 0xEE && body.starts_with(b"Adobe") {
+            // Avoid Adobe APP14 color-transform ambiguity; fall back to FlateDecode.
+            return None;
+        }
+        if marker == 0xC0 {
+            if body.len() < 6 {
+                return None;
+            }
+            let precision = body[0];
+            let height = u32::from(u16::from_be_bytes([body[1], body[2]]));
+            let width = u32::from(u16::from_be_bytes([body[3], body[4]]));
+            let components = body[5];
+            if precision != 8 || width != expected_w || height != expected_h {
+                return None;
+            }
+            sof_cs = match components {
+                1 => Some("/DeviceGray"),
+                3 => Some("/DeviceRGB"),
+                _ => return None,
+            };
+        } else if (0xC1..=0xCF).contains(&marker)
+            && marker != 0xC4
+            && marker != 0xC8
+            && marker != 0xCC
+        {
+            // Progressive, arithmetic, lossless, or hierarchical JPEG -> fall back to FlateDecode.
+            return None;
+        }
+        i += seg_len;
+    }
+    sof_cs
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -27,12 +98,12 @@ struct Fingerprint {
 }
 impl Fingerprint {
     fn new(rgb: &RgbImage) -> Self {
-        let preview = image::imageops::resize(rgb, 640, 360, FilterType::Lanczos3);
+        let preview = image::imageops::resize(rgb, 640, 360, FilterType::Triangle);
         let small = image::imageops::resize(
             &image::imageops::grayscale(&preview),
             17,
             16,
-            FilterType::Lanczos3,
+            FilterType::Triangle,
         );
         let edges = std::array::from_fn(|y| {
             (0..16).fold(0, |bits, x| {
@@ -140,7 +211,7 @@ impl SlidePdf {
         if self.count > MAX_SLIDES || self.encoded > TOTAL_BYTES {
             return Err(Error::Limit);
         }
-        let (image, _, original_bytes) =
+        let (image, mime, _original_bytes, was_oriented) =
             crate::slide_image::decode(bytes, true).map_err(|_| Error::Image)?;
         let rgb = image.into_rgb8();
         let fingerprint = Fingerprint::new(&rgb);
@@ -152,15 +223,35 @@ impl SlidePdf {
             page.times.push(seconds);
             return Ok(());
         }
-        self.decoded += original_bytes
-            .max(rgb.as_raw().len() as u64)
-            .max(fingerprint.preview.as_raw().len() as u64);
+        self.decoded += fingerprint.preview.as_raw().len() as u64;
         if self.decoded > TOTAL_BYTES {
             return Err(Error::Limit);
         }
         let (width, height) = rgb.dimensions();
         let id = 4 + self.pages.len() * 4;
         self.object(id)?;
+        if mime == "image/jpeg" && !was_oriented {
+            if let Some(color_space) = passthrough_jpeg_colorspace(bytes, width, height) {
+                writeln!(
+                    self.output,
+                    "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {color_space} /BitsPerComponent 8 /Filter /DCTDecode /Length {} 0 R >>\nstream",
+                    id + 1
+                )?;
+                let start = self.output.stream_position()?;
+                self.output.write_all(bytes)?;
+                let length = self.output.stream_position()? - start;
+                writeln!(self.output, "\nendstream\nendobj")?;
+                self.object(id + 1)?;
+                writeln!(self.output, "{length}\nendobj")?;
+                self.pages.push(Page {
+                    fingerprint,
+                    width,
+                    height,
+                    times: vec![seconds],
+                });
+                return Ok(());
+            }
+        }
         writeln!(self.output, "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} 0 R >>\nstream", id + 1)?;
         let start = self.output.stream_position()?;
         let mut encoder = ZlibEncoder::new(&mut self.output, Compression::fast());
@@ -290,6 +381,27 @@ mod tests {
             .unwrap();
         assert_eq!(raw, *base.as_raw());
         assert!(result.windows(18).any(|s| s == b"00:00:01, 00:00:11"));
+        assert!(result.ends_with(b"%%EOF\n"));
+    }
+
+    #[test]
+    fn embeds_baseline_jpeg_via_dctdecode_and_deduplicates() {
+        let base = RgbImage::from_pixel(320, 180, image::Rgb([30, 80, 160]));
+        let mut out = Cursor::new(Vec::new());
+        base.write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+        let jpg = out.into_inner();
+        let path =
+            std::env::temp_dir().join(format!("buaa-pdf-jpg-test-{}.pdf", std::process::id()));
+        let mut pdf = SlidePdf::create(&path, &"a".repeat(64)).unwrap();
+        pdf.add(&jpg, 2).unwrap();
+        pdf.add(&jpg, 9).unwrap();
+        assert_eq!(pdf.finish().unwrap(), 1);
+        drop(pdf);
+        let result = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let text = String::from_utf8_lossy(&result);
+        assert!(text.contains("/Filter /DCTDecode"));
+        assert!(text.contains("00:00:02, 00:00:09"));
         assert!(result.ends_with(b"%%EOF\n"));
     }
 }

@@ -21,7 +21,7 @@ pub struct ImageInfo {
     pub digest: String,
 }
 pub fn inspect(bytes: &[u8]) -> Result<ImageInfo, ImageError> {
-    let (image, mime, decoded_bytes) = decode(bytes, false)?;
+    let (image, mime, decoded_bytes, _) = decode(bytes, false)?;
     Ok(ImageInfo {
         width: image.width(),
         height: image.height(),
@@ -35,7 +35,7 @@ pub fn inspect(bytes: &[u8]) -> Result<ImageInfo, ImageError> {
 pub(crate) fn decode(
     bytes: &[u8],
     orient: bool,
-) -> Result<(DynamicImage, &'static str, u64), ImageError> {
+) -> Result<(DynamicImage, &'static str, u64, bool), ImageError> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return Err(ImageError);
     }
@@ -69,10 +69,14 @@ pub(crate) fn decode(
         None
     };
     let mut decoded = DynamicImage::from_decoder(decoder).map_err(|_| ImageError)?;
+    let mut was_oriented = false;
     if let Some(orientation) = orientation {
-        decoded.apply_orientation(orientation);
+        was_oriented = orientation != image::metadata::Orientation::NoTransforms;
+        if was_oriented {
+            decoded.apply_orientation(orientation);
+        }
     }
-    Ok((decoded, mime, decoded_bytes))
+    Ok((decoded, mime, decoded_bytes, was_oriented))
 }
 #[cfg(test)]
 mod tests {

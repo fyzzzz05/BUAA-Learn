@@ -228,8 +228,44 @@ pub(super) fn files(
     let o = options(&c.preset);
     let mut files = PackFiles::new();
     let name = sanitize_filename(&b.course_name);
-    if o.include_slides_pdf && selected.iter().any(|l| !l.image_hashes.is_empty()) {
-        files.insert(format!("{name}-课件.pdf"), pdf(selected, cache_dir)?);
+    if o.include_slides_pdf {
+        if c.split_by_lesson {
+            let targets: Vec<(usize, &CanonicalLesson)> = selected
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| !l.image_hashes.is_empty())
+                .map(|(i, l)| (i, *l))
+                .collect();
+            if !targets.is_empty() {
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let workers = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .clamp(1, 6)
+                    .min(targets.len());
+                let results = std::sync::Mutex::new(Vec::<Result<(String, Vec<u8>)>>::new());
+                std::thread::scope(|scope| {
+                    for _ in 0..workers {
+                        scope.spawn(|| loop {
+                            let idx = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(&(i, lesson)) = targets.get(idx) else {
+                                break;
+                            };
+                            let title_part = sanitize_filename(&lesson.lesson.title);
+                            let filename = format!("{:02}-{title_part}-课件.pdf", i + 1);
+                            let item = pdf(&[lesson], cache_dir).map(|bytes| (filename, bytes));
+                            results.lock().unwrap().push(item);
+                        });
+                    }
+                });
+                for item in results.into_inner().unwrap() {
+                    let (filename, bytes) = item?;
+                    files.insert(filename, bytes);
+                }
+            }
+        } else if selected.iter().any(|l| !l.image_hashes.is_empty()) {
+            files.insert(format!("{name}-课件.pdf"), pdf(selected, cache_dir)?);
+        }
     }
     if c.format == PackFormat::Pdf {
         return if files.is_empty() {
