@@ -141,7 +141,7 @@ pub struct AuthManager {
 }
 impl AuthManager {
     pub fn restore_from_store(
-        store: Store,
+        mut store: Store,
         secrets: Arc<dyn SecretStore>,
         host: Arc<dyn LoginHost>,
         factory: Factory,
@@ -158,6 +158,9 @@ impl AuthManager {
             claimed: false,
             saved: None,
         };
+        if !state.owner.is_empty() {
+            recover_interrupted_state(&mut store, &state.owner);
+        }
         if !state.owner.is_empty() {
             match secrets.load(&state.owner) {
                 Ok(Some(c)) => {
@@ -614,6 +617,56 @@ impl AuthManager {
             .map_err(invalid)
     }
 }
+fn recover_interrupted_state(store: &mut Store, owner: &str) {
+    let now = json!(chrono::Utc::now());
+    if let Ok(jobs) = store.list(owner, Kind::Job) {
+        for mut job in jobs {
+            if matches!(field(&job, "status"), "running" | "queued") {
+                let id = field(&job, "id").to_owned();
+                if !id.is_empty() {
+                    job["status"] = "failed".into();
+                    job["message"] = "应用重启，上次任务已中断，可重新触发".into();
+                    job["updated_at"] = now.clone();
+                    let _ = store.put(owner, Kind::Job, &id, &job);
+                }
+            }
+        }
+    }
+    if let Ok(courses) = store.list(owner, Kind::Course) {
+        for course in courses {
+            let cid = field(&course, "id");
+            if cid.is_empty() {
+                continue;
+            }
+            let key = format!("batch_fetch:{cid}");
+            if let Ok(Some(prev)) = store.get(owner, Kind::Meta, &key) {
+                let has_fetching = prev["lessons"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|r| r["status"] == "fetching"));
+                if prev["status"] == "running" || has_fetching {
+                    if let Ok(mut current) = batch_state(store, owner, cid) {
+                        if let Some(items) = current["lessons"].as_array_mut() {
+                            for item in items.iter_mut() {
+                                if item["status"] == "fetching" {
+                                    item["status"] = "pending".into();
+                                }
+                            }
+                            let settled = snapshot(
+                                cid,
+                                items,
+                                false,
+                                &prev["error"],
+                                now.clone(),
+                            );
+                            let _ = store.put(owner, Kind::Meta, &key, &settled);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
 }

@@ -1369,6 +1369,43 @@ mod tests {
         assert!(s.school.1.lock().unwrap().iter().any(|id| id == "3"));
     }
     #[tokio::test]
+    async fn restart_recovers_orphaned_running_jobs_and_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("recover.sqlite3");
+        let owner = derive_owner_id("abc");
+        {
+            let mut store = Store::open(&db_path).unwrap();
+            store
+                .set_setting("profile", &json!({"owner": owner, "name": "同学"}))
+                .unwrap();
+            store
+                .put(&owner, Kind::Course, "c", &json!({"id": "c", "name": "课", "semester": "s"}))
+                .unwrap();
+            store
+                .put(&owner, Kind::Job, "j1", &json!({"id": "j1", "status": "running", "kind": "batch-fetch"}))
+                .unwrap();
+            store
+                .put(
+                    &owner,
+                    Kind::Meta,
+                    "batch_fetch:c",
+                    &json!({"course_id": "c", "status": "running", "lessons": [{"lesson_id": "1", "status": "fetching"}]}),
+                )
+                .unwrap();
+        }
+        let store = Store::open(&db_path).unwrap();
+        let auth = AuthManager::restore_from_store(
+            store,
+            Arc::new(MemorySecretStore::default()),
+            Arc::new(MockHost::default()),
+            Arc::new(|| Ok(Box::new(Recording::default()))),
+        );
+        let db = auth.db.lock().unwrap();
+        assert_eq!(db.get(&owner, Kind::Job, "j1").unwrap().unwrap()["status"], "failed");
+        let recovered = db.get(&owner, Kind::Meta, "batch_fetch:c").unwrap().unwrap();
+        assert_ne!(recovered["status"], "running");
+    }
+    #[tokio::test]
     async fn offline_pack_export_and_isolation() {
         let s = Server::start(true).await;
         s.auth
