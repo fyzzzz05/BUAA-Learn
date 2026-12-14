@@ -1,4 +1,5 @@
-//! Authenticated loopback server. No WebView or Tauri runtime is needed to run it.
+use crate::auth::{AuthManager, Work};
+// Authenticated loopback server. No WebView or Tauri runtime is needed to run it.
 use axum::{
     body::Bytes,
     extract::{rejection::JsonRejection, Path, Request, State},
@@ -41,15 +42,13 @@ pub enum StaticAssets {
 
 pub struct BridgeConfig {
     pub data_directory: PathBuf,
-    pub store: Store,
     pub assets: StaticAssets,
 }
 
 impl BridgeConfig {
-    pub fn new(data_directory: PathBuf, store: Store) -> Self {
+    pub fn new(data_directory: PathBuf) -> Self {
         Self {
             data_directory,
-            store,
             assets: StaticAssets::Directory(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../buaa_agent/static"),
             ),
@@ -73,13 +72,14 @@ struct Bridge {
     consumed: AtomicBool,
     session_token: String,
     data_directory: PathBuf,
-    store: Mutex<Store>,
+    store: Arc<Mutex<Store>>,
+    auth: Arc<AuthManager>,
     assets: StaticAssets,
 }
 
 type Shared = Arc<Bridge>;
 
-fn token() -> String {
+pub(crate) fn token() -> String {
     OsRng
         .sample_iter(Alphanumeric)
         .take(48)
@@ -87,7 +87,10 @@ fn token() -> String {
         .collect()
 }
 
-pub async fn start_bridge(config: BridgeConfig) -> io::Result<BridgeHandle> {
+pub async fn start_bridge(
+    config: BridgeConfig,
+    auth: Arc<AuthManager>,
+) -> io::Result<BridgeHandle> {
     let assets = match config.assets {
         StaticAssets::Directory(path) => StaticAssets::Directory(fs::canonicalize(path).await?),
         bundled => bundled,
@@ -108,7 +111,8 @@ pub async fn start_bridge(config: BridgeConfig) -> io::Result<BridgeHandle> {
         consumed: AtomicBool::new(false),
         session_token: handle.session_token.clone(),
         data_directory: config.data_directory,
-        store: Mutex::new(config.store),
+        store: auth.db.clone(),
+        auth,
         assets,
     });
     let app = Router::new()
@@ -120,9 +124,20 @@ pub async fn start_bridge(config: BridgeConfig) -> io::Result<BridgeHandle> {
         .route("/api/courses/{course_id}/automation", put(automation_rule))
         .route("/api/assistant", get(assistant))
         .route("/api/assistant/runs", get(assistant_runs))
-        .route("/api/auth/login", post(|| async {
-            (StatusCode::NOT_IMPLEMENTED, Json(json!({"status":"pending_yuz_22","detail":"原生 WebView 登录将在 YUZ-22 接入"})))
-        }))
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/logout", post(logout))
+        .route(
+            "/api/sync",
+            post(|State(s): State<Shared>| queue(s, Work::Sync)),
+        )
+        .route(
+            "/api/courses/{course_id}/sync",
+            post(|State(s): State<Shared>, Path(id): Path<String>| queue(s, Work::Course(id))),
+        )
+        .route(
+            "/api/lessons/{lesson_id}/materials",
+            post(|State(s): State<Shared>, Path(id): Path<String>| queue(s, Work::Materials(id))),
+        )
         .fallback_service(get(static_file).with_state(state.clone()))
         .layer(middleware::from_fn_with_state(state.clone(), boundary))
         .with_state(state);
@@ -361,13 +376,39 @@ fn timetable(
     Ok(json!({"rows":rows(&fallback["rows"]),"complete":false,"synced_at":fallback["synced_at"]}))
 }
 
+async fn login(State(s): State<Shared>) -> Result<(StatusCode, Json<Value>), ApiError> {
+    tokio::task::spawn_blocking(move || {
+        s.auth.start_login();
+        (StatusCode::ACCEPTED, Json(s.auth.status()))
+    })
+    .await
+    .map_err(|_| INTERNAL)
+}
+async fn logout(State(s): State<Shared>) -> ApiResult {
+    tokio::task::spawn_blocking(move || {
+        s.auth.logout();
+        Json(s.auth.status())
+    })
+    .await
+    .map_err(|_| INTERNAL)
+}
+async fn queue(s: Shared, w: Work) -> Result<(StatusCode, Json<Value>), ApiError> {
+    tokio::task::spawn_blocking(move || {
+        s.auth
+            .enqueue(w)
+            .map(|v| (StatusCode::ACCEPTED, Json(v)))
+            .map_err(|m| ApiError(StatusCode::UNAUTHORIZED, m))
+    })
+    .await
+    .map_err(|_| INTERNAL)?
+}
 async fn app_state(State(state): State<Shared>) -> ApiResult {
-    database(state, |store, owner, name| {
-        // Login and keychain integration are pending. Never serialize the raw settings.
+    let auth = state.auth.status();
+    database(state, move |store, owner, name| {
+        if auth["profile"]["owner"].as_str().unwrap_or_default()!=owner{return Err(ApiError(StatusCode::CONFLICT,"账户已切换，请重试"))}
         let model = store.get_setting("model")?;
         let mut result = json!({
-            "auth":{"state":"offline","message":"登录北航统一身份认证，获取本学期课程",
-                "logged_in":false,"recording_authorized":false,"profile":{}},
+            "auth":auth,
             "semester":{}, "courses":[], "schedule":{"rows":[]}, "timetable":{"rows":[],"complete":false},
             "jobs":[], "automations":[], "tasks":[], "notices":[],
             "model":{"base_url":model["base_url"].as_str().unwrap_or_default(),
@@ -575,12 +616,72 @@ mod tests {
     use reqwest::{Client, RequestBuilder};
     use tempfile::TempDir;
 
-    struct Recording;
+    use crate::secrets::{MemorySecretStore, SecretStore};
+    use crate::sso::{derive_owner_id, PortalLoginPayload};
+    #[derive(Default)]
+    struct MockHost(Mutex<String>);
+    impl crate::auth::LoginHost for MockHost {
+        fn start_login(&self, nonce: String) -> Result<(), String> {
+            *self.0.lock().unwrap() = nonce;
+            Ok(())
+        }
+        fn navigate_recording(&self, _: url::Url) -> Result<(), String> {
+            Ok(())
+        }
+        fn read_recording_cookies(&self) -> Result<Vec<(String, String, String)>, String> {
+            Ok(vec![(
+                "_token".into(),
+                "msa.buaa.edu.cn".into(),
+                r#"s:6:"_token";i:0;s:3:"rec";"#.into(),
+            )])
+        }
+        fn close_login(&self) {}
+    }
+    impl crate::transport::SchoolTransport for Recording {
+        fn recording_id(&self, _: url::Url) -> Result<String, NetworkError> {
+            Ok("r".into())
+        }
+    }
+    #[derive(Default, Clone)]
+    struct Recording(Arc<Mutex<&'static str>>);
 
     impl Transport for Recording {
         fn send(&self, request: &network::Request) -> Result<network::Response, NetworkError> {
             let path = url::Url::parse(&request.url).unwrap();
+            let mode = *self.0.lock().unwrap();
+            if mode == "offline" {
+                return Err(NetworkError::Transport);
+            }
+            if mode == "expired"
+                || (mode == "recording" && path.path().contains("catalogue"))
+                || (mode == "refresh"
+                    && !path.path().ends_with("refreshToken")
+                    && request
+                        .headers
+                        .iter()
+                        .any(|(_, v)| v == "Inco-portal-secret"))
+            {
+                return Ok(network::Response {
+                    status: 401,
+                    body: String::new(),
+                });
+            }
             let body = match path.path() {
+                "/spocnewht/sys/refreshToken" => {
+                    json!({"code":200,"content":{"token":"new-secret","refreshToken":"new-refresh"}})
+                }
+                "/spocnewht/component/queryXnxq" => json!({"code":200,"content":[{"xnxq":"term"}]}),
+                "/spocnewht/jxkj/queryKclb" => {
+                    json!({"code":200,"content":[{"kcid":"c","kcmc":"课程","juese":"3"}]})
+                }
+                "/spocnewht/jxkj/queryRlData" => json!({"code":200,"content":[]}),
+                "/spocnewht/kc/queryYhSflx" => json!({"code":200,"content":"2"}),
+                "/spocnewht/yun/getHxyTimestampAndSignature2" => {
+                    json!({"code":200,"content":{"ktsl_url":"https://msa.buaa.edu.cn","bind_id":2,"signature":"sig-secret"}})
+                }
+                "/courseapi/v2/course/catalogue" => {
+                    json!({"code":0,"result":{"data":[{"sub_id":"1","title":"课堂","content":r#"{"save_playback":{"contents":[1],"contents_duration":2}}"#}]}})
+                }
                 "/courseapi/v3/portal-home-setting/get-sub-info" => {
                     json!({"code":0,"data":{"resource_guid":"g","duration":2}})
                 }
@@ -605,6 +706,10 @@ mod tests {
     }
 
     struct Server {
+        auth: Arc<AuthManager>,
+        host: Arc<MockHost>,
+        secrets: Arc<MemorySecretStore>,
+        school: Recording,
         handle: BridgeHandle,
         client: Client,
         dir: TempDir,
@@ -657,8 +762,13 @@ mod tests {
                 ] {
                     store.put("a", kind, id, &data).unwrap();
                 }
-                let mut session =
-                    SchoolSession::new(Recording, "p".into(), String::new(), "01".into()).unwrap();
+                let mut session = SchoolSession::new(
+                    Recording::default(),
+                    "p".into(),
+                    String::new(),
+                    "01".into(),
+                )
+                .unwrap();
                 session.set_recording_token("r".into()).unwrap();
                 for (id, title, date) in
                     [("1", "课堂", "2026-05-01"), ("2", "另一课", "2026-05-02")]
@@ -680,8 +790,18 @@ mod tests {
                     )
                     .unwrap();
             }
-            let config = BridgeConfig::new(dir.path().to_owned(), store);
-            let handle = start_bridge(config).await.unwrap();
+            let config = BridgeConfig::new(dir.path().to_owned());
+            let secrets = Arc::new(MemorySecretStore::default());
+            let host = Arc::new(MockHost::default());
+            let school = Recording::default();
+            let transport = school.clone();
+            let auth = AuthManager::restore_from_store(
+                store,
+                secrets.clone(),
+                host.clone(),
+                Arc::new(move || Ok(Box::new(transport.clone()))),
+            );
+            let handle = start_bridge(config, auth.clone()).await.unwrap();
             let client = Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
@@ -689,11 +809,61 @@ mod tests {
                 .unwrap();
             Self {
                 handle,
+                auth,
+                host,
+                secrets,
+                school,
                 client,
                 dir,
             }
         }
 
+        async fn post(&self, path: &str, status: u16) -> Value {
+            let r = self
+                .request(Method::POST, path)
+                .header("X-BUAA-Local", "1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), status);
+            r.json().await.unwrap()
+        }
+        async fn settle(&self) -> Value {
+            for _ in 0..200 {
+                let state = self.get("/api/state").await;
+                if state["jobs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|j| matches!(j["status"].as_str(), Some("completed" | "failed")))
+                {
+                    return state;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("jobs pending")
+        }
+        async fn connect(&self, id: &str) -> Value {
+            assert_eq!(self.post("/api/auth/login", 202).await["state"], "waiting");
+            let nonce = self.host.0.lock().unwrap().clone();
+            self.auth.submit(&nonce, payload(id));
+            self.settle().await
+        }
+        async fn job(&self, path: &str, status: &str) -> Value {
+            let job = self.post(path, 202).await;
+            let state = self.settle().await;
+            assert_eq!(
+                state["jobs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|j| j["id"] == job["id"])
+                    .unwrap()["status"],
+                status,
+                "{state}"
+            );
+            state
+        }
         fn url(&self, path: &str) -> String {
             format!("http://{}{path}", self.handle.addr)
         }
@@ -905,11 +1075,8 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(login.status(), 501);
-        assert_eq!(
-            login.json::<Value>().await.unwrap()["status"],
-            "pending_yuz_22"
-        );
+        assert_eq!(login.status(), 202);
+        assert_eq!(login.json::<Value>().await.unwrap()["state"], "waiting");
     }
 
     #[tokio::test]
@@ -970,5 +1137,105 @@ mod tests {
             persisted.get("a", Kind::Automation, "c").unwrap().unwrap()["auto_analyze"],
             true
         );
+    }
+
+    fn payload(id: &str) -> PortalLoginPayload {
+        PortalLoginPayload {
+            user_id: id.into(),
+            name: String::new(),
+            token: "portal-secret".into(),
+            refresh_token: "refresh-secret".into(),
+            role: "01".into(),
+        }
+    }
+    #[tokio::test]
+    async fn login_restore_sync_and_materials() {
+        let s = Server::start(false).await;
+        s.post("/api/sync", 401).await;
+        let state = s.connect("abc").await;
+        assert_eq!(state["auth"]["logged_in"], true);
+        assert_eq!(state["auth"]["recording_authorized"], true);
+        assert_eq!(state["auth"]["profile"]["name"], "北航同学");
+        let creds = s.secrets.load(&derive_owner_id("abc")).unwrap().unwrap();
+        assert!(creds.recording.as_deref() == Some("rec"));
+        assert_eq!(
+            s.job("/api/sync", "completed").await["courses"][0]["id"],
+            "c"
+        );
+        s.job("/api/courses/c/sync", "completed").await;
+        s.job("/api/lessons/1/materials", "completed").await;
+        let lesson = s.get("/api/lessons/1").await;
+        assert_eq!(lesson["materials"]["platform_summary"]["overview"], "概览");
+        assert_eq!(lesson["materials"]["platform_chapters"][0]["title"], "章节");
+        let path = s.dir.path().join("test.sqlite3");
+        for file in std::fs::read_dir(s.dir.path()).unwrap().flatten() {
+            let bytes = std::fs::read(file.path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("-secret"));
+        }
+        assert!(!state.to_string().contains("-secret"));
+        let restored = AuthManager::restore_from_store(
+            Store::open(&path).unwrap(),
+            s.secrets.clone(),
+            s.host.clone(),
+            Arc::new(|| Ok(Box::new(Recording::default()))),
+        );
+        assert_eq!(restored.status(), state["auth"]);
+    }
+    #[tokio::test]
+    async fn refresh_transport_and_expiry() {
+        let s = Server::start(false).await;
+        s.connect("abc").await;
+        let owner = derive_owner_id("abc");
+        *s.school.0.lock().unwrap() = "refresh";
+        s.job("/api/sync", "completed").await;
+        let c = s.secrets.load(&owner).unwrap().unwrap();
+        assert!(c.token == "new-secret" && c.refresh == "new-refresh");
+        *s.school.0.lock().unwrap() = "offline";
+        assert!(s.job("/api/sync", "failed").await["auth"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("VPN"));
+        assert!(s.secrets.load(&owner).unwrap() == Some(c));
+        *s.school.0.lock().unwrap() = "recording";
+        assert_eq!(
+            s.job("/api/courses/c/sync", "failed").await["auth"]["recording_authorized"],
+            false
+        );
+        s.post("/api/lessons/1/materials", 401).await;
+        assert!(s.secrets.load(&owner).unwrap().unwrap().recording.is_none());
+        *s.school.0.lock().unwrap() = "expired";
+        s.job("/api/sync", "failed").await;
+        assert_eq!(
+            s.post("/api/sync", 401).await["detail"],
+            "学校登录已过期，请重新登录"
+        );
+        assert!(s.secrets.load(&owner).unwrap().is_none());
+    }
+    #[tokio::test]
+    async fn isolation_and_logout() {
+        let s = Server::start(false).await;
+        s.connect("A").await;
+        s.job("/api/courses/c/sync", "completed").await;
+        s.connect("B").await;
+        assert_eq!(s.get("/api/courses/c").await["lessons"], json!([]));
+        assert!(s.secrets.load(&derive_owner_id("B")).unwrap().is_some());
+        assert_eq!(s.post("/api/auth/logout", 200).await["logged_in"], false);
+        assert!(s.secrets.load(&derive_owner_id("A")).unwrap().is_some());
+        assert!(s.secrets.load(&derive_owner_id("B")).unwrap().is_none());
+        assert_eq!(s.get("/api/state").await["courses"][0]["id"], "c");
+        s.connect("A").await;
+        assert_eq!(s.get("/api/courses/c").await["lessons"][0]["id"], "1");
+    }
+    #[tokio::test]
+    async fn closed_or_forged_login_cannot_commit() {
+        let s = Server::start(false).await;
+        s.post("/api/auth/login", 202).await;
+        let n = s.host.0.lock().unwrap().clone();
+        s.auth.submit("wrong", payload("A"));
+        assert!(s.auth.waiting(&n));
+        s.auth.closed(&n);
+        s.auth.submit(&n, payload("A"));
+        assert_eq!(s.auth.status()["state"], "offline");
+        assert!(s.secrets.load(&derive_owner_id("A")).unwrap().is_none());
     }
 }

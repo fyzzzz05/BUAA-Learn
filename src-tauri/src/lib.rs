@@ -1,5 +1,10 @@
+pub mod auth;
 pub mod bridge;
+pub mod secrets;
+pub mod sso;
 pub mod transport;
+
+use std::sync::Arc;
 
 use bridge::{BridgeConfig, StaticAssets};
 use buaa_core::store::Store;
@@ -38,10 +43,20 @@ pub fn run() {
             let store = Store::open(&data_directory.join("buaa.sqlite3"))?;
             let config = BridgeConfig {
                 data_directory,
-                store,
                 assets,
             };
-            let handle = tauri::async_runtime::block_on(bridge::start_bridge(config))?;
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            let secrets = Arc::new(secrets::OsSecrets);
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            let secrets = Arc::new(secrets::MemorySecretStore::default());
+            let auth = auth::AuthManager::restore_from_store(
+                store,
+                secrets,
+                Arc::new(NativeLogin(app.handle().clone())),
+                Arc::new(|| Ok(Box::new(transport::ReqwestTransport::new()?))),
+            );
+            app.manage(auth.clone());
+            let handle = tauri::async_runtime::block_on(bridge::start_bridge(config, auth))?;
             let mut url = Url::parse(&format!("http://{}/bootstrap", handle.addr))?;
             url.query_pairs_mut()
                 .append_pair("token", &handle.bootstrap_token);
@@ -75,4 +90,129 @@ fn bundled_frontend_includes_uncompressed_spa_entry_points() {
         &files["app.css"][..],
         include_bytes!("../../buaa_agent/static/app.css")
     );
+}
+
+const LOGIN: &str = "buaa-login";
+// Rust owns the nonce and receives the top-frame evaluation result directly.
+// No remote capabilities, URL payloads or loopback requests are needed.
+const READ_PORTAL: &str = r#"(() => {
+ if (location.origin !== 'https://spoc.buaa.edu.cn') return null;
+ try {
+ const token=localStorage.getItem('token'), u=JSON.parse(localStorage.getItem('userinfo'));
+ if(!token || !u?.jsdm || !u?.yhdm) return null;
+ return {token, refresh_token:localStorage.getItem('refreshToken')||'',role:String(u.jsdm),
+ user_id:String(u.yhdm),name:String(u.xm||u.yhmc||u.realname||'北航同学')};
+ } catch {return null}
+})()"#;
+
+struct NativeLogin(tauri::AppHandle);
+impl NativeLogin {
+    fn window(&self) -> Result<tauri::WebviewWindow, String> {
+        self.0
+            .get_webview_window(LOGIN)
+            .ok_or_else(|| "登录窗口已关闭".into())
+    }
+}
+impl auth::LoginHost for NativeLogin {
+    fn start_login(&self, nonce: String) -> Result<(), String> {
+        let app = self.0.clone();
+        let auth = self.0.state::<Arc<auth::AuthManager>>().inner().clone();
+        let builder = WebviewWindowBuilder::new(
+            &self.0,
+            LOGIN,
+            WebviewUrl::External(Url::parse(sso::SPOC_CAS_URL).unwrap()),
+        )
+        .incognito(true)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_navigation(move |u| {
+            if let Some(secure) = sso::upgrade_recording_url(u) {
+                if let Some(w) = app.get_webview_window(LOGIN) {
+                    std::thread::spawn(move || {
+                        let _ = w.navigate(secure);
+                    });
+                }
+                return false;
+            }
+            sso::is_school_host(u)
+        });
+        // Android WebView has no incognito profile. Discard previous SPOC
+        // localStorage on the CAS entry before accepting a fresh response.
+        #[cfg(target_os = "android")]
+        let builder = builder.initialization_script(
+            r#"
+          if(window.top===window && location.origin==='https://spoc.buaa.edu.cn' &&
+             location.pathname==='/spocnewht/cas'){
+             for(const k of ['token','refreshToken','userinfo']) localStorage.removeItem(k);
+          }
+        "#,
+        );
+        #[cfg(desktop)]
+        let builder = builder.title("北航统一身份认证").inner_size(1024., 760.);
+        let window = builder.build().map_err(|_| "无法打开登录窗口")?;
+        let closed = nonce.clone();
+        let manager = auth.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                manager.closed(&closed)
+            }
+        });
+        if !auth.waiting(&nonce) {
+            let _ = window.destroy();
+            return Ok(());
+        }
+        std::thread::spawn(move || {
+            while auth.waiting(&nonce) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                if window
+                    .eval_with_callback(READ_PORTAL, move |raw| {
+                        let _ = tx.send(raw);
+                    })
+                    .is_err()
+                {
+                    auth.closed(&nonce);
+                    let _ = window.destroy();
+                    break;
+                }
+                if let Ok(raw) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                    if let Ok(payload) = serde_json::from_str(&raw) {
+                        auth.submit(&nonce, payload);
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        });
+        Ok(())
+    }
+    fn navigate_recording(&self, u: Url) -> Result<(), String> {
+        self.window()?
+            .navigate(u)
+            .map_err(|_| "录播连接失败".into())
+    }
+    fn read_recording_cookies(&self) -> Result<Vec<(String, String, String)>, String> {
+        let w = self.window()?;
+        let mut result = Vec::new();
+        for host in [
+            "classroom.msa.buaa.edu.cn",
+            "yjapi.msa.buaa.edu.cn",
+            "portal.msa.buaa.edu.cn",
+        ] {
+            let u = Url::parse(&format!("https://{host}/")).unwrap();
+            for c in w.cookies_for_url(u).map_err(|_| "无法读取录播授权")? {
+                if c.name() == "_token" {
+                    result.push((
+                        c.name().into(),
+                        c.domain().unwrap_or(host).into(),
+                        c.value().into(),
+                    ))
+                }
+            }
+        }
+        Ok(result)
+    }
+    fn close_login(&self) {
+        if let Ok(w) = self.window() {
+            let _ = w.destroy();
+        }
+    }
 }

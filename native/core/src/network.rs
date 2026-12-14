@@ -109,6 +109,9 @@ impl<T: Transport> SchoolSession<T> {
             recording_token: None,
         })
     }
+    pub fn clear_recording_token(&mut self) {
+        self.recording_token = None;
+    }
     pub fn set_recording_token(&mut self, token: String) -> Result<(), NetworkError> {
         if token.trim().is_empty() {
             return Err(NetworkError::RecordingAuth);

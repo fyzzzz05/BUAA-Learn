@@ -25,9 +25,17 @@ chrono = "0.4"
 subtle = "2"
 mime_guess = "2"
 percent-encoding = "2"
+sha2 = "0.10"
+regex = "1"
 
 [dev-dependencies]
 tempfile = "3"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }

@@ -41,6 +41,54 @@ impl Transport for ReqwestTransport {
     }
 }
 
+pub trait SchoolTransport: Transport + Send {
+    fn recording_id(&self, entry: url::Url) -> Result<String, NetworkError>;
+}
+fn find_id(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::Object(m) => match m.get("course_id") {
+            Some(serde_json::Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+            _ => m.values().find_map(find_id),
+        },
+        serde_json::Value::Array(a) => a.iter().find_map(find_id),
+        _ => None,
+    }
+}
+impl SchoolTransport for ReqwestTransport {
+    fn recording_id(&self, mut entry: url::Url) -> Result<String, NetworkError> {
+        use NetworkError::{InvalidResponse, Transport};
+        for _ in 0..10 {
+            if !crate::sso::valid_entry(&entry) {
+                return Err(InvalidResponse);
+            }
+            if let Some((_, id)) = entry
+                .query_pairs()
+                .find(|(k, v)| k == "course_id" && !v.is_empty())
+            {
+                return Ok(id.into_owned());
+            }
+            let r = self
+                .client
+                .get(entry.clone())
+                .send()
+                .map_err(|_| Transport)?;
+            if !r.status().is_redirection() {
+                return find_id(&r.json().map_err(|_| InvalidResponse)?).ok_or(InvalidResponse);
+            }
+            let next = entry
+                .join(
+                    r.headers()
+                        .get("location")
+                        .and_then(|s| s.to_str().ok())
+                        .ok_or(InvalidResponse)?,
+                )
+                .map_err(|_| InvalidResponse)?;
+            entry = crate::sso::upgrade_recording_url(&next).unwrap_or(next);
+        }
+        Err(InvalidResponse)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
