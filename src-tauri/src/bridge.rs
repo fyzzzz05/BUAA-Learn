@@ -1441,7 +1441,8 @@ mod tests {
             .contains("UTF-8''%"));
         let zip = zip::ZipArchive::new(io::Cursor::new(r.bytes().await.unwrap())).unwrap();
         assert!(zip.file_names().any(|name| name == "00-课程索引.md"));
-        assert!(zip.file_names().any(|name| name == "99-复习提示词模板.md"));
+        assert!(zip.file_names().any(|name| name == "01-课堂.md"));
+        assert!(zip.file_names().any(|name| name == "02-另一课.md"));
         s.seed_lessons("a", &["3", "4"]);
         let inc = json!({"mode":"new_lessons_only"});
         let next = s.write_json(Method::POST, export, inc.clone(), 200).await;
@@ -1485,7 +1486,12 @@ mod tests {
         let s = Server::start(true).await;
         let path = "/api/courses/c/pack/export";
         let single = s
-            .write_json(Method::POST, path, json!({"format":"markdown"}), 200)
+            .write_json(
+                Method::POST,
+                path,
+                json!({"format":"markdown","split_by_lesson":false}),
+                200,
+            )
             .await;
         assert!(single["filename"].as_str().unwrap().ends_with(".md"));
         let r = s
@@ -1508,7 +1514,7 @@ mod tests {
             .write_json(
                 Method::POST,
                 path,
-                json!({"format":"txt","max_volume_bytes":240}),
+                json!({"format":"txt","max_volume_bytes":240,"split_by_lesson":false}),
                 200,
             )
             .await;

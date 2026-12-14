@@ -33,13 +33,6 @@ import {
   StatusBadge,
 } from '@/shared/ui/workbench'
 
-const VOLUME_OPTIONS = [
-  {value: '400000', label: '400 KB · NotebookLM'},
-  {value: '1000000', label: '1 MB'},
-  {value: '2000000', label: '2 MB'},
-  {value: '10000000', label: '不限'},
-]
-
 const MISSING_LABELS: Record<string, string> = {
   no_recording: '无回放',
   no_transcript: '无字幕',
@@ -76,8 +69,7 @@ function deriveFormat(custom: CoursePackCustomConfig): PackFormat {
   const hasText = custom.include_summary || custom.include_chapters || custom.include_transcript
   const hasPdf = custom.include_slides_pdf
   if (!hasText && hasPdf) return 'pdf'
-  if (hasText && hasPdf) return 'zip'
-  return 'markdown'
+  return 'zip'
 }
 
 export function CoursePackPage({
@@ -332,10 +324,10 @@ export function CoursePackPage({
   const outputHint = !config
     ? ''
     : !hasTextSelected && config.custom.include_slides_pdf
-      ? 'PDF'
+      ? '去重课件 PDF'
       : hasTextSelected && config.custom.include_slides_pdf
-        ? 'ZIP（Markdown + PPT PDF）'
-        : 'Markdown（超限自动分卷 ZIP）'
+        ? '按每节课分文件 + 课件 PDF（ZIP）'
+        : '按每节课分文件（ZIP）'
   const selectedLessonCount =
     !config || !overview
       ? 0
@@ -566,25 +558,6 @@ export function CoursePackPage({
                 ))}
               </div>
             </div>
-
-            {hasTextSelected && (
-              <div className="wb-pack-config-grid">
-                <div className="wb-pack-field wb-pack-field-volume">
-                  <span className="wb-pack-field-label">文本单卷上限</span>
-                  <SearchSelect
-                    id="pack-volume-select"
-                    name="pack-volume"
-                    label="文本单卷上限"
-                    placeholder="文本单卷上限"
-                    compact
-                    searchable={false}
-                    options={VOLUME_OPTIONS}
-                    value={String(config.max_volume_bytes || 400000)}
-                    onChange={v => void saveConfig({...config, max_volume_bytes: Number(v) || 400000})}
-                  />
-                </div>
-              </div>
-            )}
 
             {overview.lessons.length > 0 && (
               <div>

@@ -316,6 +316,7 @@ pub struct SavedPackConfig {
     pub format: PackFormat,
     pub max_volume_bytes: usize,
     pub mode: IncrementalMode,
+    pub split_by_lesson: bool,
 }
 impl Default for SavedPackConfig {
     fn default() -> Self {
@@ -324,6 +325,7 @@ impl Default for SavedPackConfig {
             format: PackFormat::Markdown,
             max_volume_bytes: DEFAULT_MAX_VOLUME_BYTES,
             mode: IncrementalMode::Full,
+            split_by_lesson: false,
         }
     }
 }

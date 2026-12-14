@@ -289,16 +289,38 @@ pub(super) fn files(
     if gaps.is_empty() {
         gaps.push_str("无缺失材料\n")
     }
-    let parts = volumes(selected, &o, md, c.max_volume_bytes)?;
-    for (i, part) in parts.into_iter().enumerate() {
-        files.insert(format!("vol-{:02}-{name}.{ext}", i + 1), part.into_bytes());
+    if c.split_by_lesson {
+        for (i, l) in selected.iter().enumerate() {
+            let mut body = format!(
+                "{}课次 {} {}\n\n",
+                if md { "# " } else { "" },
+                l.lesson_uid,
+                l.lesson.title
+            );
+            for p in paragraphs(l, &o, md) {
+                body.push_str(&p);
+                body.push_str("\n\n");
+            }
+            let title_part = sanitize_filename(&l.lesson.title);
+            files.insert(
+                format!("{:02}-{title_part}.{ext}", i + 1),
+                body.into_bytes(),
+            );
+        }
+        files.insert(format!("00-课程索引.{ext}"), index.into_bytes());
+        files.insert(format!("98-缺失材料.{ext}"), gaps.into_bytes());
+    } else {
+        let parts = volumes(selected, &o, md, c.max_volume_bytes)?;
+        for (i, part) in parts.into_iter().enumerate() {
+            files.insert(format!("vol-{:02}-{name}.{ext}", i + 1), part.into_bytes());
+        }
+        files.insert(format!("00-课程索引.{ext}"), index.into_bytes());
+        files.insert(format!("98-缺失材料.{ext}"), gaps.into_bytes());
+        files.insert(
+            format!("99-复习提示词模板.{ext}"),
+            render_review_prompts().into_bytes(),
+        );
     }
-    files.insert(format!("00-课程索引.{ext}"), index.into_bytes());
-    files.insert(format!("98-缺失材料.{ext}"), gaps.into_bytes());
-    files.insert(
-        format!("99-复习提示词模板.{ext}"),
-        render_review_prompts().into_bytes(),
-    );
     files.insert("manifest.json".into(),json(&serde_json::json!({"schema_version":b.schema_version,"course_id":b.course_id,"lessons":manifest}))?);
     if c.format == PackFormat::Zip {
         return Ok(BTreeMap::from([(format!("{name}.zip"), archive(files)?)]));

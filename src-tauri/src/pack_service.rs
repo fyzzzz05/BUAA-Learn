@@ -130,10 +130,14 @@ fn config(
     let mut v = db.get(o, Kind::Meta, &key)?.unwrap_or_else(|| {
         json!({
         "preset":"exam_review","format":"zip","max_volume_bytes":DEFAULT_MAX_VOLUME_BYTES,
+        "split_by_lesson":true,
         "custom":{"lesson_ids":[],"include_summary":true,"include_chapters":true,
         "include_transcript":true,"include_clues":true,"include_slides_pdf":false}
         })
     });
+    if v.get("split_by_lesson").is_none() {
+        v["split_by_lesson"] = json!(true);
+    }
     if let Some(p) = &patch {
         for (k, val) in p.as_object().ok_or(INVALID)? {
             if k == "custom" {
@@ -179,6 +183,7 @@ fn config(
         .and_then(|n| usize::try_from(n).ok())
         .filter(|n| *n > 0)
         .ok_or(INVALID)?;
+    let split_by_lesson = v["split_by_lesson"].as_bool().unwrap_or(true);
     if patch.is_some() {
         db.put(o, Kind::Meta, &key, &v)?
     }
@@ -189,6 +194,7 @@ fn config(
             format,
             max_volume_bytes,
             mode: IncrementalMode::Full,
+            split_by_lesson,
         },
     ))
 }
@@ -316,15 +322,29 @@ pub(super) async fn preview(State(s): State<Shared>, Path(id): Path<String>) -> 
     .await
 }
 
+fn is_lesson_file(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() > 3
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && bytes[2] == b'-'
+        && !name.starts_with("00-")
+        && !name.starts_with("98-")
+        && !name.starts_with("99-")
+}
+
 fn publish(files: PackFiles, dir: &FilePath) -> io::Result<(String, usize)> {
-    let mut volumes = files.keys().filter(|k| k.starts_with("vol-")).count();
+    let mut volumes = files
+        .keys()
+        .filter(|k| k.starts_with("vol-") || is_lesson_file(k))
+        .count();
     let (ext, bytes) = if files.len() == 1 {
         let (name, bytes) = files.into_iter().next().unwrap();
         if name.ends_with(".zip") {
             let archive = zip::ZipArchive::new(Cursor::new(&bytes))?;
             volumes = archive
                 .file_names()
-                .filter(|k| k.starts_with("vol-"))
+                .filter(|k| k.starts_with("vol-") || is_lesson_file(k))
                 .count();
             ("zip", bytes)
         } else {
