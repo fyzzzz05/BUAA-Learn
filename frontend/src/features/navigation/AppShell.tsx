@@ -32,13 +32,17 @@ import {
   useSidebar,
 } from '@/shared/ui/sidebar'
 import {TooltipProvider} from '@/shared/ui/tooltip'
+import {api} from '@/app/api'
 import {useApp} from '@/app/store'
-import {courseHref, type ParsedRoute} from '@/app/router'
+import {courseHref, searchHref, type ParsedRoute} from '@/app/router'
+import type {SearchHit, SearchResponse} from '@/app/types'
+import {formatClock} from '@/shared/lib/format'
 import {ToastViewport} from '@/shared/ui/workbench'
 
 const MAIN_NAV = [
   {id: 'timetable', href: '#/timetable', label: '课程表', icon: CalendarDays},
   {id: 'courses', href: '#/courses', label: '本学期课程', icon: Library},
+  {id: 'search', href: '#/search', label: '全学期搜索', icon: Search},
   {id: 'pack', href: '#/pack', label: 'AI 资料包', icon: Package},
   {id: 'assistant', href: '#/assistant', label: '学习助手', icon: MessageCircle},
   {id: 'tasks', href: '#/tasks', label: '作业与事项', icon: NotebookPen},
@@ -69,9 +73,34 @@ function CommandPalette({
   const {state} = useApp()
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState(0)
+  const [liveHits, setLiveHits] = useState<SearchHit[]>([])
   const inputRef = useRef<HTMLInputElement>(null)
 
+  useEffect(() => {
+    const trimmed = query.trim()
+    if (!open || !trimmed) {
+      setLiveHits([])
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api<SearchResponse>(
+          `/search?q=${encodeURIComponent(trimmed)}&limit=4&record_history=false`,
+        )
+        if (!cancelled) setLiveHits(res.hits || [])
+      } catch {
+        if (!cancelled) setLiveHits([])
+      }
+    }, 180)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [open, query])
+
   const items = useMemo(() => {
+    const trimmed = query.trim()
     const pages = [...MAIN_NAV, ...BOTTOM_NAV].map(p => ({
       id: `page:${p.id}`,
       group: '页面',
@@ -89,14 +118,37 @@ function CommandPalette({
       icon: BookOpen,
     }))
     const all = [...pages, ...courses]
-    const q = query.trim().toLocaleLowerCase()
+    const q = trimmed.toLocaleLowerCase()
     if (!q) return all
-    return all.filter(
+    const searchAction = {
+      id: `search-full:${trimmed}`,
+      group: '全学期搜索',
+      label: `在全学期原话与摘要中搜索「${trimmed}」`,
+      meta: '按回车查看全部匹配与筛选',
+      href: searchHref(trimmed),
+      icon: Search,
+    }
+    const hitItems = liveHits.map(hit => ({
+      id: `hit:${hit.id}`,
+      group: '课堂命中',
+      label: hit.text.length > 56 ? `${hit.text.slice(0, 56)}…` : hit.text,
+      meta: [
+        hit.course_name,
+        hit.lesson_title,
+        hit.start !== null ? formatClock(hit.start) : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      href: courseHref(hit.course_id, hit.lesson_id, hit.start),
+      icon: Search,
+    }))
+    const matchedNav = all.filter(
       item =>
         item.label.toLocaleLowerCase().includes(q) ||
         item.meta.toLocaleLowerCase().includes(q),
     )
-  }, [state?.courses, query])
+    return [searchAction, ...hitItems, ...matchedNav]
+  }, [state?.courses, query, liveHits])
 
   useEffect(() => {
     if (open) {
@@ -161,8 +213,8 @@ function CommandPalette({
                   setQuery(e.target.value)
                   setSelected(0)
                 }}
-                placeholder="搜索页面或课程名称…"
-                aria-label="搜索页面或课程"
+                placeholder="搜全学期课堂原话、页面或课程…"
+                aria-label="搜全学期课堂原话、页面或课程"
               />
               <kbd className="wb-kbd">Esc</kbd>
             </div>
@@ -395,11 +447,20 @@ function ShellInner({
               type="button"
               className="wb-cmd-trigger"
               onClick={() => setCommandOpen(true)}
-              aria-label="打开快速跳转"
+              aria-label="打开全学期搜索与快速跳转"
             >
               <Search size={14} aria-hidden="true" />
-              <span>跳转…</span>
+              <span>搜索…</span>
               <kbd className="wb-kbd">⌘K</kbd>
+            </button>
+
+            <button
+              type="button"
+              className="wb-mobile-search-btn"
+              onClick={() => onNavigate('#/search')}
+              aria-label="全学期搜索"
+            >
+              <Search size={17} aria-hidden="true" />
             </button>
 
             {topbarExtra}

@@ -6,6 +6,7 @@ import {AppShell} from '@/features/navigation/AppShell'
 import {TimetablePage} from '@/features/timetable/TimetablePage'
 import {CoursesPage} from '@/features/courses/CoursesPage'
 import {CoursePackPage} from '@/features/pack/CoursePackPage'
+import {SearchPage} from '@/features/search/SearchPage'
 import {LessonWorkspacePage} from '@/features/lesson-workspace/LessonWorkspacePage'
 import {AssistantPage} from '@/features/assistant/AssistantPage'
 import {TasksPage} from '@/features/tasks/TasksPage'
@@ -54,6 +55,7 @@ class AppErrorBoundary extends Component<
 
 const PAGE_TITLES: Record<string, string> = {
   timetable: '课程表',
+  search: '全学期搜索',
   assistant: '学习助手',
   courses: '本学期课程',
   pack: 'AI 资料包',
@@ -93,6 +95,8 @@ function RoutedApp() {
           </div>
         ) : route.page === 'timetable' ? (
           <TimetablePage onNavigate={navigate} />
+        ) : route.page === 'search' ? (
+          <SearchPage initialQuery={route.query} onNavigate={navigate} />
         ) : route.page === 'courses' ? (
           <CoursesPage onNavigate={navigate} />
         ) : route.page === 'pack' ? (

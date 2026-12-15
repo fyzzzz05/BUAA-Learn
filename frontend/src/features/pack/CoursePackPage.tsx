@@ -49,7 +49,11 @@ const MIME_BY_FORMAT: Record<PackFormat, string> = {
 }
 
 function deriveFormat(custom: CoursePackCustomConfig): PackFormat {
-  const hasText = custom.include_summary || custom.include_chapters || custom.include_transcript
+  const hasText =
+    custom.include_summary ||
+    custom.include_chapters ||
+    custom.include_transcript ||
+    custom.include_clues
   const hasPdf = custom.include_slides_pdf
   if (!hasText && hasPdf) return 'pdf'
   return 'zip'
@@ -350,7 +354,8 @@ export function CoursePackPage({
     config &&
       (config.custom.include_summary ||
         config.custom.include_chapters ||
-        config.custom.include_transcript),
+        config.custom.include_transcript ||
+        config.custom.include_clues),
   )
   const hasAnyContentSelected = Boolean(
     config && (hasTextSelected || config.custom.include_slides_pdf),
@@ -486,6 +491,7 @@ export function CoursePackPage({
                     ['include_summary', '智学摘要与关键词'],
                     ['include_chapters', '章节目录'],
                     ['include_transcript', '带时间戳课堂原文'],
+                    ['include_clues', '作业与考试线索'],
                     ['include_slides_pdf', '去重 PPT 课件（PDF）'],
                   ] as const
                 ).map(([key, label]) => (

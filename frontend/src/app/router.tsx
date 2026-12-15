@@ -2,6 +2,7 @@ import {useCallback, useEffect, useState} from 'react'
 
 export type RoutePage =
   | 'timetable'
+  | 'search'
   | 'assistant'
   | 'courses'
   | 'course'
@@ -17,6 +18,7 @@ export interface ParsedRoute {
   lessonId?: string
   scope?: string
   subTab?: string
+  query?: string
   replayRange?: {start: number; end: number} | null
   seekTime?: number | null
 }
@@ -37,6 +39,7 @@ export function parseHash(hash: string): ParsedRoute {
 
   const head = segments[0] || 'timetable'
   if (head === 'timetable') return {page: 'timetable'}
+  if (head === 'search') return {page: 'search', query: params.get('q') || undefined}
   if (head === 'courses') return {page: 'courses'}
   if (head === 'pack') return {page: 'pack', courseId: segments[1] || undefined}
   if (head === 'tasks') return {page: 'tasks'}
@@ -86,6 +89,11 @@ export function courseHref(courseId: string, lessonId?: string, seekTime?: numbe
 
 export function packHref(courseId?: string): string {
   return courseId ? `#/pack/${encodeURIComponent(courseId)}` : '#/pack'
+}
+
+export function searchHref(query?: string): string {
+  const q = (query || '').trim()
+  return q ? `#/search?q=${encodeURIComponent(q)}` : '#/search'
 }
 
 export function assistantHref(scope?: string, lessonId?: string, range?: {start: number; end: number} | null): string {

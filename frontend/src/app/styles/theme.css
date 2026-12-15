@@ -4127,6 +4127,505 @@ details[open] > summary .wb-tl-chevron {
   overflow-y: auto;
 }
 
+/* ═══ Global FTS5 Search & Transcript Clues (v0.4.1) ═══ */
+.wb-mobile-search-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  cursor: pointer;
+}
+.wb-mobile-search-btn:focus {
+  outline: none;
+}
+.wb-mobile-search-btn:focus-visible {
+  background: var(--wb-surface-2);
+}
+
+.wb-search-header-meta,
+.wb-tasks-header-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.wb-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+  margin-bottom: 12px;
+}
+.wb-search-bar-icon {
+  color: var(--wb-muted);
+  flex-shrink: 0;
+}
+.wb-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-ink);
+  font-size: 14.5px;
+  line-height: 1.5;
+  padding: 4px 0;
+  outline: none;
+}
+.wb-search-input:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.wb-search-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.wb-search-course-select {
+  width: 210px;
+  max-width: 100%;
+}
+.wb-search-dates {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wb-search-date-input {
+  height: 34px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  width: 132px;
+}
+.wb-search-date-sep {
+  color: var(--wb-muted);
+  font-size: 12px;
+}
+
+.wb-search-coverage,
+.wb-clues-coverage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--wb-surface-2);
+  color: var(--wb-muted);
+  font-size: 12.5px;
+  margin-bottom: 14px;
+}
+.wb-clues-coverage {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+.wb-search-coverage-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.wb-search-coverage-stat strong,
+.wb-clues-coverage strong {
+  color: var(--wb-ink);
+  font-weight: 600;
+}
+.wb-search-coverage-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--wb-brand);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 3px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.wb-search-coverage-toggle:hover,
+.wb-search-coverage-toggle:focus-visible {
+  background: var(--wb-brand-soft);
+}
+.wb-search-coverage-toggle:focus {
+  outline: none;
+}
+
+.wb-search-unfetched-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+.wb-search-unfetched-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+.wb-search-unfetched-chip:hover,
+.wb-search-unfetched-chip:focus-visible {
+  background: var(--wb-brand-soft);
+  color: var(--wb-brand);
+}
+.wb-search-unfetched-chip:focus {
+  outline: none;
+}
+
+.wb-search-idle {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-top: 4px;
+}
+.wb-search-chip-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wb-search-chip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.wb-search-chip-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--wb-muted);
+}
+.wb-search-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.wb-search-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  font-size: 13px;
+  cursor: pointer;
+}
+.wb-search-chip.is-removable {
+  padding: 0 6px 0 0;
+  cursor: default;
+}
+.wb-search-chip-main {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  padding: 5px 6px 5px 11px;
+  cursor: pointer;
+}
+.wb-search-chip-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--wb-muted);
+  cursor: pointer;
+}
+.wb-search-chip:hover:not(.is-removable),
+.wb-search-chip-main:hover,
+.wb-search-chip:focus-visible,
+.wb-search-chip-main:focus-visible {
+  background: var(--wb-surface-2);
+}
+.wb-search-chip-del:hover,
+.wb-search-chip-del:focus-visible {
+  background: var(--wb-surface-2);
+  color: var(--wb-ink);
+}
+.wb-search-chip:focus,
+.wb-search-chip-main:focus,
+.wb-search-chip-del:focus {
+  outline: none;
+}
+.wb-search-chip small {
+  color: var(--wb-muted);
+  font-size: 11px;
+}
+
+.wb-search-results,
+.wb-clues-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wb-search-result-meta {
+  font-size: 12.5px;
+  color: var(--wb-muted);
+}
+.wb-search-result-meta strong {
+  color: var(--wb-ink);
+}
+
+.wb-search-hit,
+.wb-clue-card {
+  display: flex;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+}
+.wb-clue-card {
+  flex-direction: column;
+  gap: 9px;
+}
+.wb-search-hit-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wb-search-hit-head,
+.wb-clue-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 12.5px;
+}
+.wb-search-hit-course {
+  font-weight: 600;
+  color: var(--wb-ink);
+}
+.wb-search-hit-sep,
+.wb-search-hit-lesson,
+.wb-search-hit-date {
+  color: var(--wb-muted);
+}
+.wb-search-hit-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--wb-font-mono);
+  font-size: 11.5px;
+  color: var(--wb-brand);
+  background: var(--wb-brand-soft);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.wb-search-hit-excerpt {
+  font-size: 14px;
+  line-height: 1.72;
+  color: var(--wb-ink);
+}
+.wb-search-hit-ctx {
+  color: var(--wb-muted);
+  font-size: 13px;
+}
+.wb-search-mark {
+  background: #fef08a;
+  color: #17202a;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.wb-search-hit-actions,
+.wb-clue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.wb-search-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--wb-surface-2);
+  color: var(--wb-ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.wb-search-action:hover,
+.wb-search-action:focus-visible {
+  background: var(--wb-brand-soft);
+  color: var(--wb-brand);
+}
+.wb-search-action:focus {
+  outline: none;
+}
+.wb-search-action.is-primary {
+  background: var(--wb-brand-soft);
+  color: var(--wb-brand);
+}
+.wb-search-action.is-active {
+  background: var(--wb-amber-soft);
+  color: var(--wb-amber);
+}
+.wb-search-action.is-danger:hover {
+  background: var(--wb-red-soft, #fee2e2);
+  color: var(--wb-red, #b91c1c);
+}
+.wb-search-action:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.wb-search-hit-thumb {
+  position: relative;
+  flex-shrink: 0;
+  width: 148px;
+  height: 88px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface-2);
+  padding: 0;
+  cursor: pointer;
+}
+.wb-search-hit-thumb:focus {
+  outline: none;
+}
+.wb-search-hit-thumb:focus-visible {
+  opacity: 0.85;
+}
+.wb-search-hit-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.wb-search-hit-thumb span {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fff;
+  font-family: var(--wb-font-mono);
+  font-size: 10.5px;
+}
+
+.wb-clues-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.wb-clues-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.wb-clues-kind-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wb-clue-kind-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--wb-surface-2);
+  color: var(--wb-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.wb-clue-kind-pill.is-active {
+  background: var(--wb-brand-soft);
+  color: var(--wb-brand);
+  font-weight: 600;
+}
+.wb-clue-kind-pill:hover,
+.wb-clue-kind-pill:focus-visible {
+  background: var(--wb-brand-soft);
+  color: var(--wb-brand);
+}
+.wb-clue-kind-pill:focus {
+  outline: none;
+}
+.wb-clue-kind-pill small {
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.wb-clue-quote {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--wb-ink);
+}
+.wb-clue-context {
+  padding: 8px 11px;
+  border-left: 2px solid var(--wb-border);
+  color: var(--wb-muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wb-clue-context p {
+  margin: 0;
+}
+.wb-clue-due {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--wb-brand-soft);
+  color: var(--wb-brand);
+  font-weight: 500;
+}
+.wb-clue-due.is-ambiguous {
+  background: var(--wb-amber-soft);
+  color: var(--wb-amber);
+}
+.wb-clue-converted {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: var(--wb-green-soft, #dcfce7);
+  color: var(--wb-green, #15803d);
+  font-size: 12px;
+  font-weight: 500;
+}
+
 /* ═══ Mobile Tab Bar, Drawer Backdrop & Video Fallback (YUZ-23) ═══ */
 .wb-mobile-tabbar,
 .wb-mobile-drawer-backdrop {
@@ -4216,11 +4715,20 @@ details[open] > summary .wb-tl-chevron {
     display: none;
   }
   .wb-cmd-trigger {
-    padding: 6px 8px;
-  }
-  .wb-cmd-trigger span,
-  .wb-cmd-trigger kbd {
     display: none;
+  }
+  .wb-mobile-search-btn {
+    display: inline-flex;
+  }
+  .wb-search-hit {
+    flex-direction: column;
+  }
+  .wb-search-hit-thumb {
+    width: 100%;
+    height: 140px;
+  }
+  .wb-search-course-select {
+    width: 100%;
   }
   .wb-mobile-drawer-backdrop {
     display: block;

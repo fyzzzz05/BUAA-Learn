@@ -658,3 +658,136 @@ export interface CoursePackRunState {
   result: CoursePackExportResult | null
   error: string | null
 }
+
+// ── v0.4.1 Global FTS5 Search & Bookmarks (YUZ-16) ──────────────────────────
+export type SearchMaterialType = 'transcript' | 'summary' | 'note'
+
+export interface SearchNearbySlide {
+  id: string
+  start: number
+  url: string
+}
+
+export interface SearchHit {
+  id: string
+  course_id: string
+  course_name: string
+  lesson_id: string
+  lesson_title: string
+  lesson_date: string
+  material_type: SearchMaterialType
+  start: number | null
+  end: number | null
+  text: string
+  context_before: string
+  context_after: string
+  matched_terms: string[]
+  has_recording: boolean
+  has_slides: boolean
+  nearby_slide: SearchNearbySlide | null
+  bookmarked: boolean
+}
+
+export interface SearchUnfetchedCourse {
+  course_id: string
+  course_name: string
+  total_lessons: number
+  indexed_lessons: number
+}
+
+export interface SearchCoverage {
+  total_courses: number
+  indexed_courses: number
+  total_lessons: number
+  indexed_lessons: number
+  unfetched_lessons: number
+  unfetched_courses: SearchUnfetchedCourse[]
+  indexed_segments: number
+  indexed_summaries: number
+  indexed_notes: number
+}
+
+export interface SearchFrequentItem {
+  query: string
+  count: number
+}
+
+export interface SearchResponse {
+  query: string
+  total: number
+  hits: SearchHit[]
+  coverage: SearchCoverage
+  history: string[]
+  frequent: SearchFrequentItem[]
+}
+
+export interface BookmarkItem {
+  id: string
+  course_id: string
+  course_name: string
+  lesson_id: string
+  lesson_title: string
+  lesson_date: string
+  material_type: SearchMaterialType
+  start: number | null
+  end: number | null
+  text: string
+  context_before?: string
+  context_after?: string
+  nearby_slide?: SearchNearbySlide | null
+  created_at?: string
+}
+
+// ── v0.4.1 Transcript Clues (YUZ-17) ────────────────────────────────────────
+export type ClueKind = 'homework' | 'exam' | 'schedule' | 'grading' | 'emphasis'
+export type ClueStatus = 'pending' | 'confirmed' | 'ignored'
+
+export interface ClueOccurrence {
+  start: number
+  end: number
+}
+
+export interface ClueItem {
+  id: string
+  course_id: string
+  course_name: string
+  lesson_id: string
+  lesson_title: string
+  lesson_date: string
+  kind: ClueKind
+  kind_label: string
+  quote: string
+  context_before: string
+  context_after: string
+  start: number
+  end: number
+  due_hint: string | null
+  date_ambiguous: boolean
+  updates_previous?: boolean
+  mention_count: number
+  occurrences: ClueOccurrence[]
+  status: ClueStatus
+  bookmarked: boolean
+  task_id: string | null
+  has_recording: boolean
+}
+
+export interface ClueCounts {
+  pending: number
+  confirmed: number
+  ignored: number
+  bookmarked: number
+  by_kind: Record<ClueKind, number>
+}
+
+export interface ClueCoverage {
+  total_lessons: number
+  scanned_lessons: number
+  unfetched_lessons: number
+}
+
+export interface CluesResponse {
+  clues: ClueItem[]
+  counts: ClueCounts
+  coverage: ClueCoverage
+}
