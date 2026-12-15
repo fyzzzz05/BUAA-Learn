@@ -14,6 +14,7 @@ import {
   Package,
   Search,
   Settings2,
+  Sun,
   Timer,
 } from 'lucide-react'
 import {
@@ -40,6 +41,7 @@ import {formatClock} from '@/shared/lib/format'
 import {ToastViewport} from '@/shared/ui/workbench'
 
 const MAIN_NAV = [
+  {id: 'today', href: '#/today', label: '今日', icon: Sun},
   {id: 'timetable', href: '#/timetable', label: '课程表', icon: CalendarDays},
   {id: 'courses', href: '#/courses', label: '本学期课程', icon: Library},
   {id: 'search', href: '#/search', label: '全学期搜索', icon: Search},
@@ -50,10 +52,10 @@ const MAIN_NAV = [
 ] as const
 
 const MOBILE_TAB_NAV = [
+  {id: 'today', href: '#/today', label: '今日', icon: Sun},
   {id: 'timetable', href: '#/timetable', label: '课表', icon: CalendarDays},
-  {id: 'courses', href: '#/courses', label: '课程', icon: Library},
   {id: 'pack', href: '#/pack', label: '资料包', icon: Package},
-  {id: 'assistant', href: '#/assistant', label: '助手', icon: MessageCircle},
+  {id: 'tasks', href: '#/tasks', label: '事项', icon: NotebookPen},
 ] as const
 
 const BOTTOM_NAV = [

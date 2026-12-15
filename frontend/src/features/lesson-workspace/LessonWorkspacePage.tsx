@@ -156,6 +156,23 @@ export function LessonWorkspacePage({
     })
   }, [lessonId, initialTime, lessonData])
 
+  // Persist reading/playback position for TodayPage "继续阅读"
+  const progressSeconds = inspector?.startTime ?? initialTime ?? 0
+  useEffect(() => {
+    if (!courseId || !lessonId || !lessonData) return
+    const timer = window.setTimeout(() => {
+      void api('/today/progress', {
+        method: 'PUT',
+        body: JSON.stringify({
+          course_id: courseId,
+          lesson_id: lessonId,
+          position_seconds: Math.max(0, Number(progressSeconds) || 0),
+        }),
+      }).catch(() => undefined)
+    }, 1200)
+    return () => window.clearTimeout(timer)
+  }, [courseId, lessonId, lessonData, progressSeconds])
+
   // Refresh lesson automatically when an active job for this lesson completes
   const activeJobCount = (state?.jobs ?? []).filter(
     j => j.status === 'queued' || j.status === 'running',

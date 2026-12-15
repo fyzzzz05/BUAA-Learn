@@ -24,6 +24,8 @@ export function AutomationsPage() {
   const [query, setQuery] = useState('')
   const [enabledOnly, setEnabledOnly] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [backfilling, setBackfilling] = useState(false)
+  const [runningDue, setRunningDue] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
 
   const courses = state?.courses ?? []
@@ -132,21 +134,80 @@ export function AutomationsPage() {
     )
   }
 
+  const enabledIds = courses.filter(c => selected(c.id).enabled).map(c => c.id)
+
+  async function handleBackfill() {
+    if (enabledIds.length === 0) return
+    setBackfilling(true)
+    try {
+      const res = await api<{queued: string[]; skipped: string[]}>('/automations/backfill', {
+        method: 'POST',
+        body: JSON.stringify({course_ids: enabledIds}),
+      })
+      notify(
+        res.queued.length > 0
+          ? `已开始补齐 ${res.queued.length} 门关注课程的历史课次`
+          : '关注课程当前已在获取中或无待补齐课次',
+        'success',
+      )
+      await refresh()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '补齐历史课次失败', 'danger')
+    } finally {
+      setBackfilling(false)
+    }
+  }
+
+  async function handleRunDue() {
+    setRunningDue(true)
+    try {
+      await api('/automations/run-due', {method: 'POST'})
+      notify('已检查到期关注的课程更新', 'success')
+      await refresh()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '检查更新失败', 'danger')
+    } finally {
+      setRunningDue(false)
+    }
+  }
+
   return (
     <div className="wb-page wb-auto-page">
       <PageHeader
         title="课程自动化"
         meta={<StatusBadge tone="blue">已开启 {enabledCount} 门</StatusBadge>}
         actions={
-          <button
-            type="button"
-            className="wb-btn wb-btn-secondary"
-            disabled={!state?.auth.logged_in}
-            onClick={() => void enqueueAction('/timetable/sync', '正在同步最新课表…')}
-          >
-            <RefreshCw size={14} aria-hidden="true" />
-            <span>同步课表</span>
-          </button>
+          <div className="wb-inline-actions">
+            {enabledIds.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-secondary"
+                  disabled={!state?.auth.logged_in || backfilling || dirtyIds.length > 0}
+                  onClick={() => void handleBackfill()}
+                >
+                  <span>{backfilling ? '正在排队…' : '补齐历史课次'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-secondary"
+                  disabled={!state?.auth.logged_in || runningDue}
+                  onClick={() => void handleRunDue()}
+                >
+                  <span>{runningDue ? '检查中…' : '立即检查更新'}</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="wb-btn wb-btn-secondary"
+              disabled={!state?.auth.logged_in}
+              onClick={() => void enqueueAction('/timetable/sync', '正在同步最新课表…')}
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              <span>同步课表</span>
+            </button>
+          </div>
         }
       />
 

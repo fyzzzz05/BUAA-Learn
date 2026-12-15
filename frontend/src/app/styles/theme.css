@@ -4754,6 +4754,206 @@ details[open] > summary .wb-tl-chevron {
   font-weight: 500;
 }
 
+/* ═══ Today Page & Daily Preferences (v0.4.2) ═══ */
+.wb-today-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.wb-today-date {
+  font-size: 13px;
+  color: var(--wb-muted);
+}
+.wb-today-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.wb-today-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border-radius: 13px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+}
+.wb-today-span-2 {
+  grid-column: span 2;
+}
+.wb-today-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.wb-today-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--wb-ink);
+}
+.wb-today-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  background: transparent;
+  color: var(--wb-brand);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 3px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.wb-today-link:hover,
+.wb-today-link:focus-visible {
+  background: var(--wb-brand-soft);
+}
+.wb-today-link:focus {
+  outline: none;
+}
+.wb-today-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wb-today-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  width: 100%;
+  color: var(--wb-ink);
+}
+.wb-today-row.is-clickable {
+  cursor: pointer;
+}
+.wb-today-row.is-clickable:hover,
+.wb-today-row.is-clickable:focus-visible {
+  background: var(--wb-surface-2);
+}
+.wb-today-row:focus {
+  outline: none;
+}
+.wb-today-row.is-ongoing {
+  background: var(--wb-brand-soft);
+}
+.wb-today-time {
+  font-family: var(--wb-font-mono);
+  font-size: 12px;
+  color: var(--wb-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.wb-today-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.wb-today-main strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--wb-ink);
+}
+.wb-today-main small {
+  font-size: 12px;
+  color: var(--wb-muted);
+}
+.wb-today-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.wb-today-brief {
+  font-size: 13px;
+  color: var(--wb-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.wb-today-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: transparent;
+  flex-shrink: 0;
+}
+.wb-today-dot.is-unread {
+  background: var(--wb-brand);
+}
+.wb-today-muted {
+  font-size: 13px;
+  color: var(--wb-muted);
+  padding: 6px 2px;
+}
+
+.wb-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--wb-border-soft);
+}
+.wb-pref-row:last-child {
+  border-bottom: 0;
+}
+.wb-pref-row.is-compact {
+  padding: 7px 10px;
+  border-bottom: 0;
+  border-radius: 8px;
+  background: var(--wb-surface-2);
+  font-size: 13px;
+}
+.wb-pref-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wb-pref-info strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--wb-ink);
+}
+.wb-pref-info small {
+  font-size: 12px;
+  color: var(--wb-muted);
+}
+.wb-pref-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 0 12px;
+  border-bottom: 1px solid var(--wb-border-soft);
+}
+.wb-pref-quiet-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 900px) {
+  .wb-today-grid,
+  .wb-pref-grid {
+    grid-template-columns: 1fr;
+  }
+  .wb-today-span-2 {
+    grid-column: span 1;
+  }
+}
+
 /* ═══ Mobile Tab Bar, Drawer Backdrop & Video Fallback (YUZ-23) ═══ */
 .wb-mobile-tabbar,
 .wb-mobile-drawer-backdrop {

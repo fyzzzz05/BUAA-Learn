@@ -3,6 +3,7 @@ import {AlertTriangle} from 'lucide-react'
 import {AppProvider, useApp} from './store'
 import {useRoute} from './router'
 import {AppShell} from '@/features/navigation/AppShell'
+import {TodayPage} from '@/features/today/TodayPage'
 import {TimetablePage} from '@/features/timetable/TimetablePage'
 import {CoursesPage} from '@/features/courses/CoursesPage'
 import {CoursePackPage} from '@/features/pack/CoursePackPage'
@@ -54,6 +55,7 @@ class AppErrorBoundary extends Component<
 }
 
 const PAGE_TITLES: Record<string, string> = {
+  today: '今日',
   timetable: '课程表',
   search: '全学期搜索',
   assistant: '学习助手',
@@ -93,6 +95,8 @@ function RoutedApp() {
               }
             />
           </div>
+        ) : route.page === 'today' ? (
+          <TodayPage onNavigate={navigate} />
         ) : route.page === 'timetable' ? (
           <TimetablePage onNavigate={navigate} />
         ) : route.page === 'search' ? (

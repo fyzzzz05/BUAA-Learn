@@ -791,3 +791,108 @@ export interface CluesResponse {
   counts: ClueCounts
   coverage: ClueCoverage
 }
+
+// ── v0.4.2 Daily Assistant & Notifications (YUZ-18/19/20) ───────────────────
+export interface TodayClassItem {
+  course_id: string
+  name: string
+  time: string
+  room?: string
+  teachers?: string
+  status: 'upcoming' | 'ongoing' | 'finished'
+}
+
+export interface NextClassItem {
+  course_id: string
+  name: string
+  date: string
+  time: string
+  room?: string
+  is_today: boolean
+}
+
+export interface RecentReplayItem {
+  course_id: string
+  course_name: string
+  lesson_id: string
+  title: string
+  date: string
+  has_materials: boolean
+  has_summary: boolean
+  brief?: string
+  unread: boolean
+  updated_at?: string
+}
+
+export interface ReadingProgressItem {
+  course_id: string
+  course_name: string
+  lesson_id: string
+  lesson_title: string
+  position_seconds: number
+  scroll_ratio?: number
+  updated_at: string
+}
+
+export interface PackUpdateHint {
+  course_id: string
+  course_name: string
+  new_lessons: number
+  updated_lessons: number
+  last_exported_at?: string
+}
+
+export interface TodayResponse {
+  date: string
+  weekday: string
+  is_free_day: boolean
+  today_classes: TodayClassItem[]
+  next_class: NextClassItem | null
+  recent_replays: RecentReplayItem[]
+  pending_clues: ClueItem[]
+  upcoming_tasks: TaskItem[]
+  continue_reading: ReadingProgressItem[]
+  pack_updates: PackUpdateHint[]
+  unread_notifications_count: number
+  auth_warning: 'login_expired' | 'offline' | null
+}
+
+export interface NotificationCategories {
+  daily_digest: boolean
+  materials_ready: boolean
+  important_clues: boolean
+  confirmed_deadlines: boolean
+  login_expired: boolean
+}
+
+export interface QuietHoursConfig {
+  enabled: boolean
+  start: string
+  end: string
+}
+
+export interface DailyPreferences {
+  enabled: boolean
+  categories: NotificationCategories
+  quiet_hours: QuietHoursConfig
+  desktop_background_resident: boolean
+  desktop_autostart: boolean
+}
+
+export interface NotificationItem {
+  id: string
+  category: keyof NotificationCategories | string
+  title: string
+  body: string
+  href: string
+  unread: boolean
+  created_at: string
+  coalesced_count?: number
+  deliver_system?: boolean
+}
+
+export interface NotificationsResponse {
+  notifications: NotificationItem[]
+  unread_count: number
+  preferences: DailyPreferences
+}

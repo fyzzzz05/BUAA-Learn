@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useState} from 'react'
 
 export type RoutePage =
+  | 'today'
   | 'timetable'
   | 'search'
   | 'assistant'
@@ -37,7 +38,8 @@ export function parseHash(hash: string): ParsedRoute {
   const segments = pathPart.split('/').filter(Boolean).map(safeDecode)
   const params = new URLSearchParams(queryPart)
 
-  const head = segments[0] || 'timetable'
+  const head = segments[0] || 'today'
+  if (head === 'today') return {page: 'today'}
   if (head === 'timetable') return {page: 'timetable'}
   if (head === 'search') return {page: 'search', query: params.get('q') || undefined}
   if (head === 'courses') return {page: 'courses'}

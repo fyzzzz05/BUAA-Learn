@@ -1,8 +1,36 @@
-import {useEffect, useState} from 'react'
-import {AlertTriangle, Bug, Check, Copy, Download, ExternalLink, FileText, FolderOpen, RefreshCw} from 'lucide-react'
+import {useCallback, useEffect, useState} from 'react'
+import {AlertTriangle, Bell, Bug, Check, Copy, Download, ExternalLink, FileText, FolderOpen, RefreshCw} from 'lucide-react'
 import {api} from '@/app/api'
 import {useApp} from '@/app/store'
+import type {DailyPreferences, NotificationCategories} from '@/app/types'
+import {Switch} from '@/shared/ui/switch'
 import {PageHeader, SkeletonBlock, StatusBadge} from '@/shared/ui/workbench'
+
+const DEFAULT_PREFS: DailyPreferences = {
+  enabled: true,
+  categories: {
+    daily_digest: true,
+    materials_ready: true,
+    important_clues: true,
+    confirmed_deadlines: true,
+    login_expired: true,
+  },
+  quiet_hours: {
+    enabled: true,
+    start: '23:00',
+    end: '07:30',
+  },
+  desktop_background_resident: false,
+  desktop_autostart: false,
+}
+
+const NOTIF_CATEGORY_LABELS: [keyof NotificationCategories, string][] = [
+  ['daily_digest', '每日汇总'],
+  ['materials_ready', '新材料与智学摘要就绪'],
+  ['important_clues', '待核对课堂线索'],
+  ['confirmed_deadlines', '已确认临期作业'],
+  ['login_expired', '登录状态失效'],
+]
 
 interface DesktopUpdateState {
   version: string
@@ -191,6 +219,33 @@ export function SettingsPage() {
   const [saving, setSaving] = useState(false)
   const [initialized, setInitialized] = useState(false)
   const [copiedDiag, setCopiedDiag] = useState(false)
+  const [prefs, setPrefs] = useState<DailyPreferences>(DEFAULT_PREFS)
+  const [savingPrefs, setSavingPrefs] = useState(false)
+
+  useEffect(() => {
+    void api<DailyPreferences>('/notifications/settings')
+      .then(res => setPrefs(res))
+      .catch(() => undefined)
+  }, [])
+
+  const updatePrefs = useCallback(
+    async (next: DailyPreferences) => {
+      setPrefs(next)
+      setSavingPrefs(true)
+      try {
+        const saved = await api<DailyPreferences>('/notifications/settings', {
+          method: 'PUT',
+          body: JSON.stringify(next),
+        })
+        setPrefs(saved)
+      } catch (err) {
+        notify(err instanceof Error ? err.message : '保存通知设置失败', 'danger')
+      } finally {
+        setSavingPrefs(false)
+      }
+    },
+    [notify],
+  )
 
   useEffect(() => {
     if (state?.model && !initialized) {
@@ -347,6 +402,128 @@ export function SettingsPage() {
               </button>
             </div>
           </form>
+        </section>
+
+        <section className="wb-settings-card" aria-labelledby="daily-notif-heading">
+          <div className="wb-settings-card-head">
+            <h2 id="daily-notif-heading">通知与后台更新</h2>
+            <StatusBadge tone={prefs.enabled ? 'green' : 'neutral'}>
+              {prefs.enabled ? '已开启' : '已关闭系统提醒'}
+            </StatusBadge>
+          </div>
+          <div className="wb-settings-card-body">
+            <div className="wb-pref-row">
+              <div className="wb-pref-info">
+                <strong>接收课堂更新提醒</strong>
+                <small>关闭后仍可在「今日」首页查看合并后的更新列表</small>
+              </div>
+              <Switch
+                checked={prefs.enabled}
+                disabled={savingPrefs}
+                onCheckedChange={v => void updatePrefs({...prefs, enabled: Boolean(v)})}
+                aria-label="接收课堂更新提醒"
+              />
+            </div>
+
+            {prefs.enabled && (
+              <div className="wb-pref-grid">
+                {NOTIF_CATEGORY_LABELS.map(([key, label]) => (
+                  <div key={key} className="wb-pref-row is-compact">
+                    <span>{label}</span>
+                    <Switch
+                      checked={prefs.categories[key]}
+                      disabled={savingPrefs}
+                      onCheckedChange={v =>
+                        void updatePrefs({
+                          ...prefs,
+                          categories: {...prefs.categories, [key]: Boolean(v)},
+                        })
+                      }
+                      aria-label={label}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="wb-pref-row">
+              <div className="wb-pref-info">
+                <strong>免打扰时段</strong>
+                <small>免打扰期间不弹系统通知，仅静默汇总</small>
+              </div>
+              <div className="wb-pref-quiet-controls">
+                <input
+                  type="time"
+                  className="wb-search-date-input"
+                  style={{width: 96}}
+                  value={prefs.quiet_hours.start}
+                  disabled={!prefs.quiet_hours.enabled || savingPrefs}
+                  onChange={e =>
+                    void updatePrefs({
+                      ...prefs,
+                      quiet_hours: {...prefs.quiet_hours, start: e.target.value},
+                    })
+                  }
+                  aria-label="免打扰开始时间"
+                />
+                <span>–</span>
+                <input
+                  type="time"
+                  className="wb-search-date-input"
+                  style={{width: 96}}
+                  value={prefs.quiet_hours.end}
+                  disabled={!prefs.quiet_hours.enabled || savingPrefs}
+                  onChange={e =>
+                    void updatePrefs({
+                      ...prefs,
+                      quiet_hours: {...prefs.quiet_hours, end: e.target.value},
+                    })
+                  }
+                  aria-label="免打扰结束时间"
+                />
+                <Switch
+                  checked={prefs.quiet_hours.enabled}
+                  disabled={savingPrefs}
+                  onCheckedChange={v =>
+                    void updatePrefs({
+                      ...prefs,
+                      quiet_hours: {...prefs.quiet_hours, enabled: Boolean(v)},
+                    })
+                  }
+                  aria-label="开启免打扰时段"
+                />
+              </div>
+            </div>
+
+            <div className="wb-pref-row">
+              <div className="wb-pref-info">
+                <strong>桌面端关闭窗口时保持后台驻留</strong>
+                <small>关闭主窗口后继续定时拉取已关注课程；关闭此项则关闭窗口直接退出</small>
+              </div>
+              <Switch
+                checked={prefs.desktop_background_resident}
+                disabled={savingPrefs}
+                onCheckedChange={v =>
+                  void updatePrefs({...prefs, desktop_background_resident: Boolean(v)})
+                }
+                aria-label="桌面端后台驻留"
+              />
+            </div>
+
+            <div className="wb-pref-row">
+              <div className="wb-pref-info">
+                <strong>开机自动启动（桌面端）</strong>
+              </div>
+              <Switch
+                checked={prefs.desktop_autostart}
+                disabled={savingPrefs}
+                onCheckedChange={v =>
+                  void updatePrefs({...prefs, desktop_autostart: Boolean(v)})
+                }
+                aria-label="开机自动启动"
+              />
+            </div>
+          </div>
         </section>
 
         {desktop && <DesktopPanel desktop={desktop} />}
