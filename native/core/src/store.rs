@@ -372,6 +372,18 @@ impl Store {
         kind: RecordKind,
         id: &str,
     ) -> Result<Option<Value>, StoreError> {
+        let body = self.raw_record(owner, kind, id)?;
+        body.map(|body| serde_json::from_str(&body).map_err(StoreError::from))
+            .transpose()
+    }
+
+    /// Search can hash the stored JSON before decoding large unchanged snapshots.
+    pub(crate) fn raw_record(
+        &self,
+        owner: &str,
+        kind: RecordKind,
+        id: &str,
+    ) -> Result<Option<String>, StoreError> {
         if owner.trim().is_empty() || id.trim().is_empty() {
             return Err(StoreError::InvalidIdentifier);
         }
@@ -383,8 +395,7 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        body.map(|body| serde_json::from_str(&body).map_err(StoreError::from))
-            .transpose()
+        Ok(body)
     }
 
     pub fn list(&self, owner: &str, kind: RecordKind) -> Result<Vec<Value>, StoreError> {

@@ -1,5 +1,7 @@
 #[path = "pack_service.rs"]
 pub(crate) mod pack_service;
+#[path = "search_service.rs"]
+mod search_service;
 use crate::auth::{AuthManager, Work};
 // Authenticated loopback server. No WebView or Tauri runtime is needed to run it.
 use axum::{
@@ -120,6 +122,19 @@ pub async fn start_bridge(
         pack_runs: Mutex::new(HashMap::new()),
     });
     let app = Router::new()
+        .route("/api/search", get(search_service::search))
+        .route(
+            "/api/search/history",
+            axum::routing::delete(search_service::clear),
+        )
+        .route(
+            "/api/bookmarks",
+            get(search_service::list).post(search_service::save),
+        )
+        .route(
+            "/api/bookmarks/{id}",
+            axum::routing::delete(search_service::remove),
+        )
         .route("/api/desktop/health", get(health))
         .route("/api/state", get(app_state))
         .route(
@@ -938,6 +953,71 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn local_search_history_and_bookmarks() {
+        let s = Server::start(true).await;
+        async fn change(s: &Server, path: &str, item: Option<&Value>, status: u16) -> Value {
+            let req = if let Some(v) = item {
+                s.request(Method::POST, path).json(v)
+            } else {
+                s.request(Method::DELETE, path)
+            };
+            let r = req.header("X-BUAA-Local", "1").send().await.unwrap();
+            assert_eq!(r.status(), status);
+            r.json().await.unwrap()
+        }
+        let blank = s.get("/api/search").await;
+        assert_eq!(blank["coverage"]["total_lessons"], 2);
+        assert_eq!(blank["hits"], json!([]));
+        s.get("/api/search?q=no&record_history=false").await;
+        s.get("/api/search?q=笔记").await;
+        s.get("/api/search?q=missing").await;
+        let r = s.get("/api/search?q=笔记").await;
+        assert_eq!(r["history"], json!(["笔记", "missing"]));
+        assert_eq!(r["frequent"][0], json!({"query":"笔记","count":2}));
+        let hit = &r["hits"][0];
+        assert_eq!(hit["bookmarked"], false);
+        change(&s, "/api/bookmarks", Some(&json!({})), 400).await;
+        for _ in 0..2 {
+            assert_eq!(
+                change(&s, "/api/bookmarks", Some(hit), 200).await["bookmarked"],
+                true
+            );
+        }
+        assert_eq!(
+            s.get("/api/bookmarks").await["bookmarks"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            s.get("/api/search?q=笔记").await["hits"][0]["bookmarked"],
+            true
+        );
+        let db = Store::open(&s.dir.path().join("test.sqlite3")).unwrap();
+        db.set_setting("profile", &json!({"owner":"b"})).unwrap();
+        assert_eq!(s.get("/api/bookmarks").await["bookmarks"], json!([]));
+        assert_eq!(s.get("/api/search").await["history"], json!([]));
+        db.set_setting("profile", &json!({"owner":"a"})).unwrap();
+        change(
+            &s,
+            &format!("/api/bookmarks/{}", hit["id"].as_str().unwrap()),
+            None,
+            200,
+        )
+        .await;
+        assert_eq!(s.get("/api/bookmarks").await["bookmarks"], json!([]));
+        assert_eq!(
+            change(&s, "/api/search/history?q=笔记", None, 200).await["history"],
+            json!(["missing"])
+        );
+        assert_eq!(
+            change(&s, "/api/search/history", None, 200).await,
+            json!({"history":[],"frequent":[]})
+        );
+    }
+
     fn security(response: &reqwest::Response) {
         let h = response.headers();
         assert_eq!(h[header::CACHE_CONTROL], "no-store");
@@ -1050,6 +1130,11 @@ mod tests {
         assert_eq!(s.get("/api/state").await["auth"]["logged_in"], false);
         assert_eq!(s.get("/api/desktop/health").await["status"], "ready");
         for request in [
+            s.request(Method::GET, "/api/search"),
+            s.request(Method::DELETE, "/api/search/history"),
+            s.request(Method::GET, "/api/bookmarks"),
+            s.request(Method::POST, "/api/bookmarks"),
+            s.request(Method::DELETE, "/api/bookmarks/x"),
             s.request(Method::GET, "/api/courses/c"),
             s.request(Method::GET, "/api/lessons/1"),
             s.request(Method::GET, "/api/assistant"),
