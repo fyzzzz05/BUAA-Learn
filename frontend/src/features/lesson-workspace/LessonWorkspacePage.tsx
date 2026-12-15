@@ -150,10 +150,12 @@ export function LessonWorkspacePage({
     if (appliedSeekRef.current === key) return
     appliedSeekRef.current = key
     const segments = lessonData.materials?.segments ?? []
-    const closest =
-      segments.find(s => s.start <= initialTime && s.end >= initialTime) ??
-      segments.find(s => s.start >= initialTime - 5) ??
-      segments[segments.length - 1]
+    let closest = segments.find(s => s.start - 0.5 <= initialTime && s.end + 0.5 >= initialTime)
+    if (!closest && segments.length > 0) {
+      closest = segments.reduce((best, cur) =>
+        Math.abs(cur.start - initialTime) < Math.abs(best.start - initialTime) ? cur : best,
+      )
+    }
     setActiveTab('transcript')
     setTranscriptQuery('')
     setTargetSeekTime(initialTime)
@@ -645,7 +647,7 @@ export function LessonWorkspacePage({
               </div>
             </header>
 
-            <div className="wb-stage-scroll">
+            <div className={`wb-stage-scroll ${activeTab === 'transcript' ? 'is-transcript-split' : ''}`}>
               {/* Tab 1: Lecture Timeline (supports both Local AI Timeline & Zhixue BUAA Smart Brief) */}
               {activeTab === 'timeline' && (
                 <div className="wb-timeline-pane">
