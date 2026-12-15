@@ -1,4 +1,4 @@
-import {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react'
+import {memo, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {AnimatePresence, motion} from 'motion/react'
 import {
   AlertTriangle,
@@ -38,6 +38,7 @@ import {
   SkeletonBlock,
   StatusBadge,
 } from '@/shared/ui/workbench'
+import {bindCompanionAudio} from './companionAudio'
 import {TranscriptView} from './TranscriptView'
 
 type LessonTab = 'timeline' | 'video' | 'transcript' | 'slides' | 'findings'
@@ -52,11 +53,71 @@ interface SourceInspectorState {
 
 const SLIDES_BATCH = 32
 
-function syncCaptionTrackMode(el: HTMLVideoElement | null, enabled: boolean) {
-  if (!el || !el.textTracks) return
-  for (let i = 0; i < el.textTracks.length; i += 1) {
-    el.textTracks[i].mode = enabled ? 'showing' : 'hidden'
-  }
+function ReplayVideo({
+  videoRef,
+  src,
+  companionUrl,
+  subtitleTrackUrl,
+  captionsEnabled = true,
+  seekTime,
+  playOnSeek,
+  onPlaybackError,
+}: {
+  videoRef: RefObject<HTMLVideoElement | null>
+  src: string
+  companionUrl?: string
+  subtitleTrackUrl: string
+  captionsEnabled?: boolean
+  seekTime?: number | null
+  playOnSeek?: boolean
+  onPlaybackError: (failed: boolean) => void
+}) {
+  useLayoutEffect(() => {
+    const video = videoRef.current!
+    const unbind = companionUrl ? bindCompanionAudio(video, companionUrl) : undefined
+    return () => {
+      video.pause()
+      unbind?.()
+    }
+  }, [videoRef, src, companionUrl])
+
+  const syncCaptions = useCallback(() => {
+    const track = videoRef.current?.querySelector('track')?.track
+    if (track) track.mode = captionsEnabled ? 'showing' : 'hidden'
+  }, [videoRef, captionsEnabled])
+
+  useLayoutEffect(syncCaptions, [syncCaptions, subtitleTrackUrl])
+
+  return (
+    <video
+      ref={videoRef}
+      src={src}
+      preload="metadata"
+      controls
+      playsInline
+      onError={() => onPlaybackError(true)}
+      onLoadedMetadata={({currentTarget: video}) => {
+        onPlaybackError(false)
+        syncCaptions()
+        if (seekTime != null) {
+          video.currentTime = seekTime
+          if (playOnSeek) void video.play().catch(() => {})
+        }
+      }}
+    >
+      {subtitleTrackUrl && (
+        <track
+          key={subtitleTrackUrl}
+          kind="subtitles"
+          srcLang="zh"
+          label="课堂字幕"
+          src={subtitleTrackUrl}
+          default
+          onLoad={syncCaptions}
+        />
+      )}
+    </video>
+  )
 }
 
 const SlidesGridView = memo(function SlidesGridView({
@@ -332,30 +393,31 @@ export function LessonWorkspacePage({
   const slidesPdf = lessonData?.slides_pdf
 
   const videoStreams = useMemo(() => {
-    const raw = (materials?.videos ?? []).filter(v => Boolean(v.url))
-    if (raw.length > 0) {
-      const sorted = [...raw].sort((a, b) => {
-        const aPpt = (a.type || '').toUpperCase().includes('PPT') ? 0 : 1
-        const bPpt = (b.type || '').toUpperCase().includes('PPT') ? 0 : 1
-        return aPpt - bPpt
-      })
-      return sorted.map((v, i) => ({
-        label: (v.type || '').toUpperCase().includes('PPT')
-          ? 'PPT 录屏'
-          : i === 0
-            ? '课堂回放'
-            : '教室画面',
-        url: v.url!,
-      }))
+    const streams = (materials?.videos ?? []).flatMap(({url, type = ''}) => {
+      if (!url) return []
+      return [{url, isPpt: /ppt/i.test(type), isTeacher: /教师|teacher/i.test(type)}]
+    })
+    if (!streams.length) {
+      const url = materials?.video_url || materials?.ppt_video_url
+      if (url) streams.push({url, isPpt: false, isTeacher: false})
     }
-    const single = materials?.video_url || materials?.ppt_video_url
-    return single ? [{label: '课堂回放', url: single}] : []
+    return streams.sort((a, b) => Number(b.isPpt) - Number(a.isPpt)).map((stream, i) => ({
+      ...stream,
+      label: stream.isPpt ? 'PPT 录屏' : i === 0 ? '课堂回放' : '教室画面',
+    }))
   }, [materials?.videos, materials?.video_url, materials?.ppt_video_url])
 
-  const activeVideoUrl = videoStreams[selectedVideoIdx]?.url || videoStreams[0]?.url || ''
+  const activeVideo = videoStreams[selectedVideoIdx] ?? videoStreams[0]
+  const activeVideoUrl = lesson?.id === lessonId ? activeVideo?.url : undefined
+  const audioSources = activeVideo?.isPpt
+    ? videoStreams.filter(v => !v.isPpt && v.url !== activeVideoUrl)
+    : []
+  const companionUrl = audioSources.find(v => v.isTeacher)?.url ?? audioSources[0]?.url
   const [mountedVideoUrl, setMountedVideoUrl] = useState('')
 
   useEffect(() => {
+    appliedSeekRef.current = ''
+    setTargetSeekTime(null)
     setSelectedVideoIdx(0)
     setMountedVideoUrl('')
   }, [lessonId])
@@ -381,12 +443,8 @@ export function LessonWorkspacePage({
   }, [lesson?.id, allSegments.length])
 
   useEffect(() => {
-    if (activeTab === 'video') {
-      syncCaptionTrackMode(transcriptVideoRef.current, captionsEnabled)
-    } else if (transcriptVideoRef.current && !transcriptVideoRef.current.paused) {
-      transcriptVideoRef.current.pause()
-    }
-  }, [captionsEnabled, activeTab, activeVideoUrl, subtitleTrackUrl])
+    if (activeTab !== 'video') transcriptVideoRef.current?.pause()
+  }, [activeTab])
 
   const evidenceMap = useMemo(() => {
     const map: Record<string, TranscriptSegment> = {}
@@ -1073,39 +1131,17 @@ export function LessonWorkspacePage({
                   ) : (
                     <div className="wb-video-stage">
                       <div className="wb-video-frame">
-                        <video
+                        <ReplayVideo
                           key={activeVideoUrl}
-                          ref={transcriptVideoRef}
+                          videoRef={transcriptVideoRef}
                           src={activeVideoUrl}
-                          preload="metadata"
-                          controls
-                          playsInline
-                          onError={() => setVideoPlaybackError(true)}
-                          onLoadedMetadata={() => {
-                            setVideoPlaybackError(false)
-                            const el = transcriptVideoRef.current
-                            if (!el) return
-                            syncCaptionTrackMode(el, captionsEnabled)
-                            if (targetSeekTime !== null) {
-                              el.currentTime = targetSeekTime
-                              if (activeTab === 'video') {
-                                void el.play().catch(() => {})
-                              }
-                            }
-                          }}
-                        >
-                          {subtitleTrackUrl && (
-                            <track
-                              key={subtitleTrackUrl}
-                              kind="subtitles"
-                              srcLang="zh"
-                              label="课堂字幕"
-                              src={subtitleTrackUrl}
-                              default
-                              onLoad={() => syncCaptionTrackMode(transcriptVideoRef.current, captionsEnabled)}
-                            />
-                          )}
-                        </video>
+                          companionUrl={companionUrl}
+                          subtitleTrackUrl={subtitleTrackUrl}
+                          captionsEnabled={captionsEnabled}
+                          seekTime={targetSeekTime}
+                          playOnSeek={activeTab === 'video'}
+                          onPlaybackError={setVideoPlaybackError}
+                        />
                       </div>
 
                       <div className="wb-transcript-player-bar">
@@ -1350,29 +1386,15 @@ export function LessonWorkspacePage({
 
                 {activeVideoUrl && (
                   <div className="wb-inspector-video">
-                    <video
-                      ref={videoRef}
+                    <ReplayVideo
+                      key={activeVideoUrl}
+                      videoRef={videoRef}
                       src={activeVideoUrl}
-                      controls
-                      playsInline
-                      onError={() => setVideoPlaybackError(true)}
-                      onLoadedMetadata={() => {
-                        setVideoPlaybackError(false)
-                        if (videoRef.current && inspector.startTime !== undefined) {
-                          videoRef.current.currentTime = inspector.startTime
-                        }
-                      }}
-                    >
-                      {subtitleTrackUrl && (
-                        <track
-                          kind="subtitles"
-                          srcLang="zh"
-                          label="课堂字幕"
-                          src={subtitleTrackUrl}
-                          default
-                        />
-                      )}
-                    </video>
+                      companionUrl={companionUrl}
+                      subtitleTrackUrl={subtitleTrackUrl}
+                      seekTime={inspector.startTime}
+                      onPlaybackError={setVideoPlaybackError}
+                    />
                     {videoPlaybackError && (
                       <div className="wb-video-fallback" role="status">
                         <span>当前设备暂不支持直接播放此回放流。</span>

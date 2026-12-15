@@ -41,7 +41,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::{fs, net::TcpListener, sync::oneshot};
 
-const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://resource.msa.buaa.edu.cn; media-src https://resource.msa.buaa.edu.cn; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://resource.msa.buaa.edu.cn; media-src 'self' https://resource.msa.buaa.edu.cn; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const SESSION: &str = "buaa_local_session";
 
 pub enum StaticAssets {
@@ -1284,6 +1284,10 @@ mod tests {
         assert_eq!(h[header::REFERRER_POLICY], "no-referrer");
         assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         assert_eq!(h[header::CONTENT_SECURITY_POLICY], CSP);
+        // WebKit checks both same-origin subtitle tracks and remote video against media-src.
+        assert!(CSP
+            .split("; ")
+            .any(|rule| rule == "media-src 'self' https://resource.msa.buaa.edu.cn"));
     }
 
     #[tokio::test]
