@@ -826,9 +826,9 @@ export interface RecentReplayItem {
 
 export interface ReadingProgressItem {
   course_id: string
-  course_name: string
+  course_name?: string
   lesson_id: string
-  lesson_title: string
+  lesson_title?: string
   position_seconds: number
   scroll_ratio?: number
   updated_at: string
@@ -837,14 +837,19 @@ export interface ReadingProgressItem {
 export interface PackUpdateHint {
   course_id: string
   course_name: string
-  new_lessons: number
-  updated_lessons: number
+  new_lessons?: number
+  updated_lessons?: number
+  summary?: {
+    new_lessons?: number
+    updated_lessons?: number
+  }
+  href?: string
   last_exported_at?: string
 }
 
 export interface TodayResponse {
   date: string
-  weekday: string
+  weekday: string | number
   is_free_day: boolean
   today_classes: TodayClassItem[]
   next_class: NextClassItem | null
@@ -854,7 +859,7 @@ export interface TodayResponse {
   continue_reading: ReadingProgressItem[]
   pack_updates: PackUpdateHint[]
   unread_notifications_count: number
-  auth_warning: 'login_expired' | 'offline' | null
+  auth_warning: string | null
 }
 
 export interface NotificationCategories {
@@ -882,11 +887,14 @@ export interface DailyPreferences {
 export interface NotificationItem {
   id: string
   category: keyof NotificationCategories | string
-  title: string
-  body: string
-  href: string
-  unread: boolean
-  created_at: string
+  title?: string
+  body?: string
+  message?: string
+  href?: string
+  read?: boolean
+  unread?: boolean
+  created_at?: string
+  updated_at?: string
   coalesced_count?: number
   deliver_system?: boolean
 }

@@ -25,6 +25,20 @@ const CLASS_STATUS_LABEL = {
   finished: '已结束',
 } as const
 
+const WEEKDAY_LABELS = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'] as const
+
+function formatWeekday(val: string | number | undefined): string {
+  if (typeof val === 'number') return WEEKDAY_LABELS[val] || ''
+  const num = Number(val)
+  if (Number.isInteger(num) && num >= 1 && num <= 7) return WEEKDAY_LABELS[num]
+  return val || ''
+}
+
+function isNotifUnread(item: NotificationItem): boolean {
+  if (typeof item.unread === 'boolean') return item.unread
+  return item.read !== true
+}
+
 export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
   const {state, toggleTask, login, notify} = useApp()
   const [data, setData] = useState<TodayResponse | null>(null)
@@ -81,7 +95,7 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
 
   const handleOpenNotification = useCallback(
     async (item: NotificationItem) => {
-      if (item.unread) {
+      if (isNotifUnread(item)) {
         await api('/notifications/read', {
           method: 'POST',
           body: JSON.stringify({ids: [item.id]}),
@@ -105,8 +119,10 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
   }
 
   const unreadReplays = (data?.recent_replays ?? []).filter(r => r.unread).length
-  const unreadNotifs = notifications.filter(n => n.unread)
+  const unreadNotifs = notifications.filter(isNotifUnread)
   const hasAnyUnread = unreadReplays > 0 || unreadNotifs.length > 0
+  const courseNameById = new Map((state?.courses ?? []).map(c => [c.id, c.name]))
+  const hasContinueReading = Boolean(data?.continue_reading.length)
 
   const hasContent =
     Boolean(data?.today_classes.length) ||
@@ -126,7 +142,7 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
           <div className="wb-today-header-meta">
             {data && (
               <span className="wb-today-date">
-                {data.date} · {data.weekday}
+                {data.date} · {formatWeekday(data.weekday)}
               </span>
             )}
             {hasAnyUnread && (
@@ -143,21 +159,18 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
         }
       />
 
-      {data?.auth_warning === 'login_expired' && (
-        <div className="wb-alert wb-alert-amber">
-          <span>北航登录已过期，新课次将暂停同步；本地已获取内容仍可正常查看。</span>
+      {data?.auth_warning && (
+        <div
+          className={`wb-alert ${data.auth_warning.includes('过期') ? 'wb-alert-amber' : 'wb-alert-blue'}`}
+        >
+          <span>
+            {data.auth_warning.includes('过期')
+              ? '北航登录已过期，新课次将暂停同步；本地已获取内容仍可正常查看。'
+              : '当前离线，仅展示本地已有课堂材料与进度。'}
+          </span>
           <button type="button" className="wb-btn wb-btn-secondary wb-btn-sm" onClick={() => void login()}>
             <LogIn size={13} aria-hidden="true" />
-            <span>重新登录</span>
-          </button>
-        </div>
-      )}
-
-      {data?.auth_warning === 'offline' && (
-        <div className="wb-alert wb-alert-blue">
-          <span>当前离线模式，仅展示本地已有课堂材料与进度。</span>
-          <button type="button" className="wb-btn wb-btn-secondary wb-btn-sm" onClick={() => void login()}>
-            登录 SSO
+            <span>{data.auth_warning.includes('过期') ? '重新登录' : '登录 SSO'}</span>
           </button>
         </div>
       )}
@@ -182,7 +195,7 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
       ) : (
         <div className="wb-today-grid">
           {/* Today's schedule or next class */}
-          <section className="wb-today-card">
+          <section className={`wb-today-card ${!hasContinueReading ? 'wb-today-span-2' : ''}`}>
             <div className="wb-today-card-head">
               <div className="wb-today-card-title">
                 <CalendarDays size={15} aria-hidden="true" />
@@ -266,8 +279,8 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
                     }
                   >
                     <span className="wb-today-main">
-                      <strong>{item.course_name}</strong>
-                      <small>{item.lesson_title}</small>
+                      <strong>{item.course_name || courseNameById.get(item.course_id) || '课堂'}</strong>
+                      {item.lesson_title && <small>{item.lesson_title}</small>}
                     </span>
                     <span className="wb-clue-time-link">
                       <Play size={10} aria-hidden="true" />
@@ -410,27 +423,31 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
                 </div>
               </div>
               <div className="wb-today-list">
-                {data!.pack_updates.map(item => (
-                  <button
-                    key={item.course_id}
-                    type="button"
-                    className="wb-today-row is-clickable"
-                    onClick={() => onNavigate(packHref(item.course_id))}
-                  >
-                    <span className="wb-today-main">
-                      <strong>{item.course_name}</strong>
-                      <small>
-                        {[
-                          item.new_lessons > 0 ? `新增 ${item.new_lessons} 讲` : '',
-                          item.updated_lessons > 0 ? `更新 ${item.updated_lessons} 讲` : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </small>
-                    </span>
-                    <ArrowUpRight size={14} aria-hidden="true" />
-                  </button>
-                ))}
+                {data!.pack_updates.map(item => {
+                  const newCount = item.summary?.new_lessons ?? item.new_lessons ?? 0
+                  const updCount = item.summary?.updated_lessons ?? item.updated_lessons ?? 0
+                  return (
+                    <button
+                      key={item.course_id}
+                      type="button"
+                      className="wb-today-row is-clickable"
+                      onClick={() => onNavigate(item.href || packHref(item.course_id))}
+                    >
+                      <span className="wb-today-main">
+                        <strong>{item.course_name}</strong>
+                        <small>
+                          {[
+                            newCount > 0 ? `新增 ${newCount} 讲` : '',
+                            updCount > 0 ? `更新 ${updCount} 讲` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </small>
+                      </span>
+                      <ArrowUpRight size={14} aria-hidden="true" />
+                    </button>
+                  )
+                })}
               </div>
             </section>
           )}
@@ -455,23 +472,28 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
                 </button>
               </div>
               <div className="wb-today-list">
-                {notifications.slice(0, 6).map(item => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="wb-today-row is-clickable"
-                    onClick={() => void handleOpenNotification(item)}
-                  >
-                    <span className={`wb-today-dot ${item.unread ? 'is-unread' : ''}`} aria-hidden="true" />
-                    <span className="wb-today-main">
-                      <strong>{item.title}</strong>
-                      <small>
-                        {item.body} · {formatShortDate(item.created_at)}
-                      </small>
-                    </span>
-                    <ArrowUpRight size={13} aria-hidden="true" />
-                  </button>
-                ))}
+                {notifications.slice(0, 6).map(item => {
+                  const unread = isNotifUnread(item)
+                  const headline = item.title || item.message || '课堂更新'
+                  const ts = item.updated_at || item.created_at
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="wb-today-row is-clickable"
+                      onClick={() => void handleOpenNotification(item)}
+                    >
+                      <span className={`wb-today-dot ${unread ? 'is-unread' : ''}`} aria-hidden="true" />
+                      <span className="wb-today-main">
+                        <strong>{headline}</strong>
+                        <small>
+                          {[item.body, ts ? formatShortDate(ts) : ''].filter(Boolean).join(' · ')}
+                        </small>
+                      </span>
+                      <ArrowUpRight size={13} aria-hidden="true" />
+                    </button>
+                  )
+                })}
               </div>
             </section>
           )}
