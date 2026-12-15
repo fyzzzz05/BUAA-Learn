@@ -12,7 +12,7 @@ pub const RULES: &[(&str, &str, &str)] = &[
     (
         "exam",
         "考试",
-        "考试 期中 期末 小测 随堂测 测验 闭卷 开卷 考纲 题型 考点 必考",
+        "考试 期中 期末 一页纸 带一张纸 小测 随堂测 测验 闭卷 开卷 考纲 题型 考点 必考",
     ),
     (
         "schedule",
@@ -27,7 +27,7 @@ pub const RULES: &[(&str, &str, &str)] = &[
     (
         "emphasis",
         "重点强调",
-        "划重点 重点掌握 一定要掌握 特别注意 容易考 记住这个 核心结论",
+        "划重点 重点掌握 一定要掌握 特别注意 容易考 核心结论",
     ),
 ];
 #[derive(Serialize, Debug)]
@@ -73,8 +73,8 @@ fn technical_term(left: &str, word: &str, right: &str) -> bool {
 
 fn positive(s: &str, words: &str) -> bool {
     // Keep negation local so “没有小测，但期末闭卷” retains the second clause.
-    const BEFORE:&str="不用 无需 没有 不是 不交 不作 不算 不计 不会 不需要 不要求 不布置 不安排 不参加 取消 不做 免交 不纳入 不涉及 不考 不用提交 不再";
-    const AFTER:&str="不考 不用交 不需要交 不算分 不计分 不算平时分 取消 不作要求 不要求 不提交 不用提交 不涉及 不需要提交 无需提交 免交";
+    const BEFORE:&str="不用 无需 没有 不是 不交 不作 不算 不计 不会 不需要 不要求 不布置 不安排 不参加 取消 不做 免交 不纳入 不涉及 不考 不用提交 不再 不用带 不会有 不允许 禁止";
+    const AFTER:&str="不考 不用交 不需要交 不算分 不计分 不算平时分 取消 不作要求 不要求 不提交 不用提交 不涉及 不用布置 不需要提交 无需提交 免交";
     s.split(['，', ',', '。', '；', '！', '？', '但'])
         .any(|part| {
             words.split_whitespace().any(|word| {
@@ -133,13 +133,15 @@ fn timing(s: &str) -> (Option<String>, bool) {
             ambiguous = true;
             break;
         }
-        if c.is_ascii_digit() || c == '第' {
+        if numeral(c) || c == '第' {
             let token: String = rest
                 .chars()
-                .take_while(|x| x.is_ascii_digit() || "第年月日号周前点分:-".contains(*x))
+                .take_while(|x| numeral(*x) || "第年月日号周前点分:-".contains(*x))
                 .collect();
             if contains(&token, "月 周 日 号 点 :") || token.matches('-').count() == 2 {
-                ambiguous |= token.contains('周') || !contains(&token, "月 日 号 -");
+                ambiguous |= (token.contains('月') && !contains(&token, "日 号"))
+                    || token.contains('周')
+                    || !contains(&token, "月 日 号 -");
                 hint = Some(token);
                 break;
             }
@@ -147,6 +149,105 @@ fn timing(s: &str) -> (Option<String>, bool) {
     }
     (hint, ambiguous)
 }
+
+fn numeral(c: char) -> bool {
+    c.is_ascii_digit() || "一二三四五六七八九十百两零〇".contains(c)
+}
+
+fn exercise(s: &str) -> bool {
+    if s.contains("几道题") {
+        return true;
+    }
+    let chars: Vec<_> = s.chars().collect();
+    chars
+        .windows(3)
+        .any(|w| numeral(w[0]) && "-.到".contains(w[1]) && numeral(w[2]))
+        || chars
+            .windows(2)
+            .any(|w| numeral(w[0]) && "章题道".contains(w[1]))
+}
+
+fn constraint(kind: &str, s: &str) -> bool {
+    match kind {
+        "homework" => {
+            contains(
+                s,
+                "布置 上交 提交 交到 交一下 发到 上传 写到 选几道 做第 之前 前交 今晚",
+            ) || s.match_indices('交').any(|(i, _)| {
+                !s[i..].starts_with("交流")
+                    && !s[i..].starts_with("交叉")
+                    && !s[..i].ends_with('相')
+            }) || exercise(s)
+                || timing(s).0.is_some_and(|t| {
+                    contains(&t, "周 星期 下节课 下次课 明天 后天 今天 月底 日 号 :") && t != "周"
+                })
+        }
+        "exam" => {
+            contains(
+                s,
+                "什么时候 时间 教室 复习课 考前 安排 推迟 改到 占 % ％ 百分之 范围 计算器 带",
+            ) || s.replace("部分", "").replace("分析", "").contains('分')
+                || timing(s).0.is_some_and(|t| t != "周" && t != "之后再说")
+        }
+        "grading" => contains(s, "占 % ％ 扣 平时 成绩 比例 加 算 计 分") || positive(s, "权重"),
+        _ => false,
+    }
+}
+
+fn qualifies(kind: &str, line: &str, window: &str) -> bool {
+    if !constraint(kind, line)
+        && contains(
+            window,
+            "不用交 不必交 不用提交 不需要交 不计分 不算分 不算平时分",
+        )
+    {
+        return false;
+    }
+    match kind {
+        "homework" => {
+            !contains(
+                line,
+                "不做作业 抄作业 做了好多作业 上次的作业 通过这个作业 带着作业 都抄的",
+            ) && (positive(
+                line,
+                "布置作业 交作业 上交作业 作业布置 实验报告 大作业 课后题 报告上交 上交报告 ddl",
+            ) || constraint(kind, window))
+        }
+        "exam" => {
+            !(line.contains("统考试")
+                && !contains(window, "占 % ％ 百分之 时间 什么时候")
+                && timing(window).0.is_none())
+                && !contains(
+                    line,
+                    "目的不是考试 考试完 去年 每年考试 网络上的考试 不知道",
+                )
+                && (positive(
+                    line,
+                    "闭卷 开卷 半开卷 考纲 题型 必考 考点 随堂测 小测 一页纸 带一张纸",
+                ) || constraint(kind, window))
+        }
+        "grading" => {
+            positive(line, "平时分 占分 成绩构成 考核方式 加分 扣分 权重")
+                || (!contains(line, "未签到的人 没签到 来签到 不认识我就 打卡")
+                    && constraint(kind, window))
+        }
+        "schedule" => !contains(line, "难道 怎么可能 谁说 是不是要 为什么要 什么时候放假"),
+        _ => true,
+    }
+}
+
+// Keep adjacent unrelated announcements and greetings outside the displayed quote.
+fn neighbor(kind: &str, s: &str) -> bool {
+    kind == "emphasis"
+        || (!matches!(s, "同学们" | "休息" | "好" | "嗯" | "下课")
+            && !RULES.iter().any(|(k, _, words)| {
+                *k != kind
+                    && contains(s, words)
+                    && !(kind == "exam" && *k == "grading" && constraint(kind, s))
+                    && !(kind == "grading" && *k == "exam" && constraint(kind, s))
+            }))
+}
+
 pub fn extract(course: &str, lesson: &str, segments: &[Segment]) -> Vec<Clue> {
     let lines: Vec<_> = segments
         .iter()
@@ -155,21 +256,50 @@ pub fn extract(course: &str, lesson: &str, segments: &[Segment]) -> Vec<Clue> {
     let mut out = Vec::new();
     for &(kind, kind_label, words) in RULES {
         let mut groups: Vec<Clue> = vec![];
-        let mut last = None;
+        let mut last: Option<usize> = None;
+        let mut quoted_end = 0;
         for (i, s) in segments.iter().enumerate() {
             let line = lines[i].as_str();
             let change = "推迟到 改到 延后到 提前到";
-            let update = positive(line, change);
-            let continuation =
-                last == Some(i) && groups.last().is_some_and(|g| s.start - g.end <= 20.);
+            let update = contains(line, change) && positive(line, change);
+            let continuation = last.is_some_and(|j| s.start - segments[j].end <= 45.);
             let standalone_change = update
                 && !RULES.iter().any(|(_, _, w)| contains(line, w))
                 && timing(line).0.is_some()
                 && (continuation
                     || (kind == "homework"
                         && (i == 0 || !RULES.iter().any(|(_, _, w)| contains(&lines[i - 1], w)))));
-            if !(positive(line, words) || standalone_change) {
+            if !standalone_change && (!contains(line, words) || !positive(line, words)) {
                 continue;
+            }
+            let mut lo = i;
+            let mut hi = i;
+            if i > 0 && s.start - segments[i - 1].end <= 10. && neighbor(kind, &lines[i - 1]) {
+                lo -= 1
+            }
+            if i + 1 < segments.len()
+                && segments[i + 1].start - s.end <= 10.
+                && neighbor(kind, &lines[i + 1])
+            {
+                hi += 1
+            }
+            let window = lines[lo..=hi].concat();
+            if !standalone_change
+                && (!qualifies(kind, line, &window)
+                    || (lo < i
+                        && ["没有", "不用", "不是", "不算", "不需要"]
+                            .iter()
+                            .any(|p| lines[lo].ends_with(p))))
+            {
+                continue;
+            }
+            if kind != "emphasis" && line.chars().count() >= 18 {
+                if !constraint(kind, &lines[lo]) {
+                    lo = i
+                }
+                if !constraint(kind, &lines[hi]) {
+                    hi = i
+                }
             }
             let anchor: String = line.chars().filter(|c| c.is_alphanumeric()).collect();
             let id = format!(
@@ -186,18 +316,30 @@ pub fn extract(course: &str, lesson: &str, segments: &[Segment]) -> Vec<Clue> {
             } else {
                 line
             });
+            let due_hint = due_hint.or_else(|| {
+                let (hint, ambiguous) = timing(&lines[lo..=hi].concat());
+                date_ambiguous |= ambiguous;
+                hint
+            });
             date_ambiguous |= contains(line, "大概 左右 暂定 可能");
             let after = segments
-                .get(i + 1)
+                .get(hi + 1)
                 .map(|x| x.text.clone())
                 .unwrap_or_default();
+            // Preserve distinct occurrences for verbatim repeats after a break.
             if let Some(g) = groups
                 .last_mut()
-                .filter(|g| last == Some(i) && s.start - g.end <= 20.)
+                .filter(|g| continuation && (g.id != id || last == Some(i - 1)))
             {
-                g.end = g.end.max(s.end);
+                g.end = g.end.max(segments[hi].end);
                 g.occurrences[0].end = g.end;
-                g.quote.push_str(&s.text);
+                if lo > quoted_end + 1 {
+                    g.quote.push_str(" … ");
+                }
+                for part in &segments[lo.max(quoted_end + 1)..hi + 1] {
+                    g.quote.push(' ');
+                    g.quote.push_str(&part.text);
+                }
                 g.context_after = after;
                 if due_hint.is_some() || update {
                     g.due_hint = due_hint;
@@ -210,25 +352,30 @@ pub fn extract(course: &str, lesson: &str, segments: &[Segment]) -> Vec<Clue> {
                     id,
                     kind,
                     kind_label,
-                    quote: s.text.clone(),
-                    context_before: segments[..i]
+                    quote: segments[lo..=hi]
+                        .iter()
+                        .map(|s| s.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    context_before: segments[..lo]
                         .last()
                         .map(|x| x.text.clone())
                         .unwrap_or_default(),
                     context_after: after,
-                    start: s.start,
-                    end: s.end,
+                    start: segments[lo].start,
+                    end: segments[hi].end,
                     due_hint,
                     date_ambiguous,
                     updates_previous: update,
                     mention_count: 1,
                     occurrences: vec![Span {
-                        start: s.start,
-                        end: s.end,
+                        start: segments[lo].start,
+                        end: segments[hi].end,
                     }],
                 });
             }
-            last = Some(i + 1);
+            last = Some(i);
+            quoted_end = hi;
         }
         let mut seen = std::collections::HashMap::<String, usize>::new();
         for mut g in groups {
@@ -269,6 +416,93 @@ mod tests {
                 })
                 .collect::<Vec<_>>(),
         )
+    }
+    #[test]
+    fn classroom_chatter() {
+        for pair in [
+            ["作业", "这次不用交"],
+            ["没有", "小测"],
+            ["签到", "不计分"],
+            ["考试的时候", "明天调课"],
+        ] {
+            assert!(!run(&pair).iter().any(|g| g.kind != "schedule"), "{pair:?}");
+        }
+        for t in [
+            "而且做了好多作业",
+            "国内肯定是展出作业 作业是不是都抄的",
+            "大家上次的作业做了吗",
+            "我们未签到的人是",
+            "当然我们的目的不是考试",
+            "你看考试完电了就忘了",
+            "只能开完截止频率我们的C",
+            "神经网络权重矩阵",
+            "这个统考试嘛",
+            "考试的时候",
+            "点名",
+            "大家来签到",
+            "难道要停课吗",
+        ] {
+            assert!(run(&[t]).is_empty(), "{t}");
+        }
+    }
+    #[test]
+    fn actionable_windows() {
+        for (lines, kind) in [
+            (
+                vec!["那最后的成绩呢", "是我们这门课考试成绩", "占个90%"],
+                "exam",
+            ),
+            (
+                vec!["作业是咱们1-3、1-4吗?", "1-3、1-4,两道作业"],
+                "homework",
+            ),
+            (vec!["在当时的考试的时候", "你可以带一张纸"], "exam"),
+            (
+                vec!["诶,你们知道什么时候考试吗?", "我记得是十二月份考试啊"],
+                "exam",
+            ),
+            (vec!["根轨迹", "这个是一定要掌握的", "注意方向"], "emphasis"),
+            (vec!["考勤", "占百分之十"], "grading"),
+        ] {
+            let clues = run(&lines);
+            assert_eq!(clues.len(), 1, "{clues:?}");
+            let g = &clues[0];
+            assert_eq!(g.kind, kind);
+            assert_eq!(g.quote, lines.join(" "));
+            assert_eq!((g.start, g.end), (0., lines.len() as f64 * 10. - 5.));
+            assert!(g.context_before.is_empty() && g.context_after.is_empty());
+            if g.quote.contains("十二月") {
+                assert_eq!(g.due_hint.as_deref(), Some("十二月"));
+                assert!(g.date_ambiguous)
+            }
+        }
+    }
+    #[test]
+    fn time_boundaries() {
+        let mut segments = [
+            Segment {
+                id: "a".into(),
+                start: 0.,
+                end: 5.,
+                text: "考试".into(),
+            },
+            Segment {
+                id: "b".into(),
+                start: 16.,
+                end: 20.,
+                text: "下周三".into(),
+            },
+        ];
+        assert!(extract("c", "l", &segments).is_empty());
+        segments[1].start = 15.;
+        assert_eq!(extract("c", "l", &segments).len(), 1);
+        segments[0].text = "闭卷".into();
+        segments[1].text = "考试时间".into();
+        segments[1].start = 50.;
+        segments[1].end = 55.;
+        assert_eq!(extract("c", "l", &segments).len(), 1);
+        segments[1].start = 51.;
+        assert_eq!(extract("c", "l", &segments).len(), 2);
     }
     #[test]
     fn technical_terms_do_not_trigger_clues() {
