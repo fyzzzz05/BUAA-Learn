@@ -195,10 +195,14 @@ fn check_text(value: &serde_json::Value) -> Result<()> {
     }
     Ok(())
 }
-#[derive(Default)]
-pub struct SlideHashCache(std::sync::Mutex<BTreeMap<PathBuf, (FileStamp, String)>>);
+#[derive(Default, Serialize, Deserialize)]
+pub struct SlideHashCache {
+    entries: std::sync::Mutex<BTreeMap<PathBuf, (FileStamp, String)>>,
+    #[serde(skip)]
+    dirty: std::sync::atomic::AtomicBool,
+}
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Serialize, Deserialize)]
 struct FileStamp {
     len: u64,
     modified: std::time::SystemTime,
@@ -226,8 +230,11 @@ impl SlideHashCache {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
             Err(_) => return Err(PackError::Image),
         };
-        if let Some((metadata, digest)) = self.0.lock().unwrap().get(path) {
-            if *metadata == before {
+        if let Some((metadata, digest)) = self.entries.lock().unwrap().get(path) {
+            if *metadata == before
+                && digest.len() == 64
+                && digest.bytes().all(|b| b.is_ascii_hexdigit())
+            {
                 return Ok(digest.clone());
             }
         }
@@ -235,16 +242,55 @@ impl SlideHashCache {
         if stamp(path).ok().as_ref() != Some(&before) {
             return Err(PackError::Image);
         }
-        let mut cache = self.0.lock().unwrap();
+        let mut cache = self.entries.lock().unwrap();
         if cache.len() >= 32768 {
             cache.clear()
         }
         cache.insert(path.clone(), (before, digest.clone()));
+        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(digest)
+    }
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn mark_saved(&mut self) {
+        *self.dirty.get_mut() = false;
     }
     /// Missing cache files retain their slide index. PDF rendering always verifies bytes.
     pub fn build(&self, input: CoursePackInput) -> Result<CanonicalCoursePack> {
-        build(input, |path| self.digest(path))
+        let paths: Vec<_> = input
+            .lessons
+            .iter()
+            .flat_map(|l| &l.slide_image_paths)
+            .collect();
+        if paths.len() < 12 {
+            return build(input, |path| self.digest(path));
+        }
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(6);
+        // Resolve files independently. Only the serial builder determines slide order.
+        let hashes = std::thread::scope(|scope| {
+            let jobs: Vec<_> = paths
+                .chunks(paths.len().div_ceil(workers))
+                .map(|chunk| {
+                    scope.spawn(|| {
+                        chunk
+                            .iter()
+                            .map(|path| Ok(((*path).clone(), self.digest(path)?)))
+                            .collect::<Result<Vec<_>>>()
+                    })
+                })
+                .collect();
+            let mut hashes = BTreeMap::new();
+            for job in jobs {
+                hashes.extend(job.join().map_err(|_| PackError::Image)??);
+            }
+            Ok::<_, PackError>(hashes)
+        })?;
+        build(input, |path| {
+            hashes.get(path).cloned().ok_or(PackError::Image)
+        })
     }
 }
 

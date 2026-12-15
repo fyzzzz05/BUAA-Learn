@@ -465,3 +465,24 @@ fn partial_cache_preserves_alignment_and_revalidates_at_export() {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(missing).unwrap();
 }
+
+#[test]
+fn parallel_slide_hashes_match_serial_pack() {
+    let mut i = input();
+    let l = &mut i.lessons[0];
+    l.slides = vec![l.slides[0].clone(); 24];
+    for n in 0..24 {
+        let path = std::env::temp_dir().join(format!("parallel-{}-{n}.png", std::process::id()));
+        image::RgbImage::new(n + 1, 8).save(&path).unwrap();
+        l.slide_image_paths.push(path);
+    }
+    let expected = build_course_pack(i.clone()).unwrap();
+    let actual = SlideHashCache::default().build(i.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&expected).unwrap(),
+        serde_json::to_vec(&actual).unwrap()
+    );
+    for path in &i.lessons[0].slide_image_paths {
+        std::fs::remove_file(path).unwrap();
+    }
+}

@@ -221,19 +221,19 @@ struct Pack {
     previous: Option<PackExportRecord>,
     view: Value,
 }
-fn load(db: &Store, o: &str, id: &str, root: &FilePath) -> Result<Pack, ApiError> {
+struct Snapshot {
+    course: Value,
+    materials: Vec<(Value, Value)>,
+    states: Value,
+    record: Value,
+}
+
+fn snapshot(db: &Store, o: &str, id: &str) -> Result<Snapshot, ApiError> {
     let c = db.get(o, Kind::Course, id)?.ok_or(MISSING)?;
     if !safe(o) || !safe(id) {
         return Err(MISSING);
     }
-    let mut input = CoursePackInput {
-        course_id: id.into(),
-        course_name: text(&c["name"]).into(),
-        teachers: text(&c["teachers"]).into(),
-        semester: text(&c["semester"]).into(),
-        ..Default::default()
-    };
-    let mut dates = HashMap::new();
+    let mut materials = vec![];
     let states = clues_service::states(db, o)?;
     for l in db
         .list(o, Kind::Lesson)?
@@ -242,6 +242,78 @@ fn load(db: &Store, o: &str, id: &str, root: &FilePath) -> Result<Pack, ApiError
     {
         let lid = text(&l["id"]);
         let m = db.get(o, Kind::Material, lid)?.unwrap_or_default();
+        materials.push((l, m));
+    }
+    let record = db
+        .get(o, Kind::Meta, &format!("pack_record:{id}"))?
+        .unwrap_or_default();
+    Ok(Snapshot {
+        course: c,
+        materials,
+        states,
+        record,
+    })
+}
+
+type OwnerCache = Arc<std::sync::Mutex<Option<SlideHashCache>>>;
+
+fn owner_cache(path: &FilePath) -> OwnerCache {
+    static CACHES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, OwnerCache>>> =
+        std::sync::LazyLock::new(Default::default);
+    CACHES
+        .lock()
+        .unwrap()
+        .entry(path.to_owned())
+        .or_default()
+        .clone()
+}
+
+fn save_cache(path: &FilePath, cache: &SlideHashCache) -> io::Result<()> {
+    let parent = path.parent().unwrap();
+    disk::create_dir_all(parent)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(&serde_json::to_vec(cache)?)?;
+    tmp.persist(path)?;
+    Ok(())
+}
+
+fn cached_build(
+    slot: &OwnerCache,
+    path: &FilePath,
+    input: CoursePackInput,
+) -> Result<CanonicalCoursePack, ApiError> {
+    // Serialize updates for this owner only. A missing or damaged index is disposable.
+    let mut guard = slot.lock().map_err(|_| INTERNAL)?;
+    let cache = guard.get_or_insert_with(|| {
+        disk::read(path)
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default()
+    });
+    let result = cache.build(input).map_err(error)?;
+    if cache.is_dirty() && save_cache(path, cache).is_ok() {
+        cache.mark_saved();
+    }
+    Ok(result)
+}
+
+fn load(data: Snapshot, o: &str, id: &str, root: &FilePath) -> Result<Pack, ApiError> {
+    let Snapshot {
+        course: c,
+        materials,
+        states,
+        record,
+    } = data;
+    let mut input = CoursePackInput {
+        course_id: id.into(),
+        course_name: text(&c["name"]).into(),
+        teachers: text(&c["teachers"]).into(),
+        semester: text(&c["semester"]).into(),
+        ..Default::default()
+    };
+    let mut dates = HashMap::new();
+    for (l, m) in materials {
+        let lid = text(&l["id"]);
         let mut lesson = LessonPackInput {
             lesson_id: lid.into(),
             title: text(&l["title"]).into(),
@@ -289,11 +361,8 @@ fn load(db: &Store, o: &str, id: &str, root: &FilePath) -> Result<Pack, ApiError
         dates.insert(lid.to_owned(), l["date"].clone());
         input.lessons.push(lesson);
     }
-    static CACHE: std::sync::LazyLock<SlideHashCache> = std::sync::LazyLock::new(Default::default);
-    let canonical = CACHE.build(input).map_err(error)?;
-    let record = db
-        .get(o, Kind::Meta, &format!("pack_record:{id}"))?
-        .unwrap_or_default();
+    let path = root.join("slide-cache").join(o).join("hashes.json");
+    let canonical = cached_build(&owner_cache(&path), &path, input)?;
     let previous: Option<PackExportRecord> =
         serde_json::from_value(record["record"].clone()).map_err(|_| INTERNAL)?;
     let diff = diff_course_pack(&canonical, previous.as_ref());
@@ -330,13 +399,39 @@ fn load(db: &Store, o: &str, id: &str, root: &FilePath) -> Result<Pack, ApiError
     })
 }
 pub(super) async fn preview(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult {
-    let root = s.data_directory.clone();
-    account(s, move |db, o| {
-        let mut v = load(db, o, &id, &root)?.view;
-        v["config"] = config(db, o, &id, None)?.0;
-        Ok(v)
+    tokio::task::spawn_blocking(move || {
+        preview_with_store(&s.store, &id, |data, o| {
+            load(data, o, &id, &s.data_directory)
+        })
     })
     .await
+    .map_err(|_| INTERNAL)?
+}
+
+fn preview_with_store(
+    store: &std::sync::Mutex<Store>,
+    id: &str,
+    build: impl FnOnce(Snapshot, &str) -> Result<Pack, ApiError>,
+) -> ApiResult {
+    let (owner, data, cfg) = {
+        let mut db = store.lock().map_err(|_| INTERNAL)?;
+        let profile = db.get_setting("profile")?;
+        let o = text(&profile["owner"]).trim();
+        if o.is_empty() {
+            return Err(ApiError(
+                StatusCode::UNAUTHORIZED,
+                "请先登录北航统一身份认证",
+            ));
+        }
+        (
+            o.to_owned(),
+            snapshot(&db, o, id)?,
+            config(&mut db, o, id, None)?.0,
+        )
+    };
+    let mut view = build(data, &owner)?.view;
+    view["config"] = cfg;
+    Ok(Json(view))
 }
 
 fn is_lesson_file(name: &str) -> bool {
@@ -464,17 +559,17 @@ fn export_pack_with_store(
         "new_lessons_only" => IncrementalMode::NewLessonsOnly,
         _ => return Err(INVALID),
     };
-    let (v, mut cfg, canonical, mut previous, view) = {
+    let (v, mut cfg, data) = {
         let mut db = store.lock().map_err(|_| INTERNAL)?;
         let (v, mut cfg) = config(&mut db, o, id, Some(patch))?;
         cfg.mode = mode;
-        let Pack {
-            canonical,
-            previous,
-            view,
-        } = load(&db, o, id, root)?;
-        (v, cfg, canonical, previous, view)
+        (v, cfg, snapshot(&db, o, id)?)
     };
+    let Pack {
+        canonical,
+        mut previous,
+        view,
+    } = load(data, o, id, root)?;
     if cfg.format == PackFormat::Pdf {
         match &mut cfg.preset {
             PackPreset::Custom(opt) => opt.include_slides_pdf = true,
@@ -1008,5 +1103,84 @@ fn publish_split_pdf_stores_pages_in_multi_lesson_zip() {
             archive.by_index(i).unwrap().compression(),
             zip::CompressionMethod::Stored
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persisted_hashes_survive_restart_and_expire_on_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hashes.json");
+        let slide = dir.path().join("slide");
+        disk::write(&slide, b"abc").unwrap();
+        let mut input:CoursePackInput=serde_json::from_value(json!({"course_id":"c","lessons":[{"lesson_id":"l","slides":[{"id":"s","url":"","start":0}]}]})).unwrap();
+        input.lessons[0].slide_image_paths.push(slide.clone());
+        let restart = || {
+            cached_build(&OwnerCache::default(), &path, input.clone())
+                .ok()
+                .unwrap()
+                .lessons[0]
+                .content_hash
+                .clone()
+        };
+        let original = restart();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // A sentinel digest distinguishes a disk hit from a redundant rehash.
+        let saved = disk::read_to_string(&path).unwrap();
+        let sentinel = saved.replace(&format!("{:x}", Sha256::digest(b"abc")), &"0".repeat(64));
+        disk::write(&path, sentinel).unwrap();
+        assert_ne!(original, restart());
+        disk::File::options()
+            .write(true)
+            .open(&slide)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000000000))
+            .unwrap();
+        assert_eq!(original, restart());
+        disk::write(&slide, b"longer").unwrap();
+        assert_ne!(original, restart());
+        assert_eq!(
+            restart(),
+            build_course_pack(input.clone()).unwrap().lessons[0].content_hash
+        );
+    }
+
+    #[test]
+    fn preview_releases_store_before_building() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Store::open(&dir.path().join("test.sqlite3")).unwrap();
+        db.set_setting("profile", &json!({"owner":"a"})).unwrap();
+        db.put("a", Kind::Course, "c", &json!({"id":"c","name":"课程"}))
+            .unwrap();
+        db.put(
+            "a",
+            Kind::Lesson,
+            "l",
+            &json!({"id":"l","course_id":"c","title":"课堂"}),
+        )
+        .unwrap();
+        let store = std::sync::Mutex::new(db);
+        let Json(view) = preview_with_store(&store, "c", |data, o| {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let db = store.try_lock().expect("preview blocked another request");
+                    assert!(db.get(o, Kind::Course, "c").unwrap().is_some());
+                });
+            });
+            load(data, o, "c", dir.path())
+        })
+        .ok()
+        .unwrap();
+        assert_eq!(view["course_name"], "课程");
+        assert_eq!(view["config"]["preset"], "exam_review");
+        assert_eq!(view["summary"]["new_lessons"], 1);
+        assert_eq!(view["lessons"][0]["lesson_id"], "l");
     }
 }
