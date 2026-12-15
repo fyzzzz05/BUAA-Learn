@@ -44,7 +44,6 @@ const MAIN_NAV = [
   {id: 'today', href: '#/today', label: '今日', icon: Sun},
   {id: 'timetable', href: '#/timetable', label: '课程表', icon: CalendarDays},
   {id: 'courses', href: '#/courses', label: '本学期课程', icon: Library},
-  {id: 'search', href: '#/search', label: '全学期搜索', icon: Search},
   {id: 'pack', href: '#/pack', label: 'AI 资料包', icon: Package},
   {id: 'assistant', href: '#/assistant', label: '学习助手', icon: MessageCircle},
   {id: 'tasks', href: '#/tasks', label: '作业与事项', icon: NotebookPen},

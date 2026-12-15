@@ -71,12 +71,17 @@ export function LessonWorkspacePage({
     typeof window === 'undefined' ? true : window.innerWidth > 768,
   )
   const [videoPlaybackError, setVideoPlaybackError] = useState(false)
+  const [selectedVideoIdx, setSelectedVideoIdx] = useState(0)
+  const [targetSeekTime, setTargetSeekTime] = useState<number | null>(null)
+  const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<LessonTab>('timeline')
   const [timelineSource, setTimelineSource] = useState<'local' | 'platform'>('local')
   const [transcriptQuery, setTranscriptQuery] = useState('')
   const [inspector, setInspector] = useState<SourceInspectorState | null>(null)
   const [lightboxSlide, setLightboxSlide] = useState<{url: string; title: string} | null>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
+  const transcriptVideoRef = useRef<HTMLVideoElement>(null)
+  const segmentRefs = useRef<Record<string, HTMLButtonElement | null>>({})
 
   const owner = state?.auth.profile?.owner || 'local'
 
@@ -140,24 +145,32 @@ export function LessonWorkspacePage({
   const appliedSeekRef = useRef<string>('')
   useEffect(() => {
     if (!lessonId || initialTime === undefined || initialTime === null || !lessonData) return
+    if (lessonData.lesson?.id && lessonData.lesson.id !== lessonId) return
     const key = `${lessonId}:${Math.floor(initialTime)}`
     if (appliedSeekRef.current === key) return
     appliedSeekRef.current = key
     const segments = lessonData.materials?.segments ?? []
-    const matched = segments.filter(s => s.start >= initialTime - 15 && s.start <= initialTime + 45)
-    const closest = segments.find(s => s.start <= initialTime && s.end >= initialTime)
-      ?? matched[0]
-    setInspector({
-      title: lessonData.lesson.title || '课堂回放定位',
-      rangeLabel: formatClock(initialTime),
-      segments: matched.length ? matched : segments.slice(0, 8),
-      highlightIds: new Set(closest ? [closest.id] : []),
-      startTime: initialTime,
-    })
+    const closest =
+      segments.find(s => s.start <= initialTime && s.end >= initialTime) ??
+      segments.find(s => s.start >= initialTime - 5) ??
+      segments[segments.length - 1]
+    setActiveTab('transcript')
+    setTranscriptQuery('')
+    setTargetSeekTime(initialTime)
+    setActiveSegmentId(closest?.id ?? null)
+    if (transcriptVideoRef.current && transcriptVideoRef.current.readyState >= 1) {
+      transcriptVideoRef.current.currentTime = initialTime
+      void transcriptVideoRef.current.play().catch(() => {})
+    }
+    if (closest?.id) {
+      window.setTimeout(() => {
+        segmentRefs.current[closest.id]?.scrollIntoView({behavior: 'smooth', block: 'center'})
+      }, 150)
+    }
   }, [lessonId, initialTime, lessonData])
 
   // Persist reading/playback position for TodayPage "继续阅读"
-  const progressSeconds = inspector?.startTime ?? initialTime ?? 0
+  const progressSeconds = targetSeekTime ?? inspector?.startTime ?? initialTime ?? 0
   useEffect(() => {
     if (!courseId || !lessonId || !lessonData) return
     const timer = window.setTimeout(() => {
@@ -190,6 +203,33 @@ export function LessonWorkspacePage({
   const materials = lessonData?.materials
   const analysis = lessonData?.analysis
   const slidesPdf = lessonData?.slides_pdf
+
+  const videoStreams = useMemo(() => {
+    const raw = (materials?.videos ?? []).filter(v => Boolean(v.url))
+    if (raw.length > 0) {
+      const sorted = [...raw].sort((a, b) => {
+        const aPpt = (a.type || '').toUpperCase().includes('PPT') ? 0 : 1
+        const bPpt = (b.type || '').toUpperCase().includes('PPT') ? 0 : 1
+        return aPpt - bPpt
+      })
+      return sorted.map((v, i) => ({
+        label: (v.type || '').toUpperCase().includes('PPT')
+          ? 'PPT 录屏'
+          : i === 0
+            ? '课堂回放'
+            : '教室画面',
+        url: v.url!,
+      }))
+    }
+    const single = materials?.video_url || materials?.ppt_video_url
+    return single ? [{label: '课堂回放', url: single}] : []
+  }, [materials?.videos, materials?.video_url, materials?.ppt_video_url])
+
+  const activeVideoUrl = videoStreams[selectedVideoIdx]?.url || videoStreams[0]?.url || ''
+
+  useEffect(() => {
+    setSelectedVideoIdx(0)
+  }, [lessonId])
 
   const allSegments = useMemo(() => {
     if (materials?.segments?.length) return materials.segments
@@ -279,6 +319,17 @@ export function LessonWorkspacePage({
     if (!videoRef.current) return
     videoRef.current.currentTime = seconds
     void videoRef.current.play().catch(() => {})
+  }
+
+  function jumpTranscriptPlayer(seconds: number, segId?: string) {
+    setTargetSeekTime(seconds)
+    if (segId) setActiveSegmentId(segId)
+    const el = transcriptVideoRef.current
+    if (!el) return
+    if (el.readyState >= 1) {
+      el.currentTime = seconds
+      void el.play().catch(() => {})
+    }
   }
 
   function lessonStatusBadge(item: LessonSummary) {
@@ -884,11 +935,80 @@ export function LessonWorkspacePage({
               {/* Tab 2: Raw Transcript */}
               {activeTab === 'transcript' && (
                 <div className="wb-transcript-pane">
+                  {activeVideoUrl && (
+                    <div className="wb-transcript-player">
+                      <video
+                        ref={transcriptVideoRef}
+                        src={activeVideoUrl}
+                        controls
+                        playsInline
+                        onError={() => setVideoPlaybackError(true)}
+                        onLoadedMetadata={() => {
+                          setVideoPlaybackError(false)
+                          const el = transcriptVideoRef.current
+                          if (el && targetSeekTime !== null) {
+                            el.currentTime = targetSeekTime
+                            void el.play().catch(() => {})
+                          }
+                        }}
+                        onTimeUpdate={() => {
+                          const el = transcriptVideoRef.current
+                          if (!el || allSegments.length === 0) return
+                          const t = el.currentTime
+                          const hit = allSegments.find(s => t >= s.start && t <= s.end)
+                          if (hit && hit.id !== activeSegmentId) {
+                            setActiveSegmentId(hit.id)
+                          }
+                        }}
+                      />
+                      <div className="wb-transcript-player-bar">
+                        {videoStreams.length > 1 && (
+                          <div className="wb-video-stream-tabs">
+                            {videoStreams.map((stream, idx) => (
+                              <button
+                                key={stream.url}
+                                type="button"
+                                className={`wb-clue-kind-pill ${selectedVideoIdx === idx ? 'is-active' : ''}`}
+                                onClick={() => {
+                                  const cur = transcriptVideoRef.current?.currentTime
+                                  if (cur !== undefined && Number.isFinite(cur)) {
+                                    setTargetSeekTime(cur)
+                                  }
+                                  setSelectedVideoIdx(idx)
+                                }}
+                              >
+                                {stream.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {targetSeekTime !== null && (
+                          <span className="wb-mono-num">已定位到 {formatClock(targetSeekTime)}</span>
+                        )}
+                      </div>
+                      {videoPlaybackError && (
+                        <div className="wb-video-fallback" role="status">
+                          <span>当前视频流加载失败，可重新登录或在原回放页打开。</span>
+                          {lesson?.source_url && (
+                            <a
+                              href={lesson.source_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="wb-inline-link"
+                            >
+                              前往原回放页
+                            </a>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="wb-transcript-bar">
                     <div className="wb-search-input">
                       <Search size={15} aria-hidden="true" />
                       <input
-                        type="search"
+                        type="text"
                         value={transcriptQuery}
                         onChange={e => setTranscriptQuery(e.target.value)}
                         placeholder="在课堂原话中搜索关键词…"
@@ -921,12 +1041,23 @@ export function LessonWorkspacePage({
                     />
                   ) : (
                     <div className="wb-transcript-list">
-                      {filteredTranscript.map(seg => (
-                        <div key={seg.id} className="wb-transcript-row">
-                          <time>{formatClock(seg.start)}</time>
-                          <p>{seg.text}</p>
-                        </div>
-                      ))}
+                      {filteredTranscript.map(seg => {
+                        const isActive = activeSegmentId === seg.id
+                        return (
+                          <button
+                            key={seg.id}
+                            ref={el => {
+                              segmentRefs.current[seg.id] = el
+                            }}
+                            type="button"
+                            className={`wb-transcript-row is-clickable ${isActive ? 'is-active' : ''}`}
+                            onClick={() => jumpTranscriptPlayer(seg.start, seg.id)}
+                          >
+                            <time>{formatClock(seg.start)}</time>
+                            <p>{seg.text}</p>
+                          </button>
+                        )
+                      })}
                     </div>
                   )}
                 </div>
@@ -1101,11 +1232,11 @@ export function LessonWorkspacePage({
               <div className="wb-inspector-body">
                 <h4>{inspector.title}</h4>
 
-                {materials?.video_url && (
+                {activeVideoUrl && (
                   <div className="wb-inspector-video">
                     <video
                       ref={videoRef}
-                      src={materials.video_url}
+                      src={activeVideoUrl}
                       controls
                       playsInline
                       onError={() => setVideoPlaybackError(true)}

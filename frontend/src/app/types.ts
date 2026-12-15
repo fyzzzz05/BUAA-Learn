@@ -174,6 +174,8 @@ export interface LessonMaterials {
   segments?: TranscriptSegment[]
   slides?: SlideItem[]
   video_url?: string
+  ppt_video_url?: string
+  videos?: {type?: string; url?: string; duration?: number}[]
   platform_chapters?: PlatformChapter[]
   platform_summary?: PlatformSummary
   missing?: string[]

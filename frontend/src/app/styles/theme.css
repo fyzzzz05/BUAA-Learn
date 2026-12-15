@@ -4754,6 +4754,61 @@ details[open] > summary .wb-tl-chevron {
   font-weight: 500;
 }
 
+/* ═══ Inline Transcript Video Player & Seek Highlight ═══ */
+.wb-transcript-player {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+}
+.wb-transcript-player video {
+  width: 100%;
+  max-height: 320px;
+  border-radius: 8px;
+  background: #0f172a;
+  display: block;
+}
+.wb-transcript-player-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--wb-muted);
+}
+.wb-video-stream-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wb-transcript-row.is-clickable {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 8px;
+  transition: background-color 0.14s ease;
+}
+.wb-transcript-row.is-clickable:hover,
+.wb-transcript-row.is-clickable:focus-visible {
+  background: var(--wb-surface-2);
+}
+.wb-transcript-row.is-clickable:focus {
+  outline: none;
+}
+.wb-transcript-row.is-active {
+  background: var(--wb-brand-soft);
+}
+.wb-transcript-row.is-active time {
+  color: var(--wb-brand);
+  font-weight: 600;
+}
+
 /* ═══ Today Page & Daily Preferences (v0.4.2) ═══ */
 .wb-today-header-meta {
   display: flex;
