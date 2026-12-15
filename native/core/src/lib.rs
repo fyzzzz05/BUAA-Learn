@@ -17,6 +17,7 @@ pub mod legacy_windows;
 pub mod materials;
 pub mod network;
 pub mod school_ffi;
+pub mod search;
 pub mod slide_image;
 pub mod slide_pdf;
 pub mod store;
