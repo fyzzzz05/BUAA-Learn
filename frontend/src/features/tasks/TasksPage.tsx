@@ -5,13 +5,14 @@ import {
   Bookmark,
   Check,
   CheckSquare,
-  Clock,
-  EyeOff,
+  ChevronDown,
+  ChevronUp,
   ListPlus,
   NotebookPen,
   Play,
   RotateCcw,
   Sparkles,
+  X,
 } from 'lucide-react'
 import {api} from '@/app/api'
 import {courseHref} from '@/app/router'
@@ -33,7 +34,7 @@ type ClueStatusFilter = 'pending' | 'confirmed' | 'bookmarked' | 'ignored'
 type ClueKindFilter = 'all' | ClueKind
 
 const CLUE_KINDS: {value: ClueKindFilter; label: string}[] = [
-  {value: 'all', label: '全部类别'},
+  {value: 'all', label: '全部'},
   {value: 'homework', label: '作业'},
   {value: 'exam', label: '考试'},
   {value: 'schedule', label: '课程变动'},
@@ -100,6 +101,13 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
     return list
   }, [cluesData?.clues, clueStatus])
 
+  const visibleKindPills = useMemo(() => {
+    const byKind = cluesData?.counts.by_kind
+    return CLUE_KINDS.filter(
+      item => item.value === 'all' || item.value === clueKind || (byKind?.[item.value] ?? 0) > 0,
+    )
+  }, [cluesData?.counts.by_kind, clueKind])
+
   const courseOptions = useMemo<SelectOption[]>(() => {
     const map = new Map<string, string>()
     for (const c of state?.courses ?? []) map.set(c.id, c.name)
@@ -154,7 +162,7 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
           method: 'POST',
           body: JSON.stringify({}),
         })
-        notify('已确认并加入待完成作业', 'success')
+        notify('已加入待完成作业', 'success')
         await Promise.all([loadClues(), refresh()])
       } catch (err) {
         notify(err instanceof Error ? err.message : '转为待办失败', 'danger')
@@ -184,17 +192,7 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
 
   return (
     <div className="wb-page">
-      <PageHeader
-        title="作业与事项"
-        meta={
-          <div className="wb-tasks-header-meta">
-            {pendingClueCount > 0 && (
-              <StatusBadge tone="amber">{pendingClueCount} 条待核对线索</StatusBadge>
-            )}
-            {todoCount > 0 && <StatusBadge tone="blue">{todoCount} 项待完成</StatusBadge>}
-          </div>
-        }
-      />
+      <PageHeader title="作业与事项" />
 
       <div className="wb-tasks-toolbar">
         <SegmentedTabs<TaskTab>
@@ -236,49 +234,48 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
               ariaLabel="线索处理状态"
               options={[
                 {value: 'pending', label: '待核对', count: cluesData?.counts.pending ?? 0},
-                {value: 'confirmed', label: '已确认', count: cluesData?.counts.confirmed ?? 0},
-                {value: 'bookmarked', label: '已收藏', count: cluesData?.counts.bookmarked ?? 0},
+                {value: 'confirmed', label: '已保留', count: cluesData?.counts.confirmed ?? 0},
+                {value: 'bookmarked', label: '收藏', count: cluesData?.counts.bookmarked ?? 0},
                 {value: 'ignored', label: '已忽略', count: cluesData?.counts.ignored ?? 0},
               ]}
             />
 
-            <div className="wb-clues-kind-pills" role="group" aria-label="线索类别筛选">
-              {CLUE_KINDS.map(item => {
-                const active = clueKind === item.value
-                const count =
-                  item.value === 'all' ? undefined : cluesData?.counts.by_kind?.[item.value]
-                return (
-                  <button
-                    key={item.value}
-                    type="button"
-                    className={`wb-clue-kind-pill ${active ? 'is-active' : ''}`}
-                    aria-pressed={active}
-                    onClick={() => setClueKind(item.value)}
-                  >
-                    <span>{item.label}</span>
-                    {count !== undefined && count > 0 && <small>{count}</small>}
-                  </button>
-                )
-              })}
-            </div>
+            {visibleKindPills.length > 2 && (
+              <div className="wb-clues-kind-pills" role="group" aria-label="线索类别筛选">
+                {visibleKindPills.map(item => {
+                  const active = clueKind === item.value
+                  const count =
+                    item.value === 'all' ? undefined : cluesData?.counts.by_kind?.[item.value]
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      className={`wb-clue-kind-pill ${active ? 'is-active' : ''}`}
+                      aria-pressed={active}
+                      onClick={() => setClueKind(item.value)}
+                    >
+                      <span>{item.label}</span>
+                      {count !== undefined && count > 0 && <small>{count}</small>}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
 
-          {cluesData?.coverage && (
+          {cluesData?.coverage && cluesData.coverage.unfetched_lessons > 0 && (
             <div className="wb-clues-coverage">
               <span>
-                已从 <strong>{cluesData.coverage.scanned_lessons}</strong> /{' '}
-                {cluesData.coverage.total_lessons} 讲本地字幕提取；未确认线索仅作参考，不会触发正式截止提醒。
+                已扫描 {cluesData.coverage.scanned_lessons} / {cluesData.coverage.total_lessons} 讲
               </span>
-              {cluesData.coverage.unfetched_lessons > 0 && (
-                <button
-                  type="button"
-                  className="wb-search-coverage-toggle"
-                  onClick={() => onNavigate('#/pack')}
-                >
-                  <span>{cluesData.coverage.unfetched_lessons} 讲尚未获取材料</span>
-                  <ArrowUpRight size={13} aria-hidden="true" />
-                </button>
-              )}
+              <button
+                type="button"
+                className="wb-search-coverage-toggle"
+                onClick={() => onNavigate('#/pack')}
+              >
+                <span>获取其余 {cluesData.coverage.unfetched_lessons} 讲材料</span>
+                <ArrowUpRight size={13} aria-hidden="true" />
+              </button>
             </div>
           )}
 
@@ -297,15 +294,10 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
                 clueStatus === 'pending'
                   ? '暂无待核对的课堂线索'
                   : clueStatus === 'confirmed'
-                    ? '暂无已确认线索'
+                    ? '暂无已保留线索'
                     : clueStatus === 'bookmarked'
                       ? '暂无收藏的线索'
                       : '暂无已忽略线索'
-              }
-              description={
-                cluesData && cluesData.coverage.scanned_lessons === 0
-                  ? '先在 AI 资料包中获取课程材料，系统会自动从字幕里标出作业、考试与调停课线索。'
-                  : undefined
               }
               action={
                 cluesData && cluesData.coverage.scanned_lessons === 0 ? (
@@ -328,146 +320,169 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
                 const href = courseHref(clue.course_id, clue.lesson_id, clue.start)
                 return (
                   <article key={clue.id} className="wb-clue-card">
-                    <div className="wb-clue-head">
-                      <StatusBadge tone={KIND_TONES[clue.kind] || 'neutral'}>
-                        {clue.kind_label}
-                      </StatusBadge>
-                      <span className="wb-search-hit-course">{clue.course_name}</span>
-                      <span className="wb-search-hit-sep">·</span>
-                      <span className="wb-search-hit-lesson">{clue.lesson_title}</span>
-                      <span className="wb-search-hit-time">
-                        <Clock size={11} aria-hidden="true" />
-                        {formatClock(clue.start)}
-                      </span>
-                      {clue.mention_count > 1 && (
-                        <StatusBadge tone="neutral">提及 {clue.mention_count} 次</StatusBadge>
-                      )}
-                      {clue.due_hint && (
-                        <span className={`wb-clue-due ${clue.date_ambiguous ? 'is-ambiguous' : ''}`}>
-                          {clue.due_hint}
-                          {clue.date_ambiguous ? ' · 待核对' : ''}
-                        </span>
-                      )}
-                      {clue.updates_previous && (
-                        <StatusBadge tone="amber">时间变更</StatusBadge>
-                      )}
+                    <div className="wb-clue-top">
+                      <div className="wb-clue-head">
+                        <StatusBadge tone={KIND_TONES[clue.kind] || 'neutral'}>
+                          {clue.kind_label}
+                        </StatusBadge>
+                        <span className="wb-search-hit-course">{clue.course_name}</span>
+                        <span className="wb-search-hit-sep">·</span>
+                        <span className="wb-search-hit-lesson">{clue.lesson_title}</span>
+                        <button
+                          type="button"
+                          className="wb-clue-time-link"
+                          title={clue.has_recording ? '跳转该时间点回放' : '查看该课次'}
+                          onClick={() => onNavigate(href)}
+                        >
+                          <Play size={10} aria-hidden="true" />
+                          <span>{formatClock(clue.start)}</span>
+                        </button>
+                        {clue.mention_count > 1 && (
+                          <span className="wb-clue-meta-tag">提及 {clue.mention_count} 次</span>
+                        )}
+                        {clue.due_hint && (
+                          <span className={`wb-clue-due ${clue.date_ambiguous ? 'is-ambiguous' : ''}`}>
+                            {clue.due_hint}
+                            {clue.date_ambiguous ? ' · 待核对' : ''}
+                          </span>
+                        )}
+                        {clue.updates_previous && (
+                          <StatusBadge tone="amber">时间变更</StatusBadge>
+                        )}
+                      </div>
+
+                      <div className="wb-clue-utils">
+                        {hasCtx && (
+                          <button
+                            type="button"
+                            className="wb-clue-util-btn"
+                            aria-expanded={showCtx}
+                            aria-label={showCtx ? '收起前后文' : '展开前后文'}
+                            title={showCtx ? '收起前后文' : '展开前后文'}
+                            onClick={() =>
+                              setExpandedCtx(prev => ({...prev, [clue.id]: !prev[clue.id]}))
+                            }
+                          >
+                            {showCtx ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className={`wb-clue-util-btn ${clue.bookmarked ? 'is-bookmarked' : ''}`}
+                          aria-label={clue.bookmarked ? '取消收藏' : '收藏'}
+                          title={clue.bookmarked ? '取消收藏' : '收藏'}
+                          disabled={isBusy}
+                          onClick={() =>
+                            void handlePatchClue(
+                              clue,
+                              {bookmarked: !clue.bookmarked},
+                              clue.bookmarked ? '已取消收藏' : '已收藏',
+                            )
+                          }
+                        >
+                          <Bookmark size={14} />
+                        </button>
+                      </div>
                     </div>
 
                     <p className="wb-clue-quote">{clue.quote}</p>
 
                     {hasCtx && showCtx && (
                       <div className="wb-clue-context">
-                        {clue.context_before && <p>前文：{clue.context_before}</p>}
-                        {clue.context_after && <p>后文：{clue.context_after}</p>}
+                        {clue.context_before && <p>{clue.context_before}</p>}
+                        {clue.context_after && <p>{clue.context_after}</p>}
                       </div>
                     )}
 
-                    <div className="wb-clue-actions">
-                      {clue.status !== 'confirmed' ? (
-                        <button
-                          type="button"
-                          className="wb-search-action is-primary"
-                          disabled={isBusy}
-                          onClick={() =>
-                            void handlePatchClue(clue, {status: 'confirmed'}, '已确认该线索')
-                          }
-                        >
-                          <Check size={12} aria-hidden="true" />
-                          <span>确认</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="wb-search-action"
-                          disabled={isBusy}
-                          onClick={() =>
-                            void handlePatchClue(clue, {status: 'pending'}, '已移回待核对')
-                          }
-                        >
-                          <RotateCcw size={12} aria-hidden="true" />
-                          <span>取消确认</span>
-                        </button>
+                    <div className="wb-clue-decision">
+                      {clue.status === 'pending' && (
+                        <>
+                          {clue.task_id ? (
+                            <span className="wb-clue-converted">
+                              <CheckSquare size={12} aria-hidden="true" />
+                              <span>已加入待办</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="wb-clue-btn is-primary"
+                              disabled={isBusy}
+                              onClick={() => void handleConvertToTask(clue)}
+                            >
+                              <ListPlus size={13} aria-hidden="true" />
+                              <span>加入待办</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="wb-clue-btn"
+                            disabled={isBusy}
+                            onClick={() =>
+                              void handlePatchClue(clue, {status: 'confirmed'}, '已保留至重要线索')
+                            }
+                          >
+                            <Check size={13} aria-hidden="true" />
+                            <span>仅保留</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="wb-clue-btn is-quiet"
+                            disabled={isBusy}
+                            onClick={() =>
+                              void handlePatchClue(clue, {status: 'ignored'}, '已忽略')
+                            }
+                          >
+                            <X size={13} aria-hidden="true" />
+                            <span>忽略</span>
+                          </button>
+                        </>
                       )}
 
-                      {clue.task_id ? (
-                        <span className="wb-clue-converted">
-                          <CheckSquare size={12} aria-hidden="true" />
-                          <span>已转待办</span>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="wb-search-action"
-                          disabled={isBusy}
-                          onClick={() => void handleConvertToTask(clue)}
-                        >
-                          <ListPlus size={12} aria-hidden="true" />
-                          <span>转为待办</span>
-                        </button>
+                      {clue.status === 'confirmed' && (
+                        <>
+                          {clue.task_id ? (
+                            <span className="wb-clue-converted">
+                              <CheckSquare size={12} aria-hidden="true" />
+                              <span>已加入待办</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="wb-clue-btn is-primary"
+                              disabled={isBusy}
+                              onClick={() => void handleConvertToTask(clue)}
+                            >
+                              <ListPlus size={13} aria-hidden="true" />
+                              <span>加入待办</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="wb-clue-btn is-quiet"
+                            disabled={isBusy}
+                            onClick={() =>
+                              void handlePatchClue(clue, {status: 'pending'}, '已移回待核对')
+                            }
+                          >
+                            <RotateCcw size={12} aria-hidden="true" />
+                            <span>移回待核对</span>
+                          </button>
+                        </>
                       )}
 
-                      <button
-                        type="button"
-                        className={`wb-search-action ${clue.bookmarked ? 'is-active' : ''}`}
-                        disabled={isBusy}
-                        onClick={() =>
-                          void handlePatchClue(
-                            clue,
-                            {bookmarked: !clue.bookmarked},
-                            clue.bookmarked ? '已取消收藏' : '已收藏线索',
-                          )
-                        }
-                      >
-                        <Bookmark size={12} aria-hidden="true" />
-                        <span>{clue.bookmarked ? '已收藏' : '收藏'}</span>
-                      </button>
-
-                      {clue.status !== 'ignored' ? (
+                      {clue.status === 'ignored' && (
                         <button
                           type="button"
-                          className="wb-search-action"
+                          className="wb-clue-btn"
                           disabled={isBusy}
                           onClick={() =>
-                            void handlePatchClue(clue, {status: 'ignored'}, '已忽略该线索')
-                          }
-                        >
-                          <EyeOff size={12} aria-hidden="true" />
-                          <span>忽略</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="wb-search-action"
-                          disabled={isBusy}
-                          onClick={() =>
-                            void handlePatchClue(clue, {status: 'pending'}, '已恢复为待核对')
+                            void handlePatchClue(clue, {status: 'pending'}, '已恢复')
                           }
                         >
                           <RotateCcw size={12} aria-hidden="true" />
                           <span>恢复</span>
                         </button>
                       )}
-
-                      {hasCtx && (
-                        <button
-                          type="button"
-                          className="wb-search-action"
-                          onClick={() =>
-                            setExpandedCtx(prev => ({...prev, [clue.id]: !prev[clue.id]}))
-                          }
-                        >
-                          <span>{showCtx ? '收起上下文' : '看上下文'}</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        className="wb-search-action"
-                        onClick={() => onNavigate(href)}
-                      >
-                        <Play size={12} aria-hidden="true" />
-                        <span>{clue.has_recording ? '回放核对' : '查看课次'}</span>
-                      </button>
                     </div>
                   </article>
                 )
@@ -481,7 +496,6 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
             compact
             icon={<Bell size={24} />}
             title="暂无重要事项"
-            description="生成课堂笔记后，老师提到的考试安排与考核调整会自动汇总到这里。"
           />
         ) : (
           <div className="wb-surface-list">
@@ -513,11 +527,6 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
           compact
           icon={tab === 'todo' ? <CheckSquare size={24} /> : <NotebookPen size={24} />}
           title={tab === 'todo' ? '当前没有待完成作业' : '还没有已勾选的作业'}
-          description={
-            tab === 'todo'
-              ? '可以从「课堂线索」一键转为待办，或生成课堂笔记自动汇总。'
-              : undefined
-          }
         />
       ) : (
         <div className="wb-surface-list">
