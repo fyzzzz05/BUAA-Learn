@@ -1,9 +1,7 @@
-name: Desktop installers
+name: Desktop installers (Legacy Electron - Archived)
 
 on:
   workflow_dispatch:
-  push:
-    tags: ["v*"]
 
 permissions:
   contents: read
