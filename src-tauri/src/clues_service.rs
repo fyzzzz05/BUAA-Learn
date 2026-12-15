@@ -22,7 +22,7 @@ pub(super) struct Filter {
     #[serde(default)]
     include_ignored: String,
 }
-fn scan(db: &Store, o: &str, states: &Value, f: Filter) -> Result<Value, ApiError> {
+pub(super) fn scan(db: &Store, o: &str, states: &Value, f: Filter) -> Result<Value, ApiError> {
     let mut result = vec![];
     let mut counts = json!({"pending":0,"confirmed":0,"ignored":0,"bookmarked":0,"by_kind":{}});
     for (k, _, _) in RULES {

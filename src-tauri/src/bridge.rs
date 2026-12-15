@@ -1,5 +1,7 @@
 #[path = "clues_service.rs"]
 mod clues_service;
+#[path = "daily_service.rs"]
+pub(crate) mod daily_service;
 #[path = "pack_service.rs"]
 pub(crate) mod pack_service;
 #[path = "search_service.rs"]
@@ -123,7 +125,22 @@ pub async fn start_bridge(
         assets,
         pack_runs: Mutex::new(HashMap::new()),
     });
+    daily_service::timer(Arc::downgrade(&state));
     let app = Router::new()
+        .route("/api/today", get(daily_service::today))
+        .route("/api/today/read", post(daily_service::read))
+        .route("/api/today/progress", put(daily_service::progress))
+        .route(
+            "/api/notifications/settings",
+            get(daily_service::settings).put(daily_service::save),
+        )
+        .route("/api/notifications", get(daily_service::notifications))
+        .route(
+            "/api/notifications/read",
+            post(daily_service::read_notifications),
+        )
+        .route("/api/automations/run-due", post(daily_service::run))
+        .route("/api/automations/backfill", post(daily_service::backfill))
         .route("/api/search", get(search_service::search))
         .route(
             "/api/search/history",
@@ -327,7 +344,7 @@ async fn health(State(state): State<Shared>) -> Json<Value> {
     )
 }
 
-struct ApiError(StatusCode, &'static str);
+pub(crate) struct ApiError(StatusCode, &'static str);
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "未找到本地记录");
 const INTERNAL: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "本地数据操作失败");
 
@@ -453,7 +470,8 @@ async fn queue(s: Shared, w: Work) -> Result<(StatusCode, Json<Value>), ApiError
 }
 async fn app_state(State(state): State<Shared>) -> ApiResult {
     let auth = state.auth.status();
-    database(state, move |store, owner, name| {
+    let manager = state.auth.clone();
+    let Json(mut snapshot)=database(state, move |store, owner, name| {
         if auth["profile"]["owner"].as_str().unwrap_or_default()!=owner{return Err(ApiError(StatusCode::CONFLICT,"账户已切换，请重试"))}
         let model = store.get_setting("model")?;
         let mut result = json!({
@@ -500,7 +518,16 @@ async fn app_state(State(state): State<Shared>) -> ApiResult {
         }
         result["notices"] = Value::Array(notices);
         Ok(result)
-    }).await
+    }).await?;
+    // A job may have finished while the blocking database read was queued.
+    let latest = manager.status();
+    if latest["profile"]["owner"] != snapshot["auth"]["profile"]["owner"] {
+        return Err(ApiError(StatusCode::CONFLICT, "账户已切换，请重试"));
+    }
+    for k in ["state", "message", "logged_in", "recording_authorized"] {
+        snapshot["auth"][k] = latest[k].clone()
+    }
+    Ok(Json(snapshot))
 }
 
 fn titles<'a>(items: impl Iterator<Item = &'a Value>) -> String {
@@ -1143,6 +1170,15 @@ mod tests {
             s.request(Method::GET, "/api/clues"),
             s.request(Method::PATCH, "/api/clues/x"),
             s.request(Method::POST, "/api/clues/x/to-task"),
+            s.request(Method::GET, "/api/today"),
+            s.request(Method::POST, "/api/today/read"),
+            s.request(Method::PUT, "/api/today/progress"),
+            s.request(Method::GET, "/api/notifications/settings"),
+            s.request(Method::PUT, "/api/notifications/settings"),
+            s.request(Method::GET, "/api/notifications"),
+            s.request(Method::POST, "/api/notifications/read"),
+            s.request(Method::POST, "/api/automations/run-due"),
+            s.request(Method::POST, "/api/automations/backfill"),
             s.request(Method::GET, "/api/courses/c"),
             s.request(Method::GET, "/api/lessons/1"),
             s.request(Method::GET, "/api/assistant"),
@@ -1432,6 +1468,24 @@ mod tests {
         assert!(s.secrets.load(&owner).unwrap().unwrap().recording.is_none());
         *s.school.0.lock().unwrap() = "expired";
         s.job("/api/sync", "failed").await;
+        for _ in 0..2 {
+            assert_eq!(
+                s.post("/api/automations/run-due", 200).await["queued"],
+                json!([])
+            );
+            assert!(s.get("/api/today").await["auth_warning"]
+                .as_str()
+                .unwrap()
+                .contains("过期"));
+        }
+        let feed = s.get("/api/notifications").await;
+        assert_eq!(
+            rows(&feed["notifications"])
+                .iter()
+                .filter(|n| n["category"] == "login_expired")
+                .count(),
+            1
+        );
         assert_eq!(
             s.post("/api/sync", 401).await["detail"],
             "学校登录已过期，请重新登录"
@@ -1723,6 +1777,151 @@ mod tests {
                 .filter(|n| n.starts_with("vol-") && n.ends_with(".txt"))
                 .count() as u64,
             split["volume_count"].as_u64().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn daily_offline_persistence_and_notifications() {
+        let s = Server::start(true).await;
+        let path = s.dir.path().join("test.sqlite3");
+        let mut db = Store::open(&path).unwrap();
+        db.set_setting("model", &json!({})).unwrap();
+        db.put(
+            "a",
+            Kind::Lesson,
+            "l",
+            &json!({"id":"l","course_id":"c","date":"2026-01-01"}),
+        )
+        .unwrap();
+        db.put("a", Kind::Material, "l", &json!({"slides":[{}]}))
+            .unwrap();
+        let due = (Utc::now() + chrono::Duration::hours(8)).date_naive();
+        db.put(
+            "a",
+            Kind::Task,
+            "x",
+            &json!({"id":"x","confirmed":true,"text":"报告","due_date":due}),
+        )
+        .unwrap();
+        drop(db);
+        let write = |method, path, body: Value| {
+            s.request(method, path)
+                .header("X-BUAA-Local", "1")
+                .json(&body)
+                .send()
+        };
+        let home = s.get("/api/today").await;
+        assert_eq!(home["is_free_day"], true);
+        assert_eq!(home["recent_replays"][0]["unread"], true);
+        assert_eq!(home["upcoming_tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            write(Method::POST, "/api/today/read", json!({"mark_all":true}))
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            write(
+                Method::PUT,
+                "/api/today/progress",
+                json!({"lesson_id":"l","course_id":"c","position_seconds":12.5})
+            )
+            .await
+            .unwrap()
+            .status(),
+            200
+        );
+        let home = s.get("/api/today").await;
+        assert_eq!(home["continue_reading"][0]["position_seconds"], 12.5);
+        assert_eq!(home["recent_replays"][0]["unread"], false);
+        let url = "/api/notifications/settings";
+        assert_eq!(
+            write(Method::PUT, url, json!({"quiet_hours":{"start":"7:00"}}))
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        assert_eq!(
+            write(Method::PUT, url, json!({"enabled":false}))
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(s.get(url).await["enabled"], false);
+        let feed = s.get("/api/notifications").await;
+        assert_eq!(feed["unread_count"], 1);
+        assert_eq!(
+            write(
+                Method::POST,
+                "/api/notifications/read",
+                json!({"ids":[feed["notifications"][0]["id"]]})
+            )
+            .await
+            .unwrap()
+            .status(),
+            200
+        );
+        assert_eq!(s.get("/api/notifications").await["unread_count"], 0);
+        let mut db = Store::open(&path).unwrap();
+        assert_eq!(
+            db.get("a", Kind::Meta, "reading_progress")
+                .unwrap()
+                .unwrap()[0]["position_seconds"],
+            12.5
+        );
+        db.put(
+            "a",
+            Kind::Task,
+            "x",
+            &json!({"id":"x","confirmed":true,"due_date":due.succ_opt()}),
+        )
+        .unwrap();
+        let feed = s.get("/api/notifications").await;
+        assert_eq!(feed["unread_count"], 1);
+        assert_eq!(feed["notifications"][0]["deliver_system"], false);
+    }
+
+    #[tokio::test]
+    async fn due_and_backfill() {
+        let s = Server::start(false).await;
+        s.connect("abc").await;
+        s.job("/api/sync", "completed").await;
+        let put = s
+            .request(Method::PUT, "/api/courses/c/automation")
+            .header("X-BUAA-Local", "1")
+            .json(&json!({"enabled":true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put.status(), 200);
+        let url = "/api/automations/run-due";
+        assert_eq!(s.post(url, 200).await["queued"], json!(["c"]));
+        assert_eq!(s.post(url, 200).await["queued"], json!([]));
+        s.settle().await;
+        let response = s
+            .request(Method::POST, "/api/automations/backfill")
+            .header("X-BUAA-Local", "1")
+            .json(&json!({"course_ids":["c","other"]}))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(response["queued"], json!(["c"]));
+        assert_eq!(response["skipped"], json!(["other"]));
+        s.settle().await;
+        let feed = s.get("/api/notifications").await;
+        assert_eq!(
+            rows(&feed["notifications"])
+                .iter()
+                .filter(|n| n["category"] == "materials_ready")
+                .count(),
+            1,
+            "{feed}"
         );
     }
 }

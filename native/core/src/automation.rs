@@ -93,6 +93,11 @@ pub fn plan(
 ) -> Result<Rule, AutomationError> {
     let now = current.with_timezone(&shanghai());
     let mut result = rule.clone();
+    if !result.enabled {
+        result
+            .extra
+            .insert("auto_analyze".into(), Value::Bool(false));
+    }
     let tracking = match result.tracking_from.as_deref() {
         Some(value) => NaiveDate::parse_from_str(value, "%Y-%m-%d")
             .map_err(|_| AutomationError::InvalidRule)?,

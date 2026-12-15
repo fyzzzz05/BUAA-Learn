@@ -66,7 +66,25 @@ pub fn run() {
                 .on_navigation(move |target| target.origin() == origin);
             #[cfg(desktop)]
             let window = window.title("BUAA Learn").inner_size(1200.0, 800.0);
-            window.build()?;
+            let _main = window.build()?;
+            #[cfg(not(target_os = "android"))]
+            {
+                let main = _main.clone();
+                _main.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        let auth = main.state::<Arc<auth::AuthManager>>();
+                        let resident = auth
+                            .db
+                            .lock()
+                            .ok()
+                            .and_then(|db| db.get_setting("daily_preferences").ok())
+                            .is_some_and(|v| v["desktop_background_resident"] == true);
+                        if resident && main.hide().is_ok() {
+                            api.prevent_close()
+                        }
+                    }
+                });
+            }
             Ok(())
         })
         .run(context)
