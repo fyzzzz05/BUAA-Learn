@@ -10,7 +10,7 @@ use std::{
 };
 
 mod render;
-pub use render::{render_review_prompts, sanitize_filename};
+pub use render::{pack_compression, render_review_prompts, sanitize_filename};
 #[cfg(test)]
 mod tests;
 
@@ -79,6 +79,7 @@ pub enum MissingItem {
     NoTranscript,
     NoPlatformSummary,
     NoSlides,
+    PartialSlideImages,
 }
 
 #[derive(Serialize)]
@@ -107,11 +108,20 @@ fn json(value: &impl Serialize) -> Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(|_| PackError::Invalid)
 }
 fn read_image(path: &PathBuf) -> Result<Vec<u8>> {
-    let meta = path.metadata().map_err(|_| PackError::Image)?;
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|_| PackError::Image)?;
+    let meta = file.metadata().map_err(|_| PackError::Image)?;
     if !meta.is_file() || meta.len() > crate::slide_image::MAX_BYTES as u64 {
         return Err(PackError::Image);
     }
-    std::fs::read(path).map_err(|_| PackError::Image)
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(meta.len() + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| PackError::Image)?;
+    if bytes.len() as u64 != meta.len() {
+        return Err(PackError::Image);
+    }
+    Ok(bytes)
 }
 fn valid(start: f64, end: f64) -> bool {
     start >= 0. && start <= end && end.is_finite()
@@ -185,7 +195,66 @@ fn check_text(value: &serde_json::Value) -> Result<()> {
     }
     Ok(())
 }
-pub fn build_course_pack(mut input: CoursePackInput) -> Result<CanonicalCoursePack> {
+#[derive(Default)]
+pub struct SlideHashCache(std::sync::Mutex<BTreeMap<PathBuf, (FileStamp, String)>>);
+
+#[derive(PartialEq)]
+struct FileStamp {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+fn stamp(path: &PathBuf) -> io::Result<FileStamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let m = path.symlink_metadata()?;
+    if !m.is_file() || m.len() > crate::slide_image::MAX_BYTES as u64 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(FileStamp {
+        len: m.len(),
+        modified: m.modified()?,
+        #[cfg(unix)]
+        identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+    })
+}
+impl SlideHashCache {
+    fn digest(&self, path: &PathBuf) -> Result<String> {
+        let before = match stamp(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+            Err(_) => return Err(PackError::Image),
+        };
+        if let Some((metadata, digest)) = self.0.lock().unwrap().get(path) {
+            if *metadata == before {
+                return Ok(digest.clone());
+            }
+        }
+        let digest = hash(&read_image(path)?);
+        if stamp(path).ok().as_ref() != Some(&before) {
+            return Err(PackError::Image);
+        }
+        let mut cache = self.0.lock().unwrap();
+        if cache.len() >= 32768 {
+            cache.clear()
+        }
+        cache.insert(path.clone(), (before, digest.clone()));
+        Ok(digest)
+    }
+    /// Missing cache files retain their slide index. PDF rendering always verifies bytes.
+    pub fn build(&self, input: CoursePackInput) -> Result<CanonicalCoursePack> {
+        build(input, |path| self.digest(path))
+    }
+}
+
+pub fn build_course_pack(input: CoursePackInput) -> Result<CanonicalCoursePack> {
+    build(input, |p| Ok(hash(&read_image(p)?)))
+}
+fn build(
+    mut input: CoursePackInput,
+    digest: impl Fn(&PathBuf) -> Result<String>,
+) -> Result<CanonicalCoursePack> {
     if input.course_id.trim().is_empty() {
         return Err(PackError::Invalid);
     }
@@ -244,11 +313,19 @@ pub fn build_course_pack(mut input: CoursePackInput) -> Result<CanonicalCoursePa
             missing.push(MissingItem::NoSlides)
         }
         let clues = by_id.remove(&lesson.lesson_id).unwrap_or_default();
-        let image_hashes = lesson
+        let mut image_hashes = lesson
             .slide_image_paths
             .iter()
-            .map(|p| Ok(hash(&read_image(p)?)))
+            .map(&digest)
             .collect::<Result<Vec<_>>>()?;
+        // Preserve the previous empty-cache snapshot and all complete snapshots.
+        if image_hashes.iter().all(String::is_empty) {
+            image_hashes.clear();
+            lesson.slide_image_paths.clear();
+        }
+        if image_hashes.iter().any(String::is_empty) {
+            missing.push(MissingItem::PartialSlideImages);
+        }
         let content_hash = hash(&json(&(
             PACK_SCHEMA_VERSION,
             &lesson,
@@ -390,6 +467,20 @@ pub fn export_course_pack_in(
     cache_dir: &std::path::Path,
     publish: impl FnOnce(PackFiles) -> io::Result<()>,
 ) -> Result<PackExportRecord> {
+    export_course_pack_in_with_progress(bundle, config, previous, cache_dir, |_| {}, publish)
+}
+pub enum PackProgress {
+    Pdf { done: usize, total: usize },
+    Packaging,
+}
+pub fn export_course_pack_in_with_progress(
+    bundle: &CanonicalCoursePack,
+    config: &SavedPackConfig,
+    previous: Option<&PackExportRecord>,
+    cache_dir: &std::path::Path,
+    progress: impl Fn(PackProgress) + Sync,
+    publish: impl FnOnce(PackFiles) -> io::Result<()>,
+) -> Result<PackExportRecord> {
     check_text(&serde_json::to_value(bundle).map_err(|_| PackError::Invalid)?)?;
     let previous = previous.filter(|p| {
         p.course_id == bundle.course_id
@@ -427,7 +518,9 @@ pub fn export_course_pack_in(
         });
     }
     if !selected.is_empty() {
-        publish(render::files(bundle, config, &selected, cache_dir)?)?;
+        publish(render::files(
+            bundle, config, &selected, cache_dir, &progress,
+        )?)?;
     }
     Ok(PackExportRecord {
         course_id: bundle.course_id.clone(),

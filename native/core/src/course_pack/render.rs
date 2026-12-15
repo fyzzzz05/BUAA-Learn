@@ -191,6 +191,9 @@ fn pdf(selected: &[&CanonicalLesson], cache_dir: &std::path::Path) -> Result<Vec
                 .zip(&l.lesson.slide_image_paths)
                 .zip(&l.image_hashes)
             {
+                if expected.is_empty() {
+                    continue;
+                }
                 let bytes = read_image(p)?;
                 if hash(&bytes) != *expected {
                     return Err(PackError::Image);
@@ -207,12 +210,19 @@ fn pdf(selected: &[&CanonicalLesson], cache_dir: &std::path::Path) -> Result<Vec
     let _ = fs::remove_dir(dir);
     result
 }
+pub fn pack_compression(name: &str) -> zip::CompressionMethod {
+    if name.ends_with(".pdf") {
+        zip::CompressionMethod::Stored
+    } else {
+        zip::CompressionMethod::Deflated
+    }
+}
 fn archive(files: PackFiles) -> Result<Vec<u8>> {
     let mut z = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, bytes) in files {
         z.start_file(
-            name,
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+            &name,
+            SimpleFileOptions::default().compression_method(pack_compression(&name)),
         )
         .map_err(|_| PackError::Zip)?;
         z.write_all(&bytes).map_err(|_| PackError::Zip)?;
@@ -224,11 +234,12 @@ pub(super) fn files(
     c: &SavedPackConfig,
     selected: &[&CanonicalLesson],
     cache_dir: &std::path::Path,
+    progress: &(impl Fn(PackProgress) + Sync),
 ) -> Result<PackFiles> {
     let o = options(&c.preset);
     let mut files = PackFiles::new();
     let name = sanitize_filename(&b.course_name);
-    if o.include_slides_pdf {
+    if o.include_slides_pdf || c.format == PackFormat::Pdf {
         if c.split_by_lesson {
             let targets: Vec<(usize, &CanonicalLesson)> = selected
                 .iter()
@@ -254,7 +265,14 @@ pub(super) fn files(
                             let title_part = sanitize_filename(&lesson.lesson.title);
                             let filename = format!("{:02}-{title_part}-课件.pdf", i + 1);
                             let item = pdf(&[lesson], cache_dir).map(|bytes| (filename, bytes));
-                            results.lock().unwrap().push(item);
+                            let mut completed = results.lock().unwrap();
+                            completed.push(item);
+                            if completed.iter().all(Result::is_ok) {
+                                progress(PackProgress::Pdf {
+                                    done: completed.len(),
+                                    total: targets.len(),
+                                })
+                            }
                         });
                     }
                 });
@@ -267,6 +285,7 @@ pub(super) fn files(
             files.insert(format!("{name}-课件.pdf"), pdf(selected, cache_dir)?);
         }
     }
+    progress(PackProgress::Packaging);
     if c.format == PackFormat::Pdf {
         return if files.is_empty() {
             Err(PackError::NoSlides)
@@ -294,6 +313,7 @@ pub(super) fn files(
                 MissingItem::NoRecording => "无录播",
                 MissingItem::NoTranscript => "无转写",
                 MissingItem::NoPlatformSummary => "无平台摘要",
+                MissingItem::PartialSlideImages => "部分本地课件图片缺失",
                 MissingItem::NoSlides => "无课件",
             })
             .collect::<Vec<_>>();
@@ -320,7 +340,7 @@ pub(super) fn files(
         if !labels.is_empty() {
             gaps.push_str(&line)
         }
-        manifest.push(serde_json::json!({"lesson_id":l.lesson.lesson_id,"lesson_uid":l.lesson_uid,"content_hash":l.content_hash,"start_at":l.lesson.start_at,"missing":l.missing,"included":included,"local_images":l.image_hashes.len()}));
+        manifest.push(serde_json::json!({"lesson_id":l.lesson.lesson_id,"lesson_uid":l.lesson_uid,"content_hash":l.content_hash,"start_at":l.lesson.start_at,"missing":l.missing,"included":included,"local_images":l.image_hashes.iter().filter(|h|!h.is_empty()).count()}));
     }
     if gaps.is_empty() {
         gaps.push_str("无缺失材料\n")

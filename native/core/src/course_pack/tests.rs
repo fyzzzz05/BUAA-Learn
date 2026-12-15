@@ -331,6 +331,41 @@ fn split_by_lesson_exports_per_lesson_pdfs() {
         ..Default::default()
     };
     let files = run(&b, &c, None).0;
+    let events = std::sync::Mutex::new(Vec::new());
+    let zip_config = SavedPackConfig {
+        format: PackFormat::Zip,
+        ..c
+    };
+    export_course_pack_in_with_progress(
+        &b,
+        &zip_config,
+        None,
+        &std::env::temp_dir(),
+        |event| {
+            events.lock().unwrap().push(match event {
+                PackProgress::Pdf { done, total } => (done, total),
+                PackProgress::Packaging => (0, 0),
+            })
+        },
+        |files| {
+            let mut archive =
+                zip::ZipArchive::new(std::io::Cursor::new(files.values().next().unwrap())).unwrap();
+            for i in 0..archive.len() {
+                let entry = archive.by_index(i).unwrap();
+                assert_eq!(
+                    entry.compression(),
+                    if entry.name().ends_with(".pdf") {
+                        zip::CompressionMethod::Stored
+                    } else {
+                        zip::CompressionMethod::Deflated
+                    }
+                );
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(events.into_inner().unwrap(), [(1, 2), (2, 2), (0, 0)]);
     let _ = std::fs::remove_file(p1);
     let _ = std::fs::remove_file(p2);
     assert!(files.contains_key("01-第一讲.md"));
@@ -375,4 +410,58 @@ fn incremental_commit() {
         serde_json::from_slice::<PackExportRecord>(&json(&done).unwrap()).unwrap(),
         done
     );
+}
+
+#[test]
+fn partial_cache_preserves_alignment_and_revalidates_at_export() {
+    let path = std::env::temp_dir().join(format!("partial-{}.png", std::process::id()));
+    let missing = path.with_extension("missing");
+    image::RgbImage::new(64, 64).save(&path).unwrap();
+    let mut i = input();
+    let l = &mut i.lessons[0];
+    l.slides.push(Slide {
+        id: "p2".into(),
+        start: 6.,
+        url: String::new(),
+    });
+    l.slide_image_paths = vec![missing.clone(), path.clone()];
+    let cache = SlideHashCache::default();
+    let b = cache.build(i.clone()).unwrap();
+    assert_eq!(b.lessons[0].image_hashes[0], "");
+    assert_eq!(b.lessons[0].missing, [MissingItem::PartialSlideImages]);
+    let cfg = SavedPackConfig {
+        preset: PackPreset::Full,
+        format: PackFormat::Pdf,
+        split_by_lesson: true,
+        ..Default::default()
+    };
+    let (files, record) = run(&b, &cfg, None);
+    assert!(files.values().next().unwrap().starts_with(b"%PDF"));
+    assert_eq!(
+        cache.build(i.clone()).unwrap().lessons[0].content_hash,
+        b.lessons[0].content_hash
+    );
+    std::fs::copy(&path, &missing).unwrap();
+    let complete = cache.build(i.clone()).unwrap();
+    assert_eq!(
+        diff_course_pack(&complete, Some(&record))
+            .updated_lessons
+            .len(),
+        1
+    );
+    assert_eq!(
+        complete.lessons[0].content_hash,
+        build_course_pack(i.clone()).unwrap().lessons[0].content_hash
+    );
+    std::fs::write(&path, b"changed").unwrap();
+    assert_ne!(
+        cache.build(i).unwrap().lessons[0].content_hash,
+        complete.lessons[0].content_hash
+    );
+    assert!(matches!(
+        export_course_pack(&b, &cfg, None, |_| panic!()),
+        Err(PackError::Image)
+    ));
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(missing).unwrap();
 }

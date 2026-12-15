@@ -141,7 +141,10 @@ impl Fingerprint {
             return false;
         }
         let mut total = [0_u32; 3];
-        let mut blocks = [0_u8; 40 * 23];
+        let mut blocks = [0_u16; 40 * 23];
+        let (mut left, mut top, mut right, mut bottom) = (640, 360, 0, 0);
+        let mut strong = [0usize; 2];
+        let mut changed = 0;
         for (i, (a, b)) in self
             .preview
             .pixels()
@@ -152,13 +155,37 @@ impl Fingerprint {
             for c in 0..3 {
                 total[c] += u32::from(delta[c]);
             }
-            if delta.into_iter().any(|d| d > 24) {
-                let block = (i / 640) * 23 / 360 * 40 + (i % 640) / 16;
-                blocks[block] += 1;
-                // Three changed thumbnail pixels can already represent a tiny annotation.
-                if blocks[block] >= 3 {
-                    return false;
-                }
+            let channel = (0..3).max_by_key(|&c| delta[c]).unwrap();
+            let d = delta[channel];
+            if d <= 32 {
+                continue;
+            }
+            let (x, y) = (i % 640, i / 640);
+            let block = &mut blocks[y / 16 * 40 + x / 16];
+            *block += 1;
+            changed += 1;
+            if changed > 240 || *block > 144 {
+                return false;
+            }
+            if d >= 80 {
+                strong[usize::from(a[channel] > b[channel])] += 1;
+                left = left.min(x);
+                right = right.max(x);
+                top = top.min(y);
+                bottom = bottom.max(y);
+            }
+        }
+        // A moving pointer both uncovers and covers pixels in a compact area.
+        // A new pen stroke generally changes pixels in only one direction.
+        let [a, b] = strong;
+        if a + b >= 6 || blocks.into_iter().any(|n| n >= 12) || changed > 96 {
+            let balanced = a.min(b) * 2 >= a.max(b) && a.min(b) >= 3;
+            let pointer = right.saturating_sub(left) <= 20
+                && bottom.saturating_sub(top) <= 20
+                && a + b <= 110;
+            let clock = left >= 564 && top >= 340 && a + b <= 90;
+            if !balanced || !(pointer || clock) {
+                return false;
             }
         }
         total.into_iter().all(|sum| sum <= 576_000)
@@ -350,6 +377,46 @@ mod tests {
         out.into_inner()
     }
 
+    #[test]
+    fn merges_clock_change_and_light_jpeg_artifacts() {
+        let mut base = RgbImage::from_pixel(640, 360, image::Rgb([240; 3]));
+        let mut tick = base.clone();
+        for y in 345..353 {
+            base.put_pixel(580, y, image::Rgb([10; 3]));
+            tick.put_pixel(610, y, image::Rgb([10; 3]));
+        }
+        let original = Fingerprint::new(&base);
+        assert!(original.same(&Fingerprint::new(&tick)));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+            .encode_image(&base)
+            .unwrap();
+        assert!(original.same(&Fingerprint::new(
+            &image::load_from_memory(&jpeg).unwrap().into_rgb8()
+        )));
+    }
+
+    #[test]
+    fn merges_noise_and_pointer_motion_but_keeps_ink() {
+        let mut base = RgbImage::from_pixel(640, 360, image::Rgb([240; 3]));
+        let mut moved = base.clone();
+        for y in 0..10 {
+            for x in 0..=y / 2 {
+                base.put_pixel(100 + x, 100 + y, image::Rgb([0; 3]));
+                moved.put_pixel(103 + x, 101 + y, image::Rgb([0; 3]));
+            }
+        }
+        let original = Fingerprint::new(&base);
+        for x in 20..24 {
+            base.put_pixel(x, 20, image::Rgb([198; 3]));
+        }
+        assert!(original.same(&Fingerprint::new(&base)));
+        assert!(original.same(&Fingerprint::new(&moved)));
+        for x in 10..19 {
+            base.put_pixel(x, 100, image::Rgb([0; 3]));
+        }
+        assert!(!original.same(&Fingerprint::new(&base)));
+    }
     #[test]
     fn preserves_pixels_and_local_annotations_and_merges_nonadjacent_duplicate() {
         let base = RgbImage::from_pixel(640, 360, image::Rgb([240, 240, 240]));
