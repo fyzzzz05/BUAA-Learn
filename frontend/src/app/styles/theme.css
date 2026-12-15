@@ -4203,9 +4203,26 @@ details[open] > summary .wb-tl-chevron {
 }
 .wb-search-date-input {
   height: 34px;
-  padding: 0 8px;
+  padding: 0 9px;
   font-size: 12.5px;
-  width: 132px;
+  width: 136px;
+  border-radius: 9px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+}
+.wb-search-date-input:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-btn:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-btn:focus-visible {
+  outline: none;
+  box-shadow: none;
+  filter: brightness(0.95);
 }
 .wb-search-date-sep {
   color: var(--wb-muted);

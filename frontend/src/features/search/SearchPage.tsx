@@ -281,7 +281,7 @@ export function SearchPage({
             <Search size={17} className="wb-search-bar-icon" aria-hidden="true" />
             <input
               ref={inputRef}
-              type="search"
+              type="text"
               className="wb-search-input"
               placeholder="搜课堂原话、公式概念、智学摘要或学习笔记…"
               value={inputValue}
