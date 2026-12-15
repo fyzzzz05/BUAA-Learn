@@ -1589,7 +1589,7 @@ mod tests {
         assert_eq!(
             s.get("/api/desktop/health").await,
             json!({"status":"ready","runtime":"tauri-rust",
-            "version":"0.4.0-alpha.1","data_directory":s.dir.path()})
+            "version":env!("CARGO_PKG_VERSION"),"data_directory":s.dir.path()})
         );
         let state = s.get("/api/state").await;
         assert_eq!(state["auth"]["profile"], json!({"owner":"a","name":"同学"}));
