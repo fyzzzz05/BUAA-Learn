@@ -343,9 +343,7 @@ a {
   justify-content: space-between;
   gap: 14px;
   padding: 0 24px;
-  background: rgba(250, 249, 246, 0.88);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: var(--wb-bg);
   border-bottom: 1px solid var(--wb-border);
 }
 
@@ -700,6 +698,8 @@ a {
 .wb-segmented-btn.is-active {
   color: var(--wb-brand);
   font-weight: 600;
+  background: var(--wb-surface);
+  box-shadow: var(--wb-shadow-xs);
 }
 
 .wb-segmented-pill {
@@ -1402,8 +1402,15 @@ a {
 }
 .wb-stage-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 24px 28px 40px;
+}
+.wb-stage-scroll.is-transcript-mode {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 28px 0;
 }
 
 /* Lecture Timeline Feed */
@@ -1564,35 +1571,62 @@ details[open] > summary .wb-tl-chevron {
   flex-wrap: wrap;
   margin-bottom: 16px;
 }
+.wb-transcript-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.wb-transcript-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  contain: strict;
+  padding-bottom: 32px;
+}
+.wb-transcript-spacer {
+  position: relative;
+  width: 100%;
+}
+.wb-transcript-window {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+}
 .wb-transcript-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 .wb-transcript-row {
-  display: grid;
-  grid-template-columns: 74px minmax(0, 1fr);
-  gap: 12px;
-  padding: 11px 12px;
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  padding: 10px 12px;
   border-radius: 9px;
   border-bottom: 1px solid var(--wb-border-soft);
-  content-visibility: auto;
-  contain-intrinsic-size: 0 46px;
-  contain: layout style;
 }
 .wb-transcript-row:hover {
   background: #faf9f6;
 }
 .wb-transcript-row time {
+  flex-shrink: 0;
+  width: 66px;
   font-family: var(--wb-font-mono);
   font-size: 12px;
   color: var(--wb-brand);
-  padding-top: 2px;
 }
 .wb-transcript-row p {
   margin: 0;
+  flex: 1;
+  min-width: 0;
   font-size: 14px;
-  line-height: 1.75;
+  line-height: 1.72;
 }
 
 .wb-slides-actions {
@@ -1613,9 +1647,6 @@ details[open] > summary .wb-tl-chevron {
   overflow: hidden;
   background: var(--wb-surface);
   text-align: left;
-  content-visibility: auto;
-  contain-intrinsic-size: 260px 180px;
-  contain: layout style;
   transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .wb-slide-card:hover {

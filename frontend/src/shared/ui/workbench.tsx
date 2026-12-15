@@ -67,7 +67,6 @@ export function EmptyState({
 }
 
 export function SegmentedTabs<T extends string>({
-  id,
   value,
   onChange,
   options,
@@ -92,13 +91,6 @@ export function SegmentedTabs<T extends string>({
             className={cn('wb-segmented-btn', active && 'is-active')}
             onClick={() => onChange(opt.value)}
           >
-            {active && (
-              <motion.span
-                layoutId={`seg-pill-${id}`}
-                className="wb-segmented-pill"
-                transition={{type: 'spring', stiffness: 460, damping: 36}}
-              />
-            )}
             <span className="wb-segmented-label">
               {opt.label}
               {opt.count !== undefined && <span className="wb-segmented-count">{opt.count}</span>}

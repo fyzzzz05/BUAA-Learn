@@ -50,26 +50,23 @@ interface SourceInspectorState {
   startTime?: number
 }
 
-const TRANSCRIPT_BATCH = 140
+const VIRTUAL_OVERSCAN = 12
+const VIRTUAL_BUFFER = 5
 const SLIDES_BATCH = 32
 
-function computeTranscriptWindow(
-  list: TranscriptSegment[],
-  activeId: string | null,
-): {start: number; end: number} {
-  if (list.length <= TRANSCRIPT_BATCH + 40) {
-    return {start: 0, end: list.length}
-  }
-  if (activeId) {
-    const idx = list.findIndex(s => s.id === activeId)
-    if (idx >= 0) {
-      return {
-        start: Math.max(0, idx - 60),
-        end: Math.min(list.length, idx + 100),
-      }
+function findOffsetIndex(offsets: Float64Array, targetY: number): number {
+  let lo = 0
+  let hi = offsets.length - 2
+  if (hi < 0) return 0
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (offsets[mid] <= targetY) {
+      lo = mid
+    } else {
+      hi = mid - 1
     }
   }
-  return {start: 0, end: TRANSCRIPT_BATCH}
+  return lo
 }
 
 function syncCaptionTrackMode(el: HTMLVideoElement | null, enabled: boolean) {
@@ -90,6 +87,8 @@ const TranscriptView = memo(function TranscriptView({
 }) {
   const [query, setQuery] = useState('')
   const deferredQuery = useDeferredValue(query)
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const [viewportMetrics, setViewportMetrics] = useState({width: 720, height: 600})
 
   const filtered = useMemo(() => {
     const q = deferredQuery.trim().toLocaleLowerCase()
@@ -97,51 +96,155 @@ const TranscriptView = memo(function TranscriptView({
     return segments.filter(s => s.text.toLocaleLowerCase().includes(q))
   }, [segments, deferredQuery])
 
-  const [windowRange, setWindowRange] = useState(() =>
-    computeTranscriptWindow(filtered, activeSegmentId),
+  // Precompute prefix-sum vertical offsets in O(n) (<0.1ms for 2,000 rows)
+  const offsets = useMemo(() => {
+    const n = filtered.length
+    const arr = new Float64Array(n + 1)
+    const textWidth = Math.max(220, viewportMetrics.width - 124)
+    const charsPerLine = Math.max(14, Math.floor(textWidth / 14.5))
+    let y = 0
+    for (let i = 0; i < n; i += 1) {
+      arr[i] = y
+      const len = filtered[i].text.length
+      const lines = Math.max(1, Math.ceil(len / charsPerLine))
+      y += lines * 25 + 22
+    }
+    arr[n] = y
+    return arr
+  }, [filtered, viewportMetrics.width])
+
+  const totalHeight = offsets[filtered.length] || 0
+
+  const computeRangeForScroll = useCallback(
+    (scrollTop: number, viewHeight: number) => {
+      const n = filtered.length
+      if (n === 0) return {start: 0, end: 0}
+      const first = findOffsetIndex(offsets, Math.max(0, scrollTop))
+      const last = findOffsetIndex(offsets, scrollTop + Math.max(300, viewHeight))
+      return {
+        start: Math.max(0, first - VIRTUAL_OVERSCAN),
+        end: Math.min(n, last + VIRTUAL_OVERSCAN + 1),
+      }
+    },
+    [filtered.length, offsets],
   )
-  const activeRowRef = useRef<HTMLButtonElement | null>(null)
-  const bottomSentinelRef = useRef<HTMLDivElement | null>(null)
+
+  const [range, setRange] = useState(() => {
+    const n = filtered.length
+    if (n === 0) return {start: 0, end: 0}
+    if (activeSegmentId) {
+      const idx = filtered.findIndex(s => s.id === activeSegmentId)
+      if (idx >= 0) {
+        return {
+          start: Math.max(0, idx - 16),
+          end: Math.min(n, idx + 24),
+        }
+      }
+    }
+    return {start: 0, end: Math.min(n, 36)}
+  })
+  const offsetsRef = useRef(offsets)
+  offsetsRef.current = offsets
+  const rangeRef = useRef(range)
+  rangeRef.current = range
 
   useEffect(() => {
     setQuery('')
   }, [segments])
 
+  // Track viewport size cleanly with a single ResizeObserver
   useEffect(() => {
-    setWindowRange(computeTranscriptWindow(filtered, deferredQuery.trim() ? null : activeSegmentId))
+    const el = viewportRef.current
+    if (!el) return
+    const update = () => {
+      const w = Math.round(el.clientWidth)
+      const h = Math.round(el.clientHeight)
+      if (w > 0 && h > 0) {
+        setViewportMetrics(prev => (prev.width === w && prev.height === h ? prev : {width: w, height: h}))
+      }
+    }
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  // Center viewport immediately on activeSegmentId or top only when data/query/target changes (not on resize)
+  useEffect(() => {
+    const el = viewportRef.current
+    const n = filtered.length
+    if (n === 0) {
+      setRange({start: 0, end: 0})
+      return
+    }
+    const curOffsets = offsetsRef.current
+    const viewH = el?.clientHeight || 600
+    if (activeSegmentId && !deferredQuery.trim()) {
+      const idx = filtered.findIndex(s => s.id === activeSegmentId)
+      if (idx >= 0) {
+        const targetTop = Math.max(0, curOffsets[idx] - viewH * 0.42)
+        if (el) el.scrollTop = targetTop
+        const first = findOffsetIndex(curOffsets, targetTop)
+        const last = findOffsetIndex(curOffsets, targetTop + viewH)
+        setRange({
+          start: Math.max(0, first - VIRTUAL_OVERSCAN),
+          end: Math.min(n, last + VIRTUAL_OVERSCAN + 1),
+        })
+        return
+      }
+    }
+    if (el) el.scrollTop = 0
+    const last = findOffsetIndex(curOffsets, viewH)
+    setRange({
+      start: 0,
+      end: Math.min(n, last + VIRTUAL_OVERSCAN + 1),
+    })
   }, [filtered, deferredQuery, activeSegmentId])
 
+  // Re-clamp visible slice on resize without losing current scrollTop
   useEffect(() => {
-    if (!activeSegmentId || deferredQuery.trim()) return
-    const raf = window.requestAnimationFrame(() => {
-      activeRowRef.current?.scrollIntoView({behavior: 'auto', block: 'center'})
-    })
-    return () => window.cancelAnimationFrame(raf)
-  }, [activeSegmentId, deferredQuery, filtered])
+    const el = viewportRef.current
+    if (!el || filtered.length === 0) return
+    setRange(computeRangeForScroll(el.scrollTop, viewportMetrics.height))
+  }, [viewportMetrics.width, viewportMetrics.height, filtered.length, computeRangeForScroll])
 
+  // Passive rAF-throttled scroll handler with hysteresis (almost zero React updates while scrolling)
   useEffect(() => {
-    const sentinel = bottomSentinelRef.current
-    if (!sentinel || windowRange.end >= filtered.length) return
-    if (typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver(
-      entries => {
-        if (entries.some(e => e.isIntersecting)) {
-          setWindowRange(prev => ({
-            start: prev.start,
-            end: Math.min(filtered.length, prev.end + TRANSCRIPT_BATCH),
-          }))
+    const el = viewportRef.current
+    if (!el) return
+    let rafId = 0
+    const onScroll = () => {
+      if (rafId) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0
+        const top = el.scrollTop
+        const height = el.clientHeight || 600
+        const first = findOffsetIndex(offsets, Math.max(0, top))
+        const last = findOffsetIndex(offsets, top + height)
+        const cur = rangeRef.current
+        const needTop = first < cur.start + VIRTUAL_BUFFER && cur.start > 0
+        const needBottom = last > cur.end - VIRTUAL_BUFFER && cur.end < filtered.length
+        if (needTop || needBottom) {
+          setRange({
+            start: Math.max(0, first - VIRTUAL_OVERSCAN),
+            end: Math.min(filtered.length, last + VIRTUAL_OVERSCAN + 1),
+          })
         }
-      },
-      {rootMargin: '420px 0px'},
-    )
-    observer.observe(sentinel)
-    return () => observer.disconnect()
-  }, [windowRange.end, filtered.length])
+      })
+    }
+    el.addEventListener('scroll', onScroll, {passive: true})
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      if (rafId) window.cancelAnimationFrame(rafId)
+    }
+  }, [offsets, filtered.length])
 
   const visibleSegments = useMemo(
-    () => filtered.slice(windowRange.start, windowRange.end),
-    [filtered, windowRange.start, windowRange.end],
+    () => filtered.slice(range.start, range.end),
+    [filtered, range.start, range.end],
   )
+  const topOffset = offsets[range.start] || 0
 
   return (
     <div className="wb-transcript-pane">
@@ -181,52 +284,28 @@ const TranscriptView = memo(function TranscriptView({
           }
         />
       ) : (
-        <div className="wb-transcript-list">
-          {windowRange.start > 0 && (
-            <button
-              type="button"
-              className="wb-transcript-load-more"
-              onClick={() =>
-                setWindowRange(prev => ({
-                  ...prev,
-                  start: Math.max(0, prev.start - TRANSCRIPT_BATCH),
-                }))
-              }
+        <div ref={viewportRef} className="wb-transcript-viewport">
+          <div className="wb-transcript-spacer" style={{height: `${totalHeight}px`}}>
+            <div
+              className="wb-transcript-window"
+              style={{transform: `translate3d(0, ${topOffset}px, 0)`}}
             >
-              展开前面 {Math.min(TRANSCRIPT_BATCH, windowRange.start)} 段（上方还有 {windowRange.start} 段）
-            </button>
-          )}
-          {visibleSegments.map(seg => {
-            const isActive = activeSegmentId === seg.id
-            return (
-              <button
-                key={seg.id}
-                ref={isActive ? activeRowRef : undefined}
-                type="button"
-                className={`wb-transcript-row is-clickable ${isActive ? 'is-active' : ''}`}
-                onClick={() => onJump(seg.start, seg.id)}
-              >
-                <time>{formatClock(seg.start)}</time>
-                <p>{seg.text}</p>
-              </button>
-            )
-          })}
-          {windowRange.end < filtered.length && (
-            <div ref={bottomSentinelRef} className="wb-transcript-sentinel">
-              <button
-                type="button"
-                className="wb-transcript-load-more"
-                onClick={() =>
-                  setWindowRange(prev => ({
-                    ...prev,
-                    end: Math.min(filtered.length, prev.end + TRANSCRIPT_BATCH),
-                  }))
-                }
-              >
-                加载更多（剩余 {filtered.length - windowRange.end} 段）
-              </button>
+              {visibleSegments.map(seg => {
+                const isActive = activeSegmentId === seg.id
+                return (
+                  <button
+                    key={seg.id}
+                    type="button"
+                    className={`wb-transcript-row is-clickable ${isActive ? 'is-active' : ''}`}
+                    onClick={() => onJump(seg.start, seg.id)}
+                  >
+                    <time>{formatClock(seg.start)}</time>
+                    <p>{seg.text}</p>
+                  </button>
+                )
+              })}
             </div>
-          )}
+          </div>
         </div>
       )}
     </div>
@@ -476,10 +555,18 @@ export function LessonWorkspacePage({
   }, [materials?.videos, materials?.video_url, materials?.ppt_video_url])
 
   const activeVideoUrl = videoStreams[selectedVideoIdx]?.url || videoStreams[0]?.url || ''
+  const [mountedVideoUrl, setMountedVideoUrl] = useState('')
 
   useEffect(() => {
     setSelectedVideoIdx(0)
+    setMountedVideoUrl('')
   }, [lessonId])
+
+  useEffect(() => {
+    if (activeTab === 'video' && activeVideoUrl && mountedVideoUrl !== activeVideoUrl) {
+      setMountedVideoUrl(activeVideoUrl)
+    }
+  }, [activeTab, activeVideoUrl, mountedVideoUrl])
 
   const allSegments = useMemo(() => {
     if (materials?.segments?.length) return materials.segments
@@ -493,8 +580,11 @@ export function LessonWorkspacePage({
   }, [lesson?.id, allSegments.length])
 
   useEffect(() => {
-    if (activeTab !== 'video') return
-    syncCaptionTrackMode(transcriptVideoRef.current, captionsEnabled)
+    if (activeTab === 'video') {
+      syncCaptionTrackMode(transcriptVideoRef.current, captionsEnabled)
+    } else if (transcriptVideoRef.current && !transcriptVideoRef.current.paused) {
+      transcriptVideoRef.current.pause()
+    }
   }, [captionsEnabled, activeTab, activeVideoUrl, subtitleTrackUrl])
 
   const evidenceMap = useMemo(() => {
@@ -909,7 +999,7 @@ export function LessonWorkspacePage({
               </div>
             </header>
 
-            <div className="wb-stage-scroll">
+            <div className={`wb-stage-scroll ${activeTab === 'transcript' ? 'is-transcript-mode' : ''}`}>
               {/* Tab 1: Lecture Timeline (supports both Local AI Timeline & Zhixue BUAA Smart Brief) */}
               {activeTab === 'timeline' && (
                 <div className="wb-timeline-pane">
@@ -1196,9 +1286,13 @@ export function LessonWorkspacePage({
                 </div>
               )}
 
-              {/* Tab: Full-Width 16:9 Replay Video with Native WebVTT Subtitles (works in fullscreen) */}
-              {activeTab === 'video' && (
-                <div className="wb-video-page-pane">
+              {/* Tab: Full-Width 16:9 Replay Video with Native WebVTT Subtitles (lazy-mounted on first visit, then kept paused to avoid AVFoundation teardown jank) */}
+              {(activeTab === 'video' || (activeVideoUrl && mountedVideoUrl === activeVideoUrl)) && (
+                <div
+                  className="wb-video-page-pane"
+                  style={activeTab === 'video' ? undefined : {display: 'none'}}
+                  aria-hidden={activeTab !== 'video'}
+                >
                   {!activeVideoUrl ? (
                     <EmptyState compact icon={<Play size={24} />} title="暂无可用回放视频" />
                   ) : (
@@ -1208,6 +1302,7 @@ export function LessonWorkspacePage({
                           key={activeVideoUrl}
                           ref={transcriptVideoRef}
                           src={activeVideoUrl}
+                          preload="metadata"
                           controls
                           playsInline
                           onError={() => setVideoPlaybackError(true)}
@@ -1218,7 +1313,9 @@ export function LessonWorkspacePage({
                             syncCaptionTrackMode(el, captionsEnabled)
                             if (targetSeekTime !== null) {
                               el.currentTime = targetSeekTime
-                              void el.play().catch(() => {})
+                              if (activeTab === 'video') {
+                                void el.play().catch(() => {})
+                              }
                             }
                           }}
                         >
@@ -1272,7 +1369,9 @@ export function LessonWorkspacePage({
                             type="button"
                             className="wb-btn wb-btn-ghost wb-btn-xs"
                             onClick={() => {
-                              const cur = transcriptVideoRef.current?.currentTime
+                              const el = transcriptVideoRef.current
+                              const cur = el?.currentTime
+                              if (el && !el.paused) el.pause()
                               if (cur !== undefined && Number.isFinite(cur)) {
                                 setTargetSeekTime(cur)
                                 const hit = allSegments.reduce((best, seg) =>
