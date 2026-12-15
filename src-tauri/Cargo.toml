@@ -15,6 +15,7 @@ tauri-build = "2"
 tauri = { version = "2", features = [] }
 buaa-core = { path = "../native/core" }
 axum = "0.8"
+futures-util = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking", "json"] }
 rand = "0.8"

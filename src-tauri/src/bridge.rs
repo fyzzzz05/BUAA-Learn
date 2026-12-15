@@ -1,3 +1,5 @@
+#[path = "assistant_service.rs"]
+mod assistant_service;
 #[path = "clues_service.rs"]
 mod clues_service;
 #[path = "pack_service.rs"]
@@ -81,6 +83,7 @@ struct Bridge {
     store: Arc<Mutex<Store>>,
     auth: Arc<AuthManager>,
     assets: StaticAssets,
+    assistant_runs: assistant_service::Runs,
     pack_runs: Mutex<HashMap<(String, String), Value>>,
 }
 
@@ -121,6 +124,7 @@ pub async fn start_bridge(
         store: auth.db.clone(),
         auth,
         assets,
+        assistant_runs: Default::default(),
         pack_runs: Mutex::new(HashMap::new()),
     });
     let app = Router::new()
@@ -171,8 +175,7 @@ pub async fn start_bridge(
         .route("/api/lessons/{lesson_id}", get(lesson))
         .route("/api/tasks/{task_id}", patch(task))
         .route("/api/courses/{course_id}/automation", put(automation_rule))
-        .route("/api/assistant", get(assistant))
-        .route("/api/assistant/runs", get(assistant_runs))
+        .merge(assistant_service::routes())
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
         .route(
@@ -387,17 +390,6 @@ async fn account(
     .await
 }
 
-async fn assistant(State(state): State<Shared>) -> ApiResult {
-    account(state, |_, _| {
-        Ok(json!({"scopes":[],"history":[],"models":[]}))
-    })
-    .await
-}
-
-async fn assistant_runs(State(state): State<Shared>) -> ApiResult {
-    account(state, |_, _| Ok(json!({"runs":[]}))).await
-}
-
 fn rows(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
@@ -453,16 +445,15 @@ async fn queue(s: Shared, w: Work) -> Result<(StatusCode, Json<Value>), ApiError
 }
 async fn app_state(State(state): State<Shared>) -> ApiResult {
     let auth = state.auth.status();
+    let root = state.data_directory.clone();
     database(state, move |store, owner, name| {
         if auth["profile"]["owner"].as_str().unwrap_or_default()!=owner{return Err(ApiError(StatusCode::CONFLICT,"账户已切换，请重试"))}
-        let model = store.get_setting("model")?;
+        let model = assistant_service::settings(store,owner)?;
         let mut result = json!({
             "auth":auth,
             "semester":{}, "courses":[], "schedule":{"rows":[]}, "timetable":{"rows":[],"complete":false},
             "jobs":[], "automations":[], "tasks":[], "notices":[],
-            "model":{"base_url":model["base_url"].as_str().unwrap_or_default(),
-                "model":model["model"].as_str().unwrap_or_default(), "has_key":false,"ready":false,
-                "assistant_models":rows(&model["assistant_models"]).iter().filter_map(Value::as_str).collect::<Vec<_>>()}
+            "model":assistant_service::config(&root,&model,owner)
         });
         if owner.is_empty() {
             return Ok(result);
@@ -959,6 +950,173 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn assistant_native_round_trip() {
+        let s = Server::start(true).await;
+        let ask = json!({"scope":"lesson:1","question":"请出题","conversation":"test"});
+        let runs = "/api/assistant/runs";
+        s.write_json(Method::POST, runs, ask.clone(), 400).await;
+        assert_eq!(s.get("/api/state").await["model"]["ready"], false);
+        assert_eq!(s.get("/api/courses/c").await["course"]["id"], "c");
+        let ctx = s
+            .get("/api/assistant/transcript-context?lesson_id=1&start=0&end=30")
+            .await;
+        assert!(!rows(&ctx["segments"]).is_empty());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let router=Router::new().route("/v1/chat/completions",post(|headers:HeaderMap,Json(body):Json<Value>|async move{
+            assert_eq!(headers["authorization"],"Bearer unique-test-secret");
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            let msg=if rows(&body["messages"]).len()==2{
+                json!({"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"get_lesson_brief","arguments":"{\"lesson_id\":\"1\"}"}}]})
+            }else{
+                json!({"role":"assistant","content":json!({"sections":[{"text":"概览","evidence_ids":["E1","E99"]}],"practice_items":[{"question":"课堂问题","answer":"hidden-response","evidence_ids":["E1"]}]}).to_string()})
+            };
+            Json(json!({"choices":[{"message":msg}],"usage":{"prompt_tokens":10,"completion_tokens":4}}))
+        }));
+        let mock = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        s.write_json(
+            Method::PUT,
+            "/api/model",
+            json!({"base_url":"file:///x","model":"test"}),
+            400,
+        )
+        .await;
+        for key in [json!("unique-test-secret"), Value::Null, json!("")] {
+            let m = s
+                .write_json(
+                    Method::PUT,
+                    "/api/model",
+                    json!({"base_url":url,"model":"test","api_key":key,"assistant_models":["alt"]}),
+                    200,
+                )
+                .await;
+            assert_eq!(m["ready"], true);
+            assert!(!m.to_string().contains("unique-test-secret"));
+        }
+        assert_eq!(s.get("/api/state").await["model"]["has_api_key"], true);
+        let key = s.dir.path().join("sessions/model-api-key.json");
+        assert!(std::fs::read_to_string(&key)
+            .unwrap()
+            .contains("unique-test-secret"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(key).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        for file in std::fs::read_dir(s.dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|f| f.file_name().to_string_lossy().contains("sqlite"))
+        {
+            assert!(
+                !String::from_utf8_lossy(&std::fs::read(file.path()).unwrap())
+                    .contains("unique-test-secret")
+            );
+        }
+        let first = s.write_json(Method::POST, runs, ask, 200).await;
+        let path = format!("{runs}/{}", first["id"].as_str().unwrap());
+        assert_eq!(
+            s.post(&format!("{path}/cancel"), 200).await["status"],
+            "cancelled"
+        );
+        let resumed = s.post(&format!("{path}/resume"), 200).await;
+        let id = resumed["id"].as_str().unwrap();
+        let event_url = format!("{runs}/{id}/events");
+        assert_eq!(
+            s.client
+                .get(s.url(&event_url))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        let stream = s.request(Method::GET, &event_url).send().await.unwrap();
+        assert!(stream.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream"));
+        let data = stream.text().await.unwrap();
+        assert!(!data.contains("hidden-response"));
+        let frames: Vec<Value> = data
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(|x| serde_json::from_str(x).unwrap())
+            .collect();
+        assert!(frames.len() >= 2);
+        let last = frames.last().unwrap();
+        assert_eq!(last["status"], "completed", "{data}");
+        assert_eq!(last["record"], last["result"]);
+        assert_eq!(last["progress"]["steps"][0]["tool"], "get_lesson_brief");
+        let context = s.get("/api/assistant").await;
+        assert_eq!(context["history"][0]["id"], id);
+        assert!(!context.to_string().contains("hidden-response"));
+        assert_eq!(context["models"][1]["id"], "alt");
+        assert_eq!(
+            s.get("/api/assistant/usage?scope=lesson:1&conversation=test")
+                .await["input_tokens"],
+            20
+        );
+        mock.abort();
+        let revealed = s
+            .post(&format!("/api/assistant/practice/{id}/reveal"), 200)
+            .await;
+        assert!(revealed.to_string().contains("hidden-response"));
+        s.connect("another").await;
+        assert_eq!(s.get("/api/state").await["model"]["has_api_key"], false);
+        assert_eq!(s.get("/api/assistant").await["history"], json!([]));
+        assert_eq!(s.get(runs).await["runs"], json!([]));
+        assert_eq!(
+            s.request(Method::GET, &event_url)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        s.post(&format!("/api/assistant/practice/{id}/reveal"), 404)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn assistant_materials_require_approval() {
+        let s = Server::start(false).await;
+        s.connect("abc").await;
+        let o = derive_owner_id("abc");
+        s.seed_lessons(&o, &["1", "3"]);
+        for (id, approve) in [("1", false), ("3", true)] {
+            let t = json!({"id":id,"material_request":{"status":"pending","course_id":"c","lessons":[{"id":id}]}});
+            s.auth
+                .db
+                .lock()
+                .unwrap()
+                .put(&o, Kind::Chat, id, &t)
+                .unwrap();
+            let response = s
+                .write_json(
+                    Method::POST,
+                    &format!("/api/assistant/materials/{id}"),
+                    json!({"approve":approve}),
+                    200,
+                )
+                .await;
+            assert_eq!(
+                response["status"],
+                if approve { "fetching" } else { "declined" }
+            );
+        }
+        s.settle().await;
+        assert_eq!(*s.school.1.lock().unwrap(), ["3"]);
+        let context = s.get("/api/assistant").await;
+        assert!(rows(&context["history"])
+            .iter()
+            .any(|t| t["id"] == "3" && t["material_request"]["status"] == "completed"));
+    }
+
+    #[tokio::test]
     async fn local_search_history_and_bookmarks() {
         let s = Server::start(true).await;
         async fn change(s: &Server, path: &str, item: Option<&Value>, status: u16) -> Value {
@@ -1145,6 +1303,15 @@ mod tests {
             s.request(Method::POST, "/api/clues/x/to-task"),
             s.request(Method::GET, "/api/courses/c"),
             s.request(Method::GET, "/api/lessons/1"),
+            s.request(Method::PUT, "/api/model"),
+            s.request(Method::POST, "/api/assistant/runs"),
+            s.request(Method::GET, "/api/assistant/runs/x/events"),
+            s.request(Method::POST, "/api/assistant/runs/x/cancel"),
+            s.request(Method::POST, "/api/assistant/runs/x/resume"),
+            s.request(Method::GET, "/api/assistant/usage"),
+            s.request(Method::GET, "/api/assistant/transcript-context"),
+            s.request(Method::POST, "/api/assistant/practice/x/reveal"),
+            s.request(Method::POST, "/api/assistant/materials/x"),
             s.request(Method::GET, "/api/assistant"),
             s.request(Method::GET, "/api/assistant/runs"),
             s.request(Method::PATCH, "/api/tasks/t"),
@@ -1292,10 +1459,10 @@ mod tests {
         assert_eq!(s.get("/api/assistant/runs").await, json!({"runs":[]}));
         assert_eq!(lesson.get("slides_pdf"), Some(&Value::Null));
         assert_eq!(lesson.get("analysis"), Some(&Value::Null));
-        assert_eq!(
-            s.get("/api/assistant").await,
-            json!({"scopes":[],"history":[],"models":[]})
-        );
+        let context = s.get("/api/assistant").await;
+        assert_eq!(rows(&context["scopes"]).len(), 4);
+        assert_eq!(context["models"], json!([{"id":"m"}]));
+        assert_eq!(context["history"], json!([]));
         let login = s
             .request(Method::POST, "/api/auth/login")
             .header("X-BUAA-Local", "1")

@@ -363,3 +363,6 @@ mod tests {
         );
     }
 }
+
+pub mod assistant;
+pub mod assistant_blocks;
