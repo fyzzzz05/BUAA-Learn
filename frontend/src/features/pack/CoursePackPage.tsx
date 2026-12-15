@@ -115,6 +115,7 @@ export function CoursePackPage({
   const [lessonsOpen, setLessonsOpen] = useState(false)
   const [lessonFilterOpen, setLessonFilterOpen] = useState(false)
   const handledRunIdRef = useRef<string | null>(null)
+  const loadSeqRef = useRef(0)
 
   const triggerDownload = useCallback(
     async (url: string, filename: string, format: PackFormat, title: string) => {
@@ -138,6 +139,7 @@ export function CoursePackPage({
 
   const loadCoursePack = useCallback(async (id: string, silent = false) => {
     if (!id) return
+    const seq = ++loadSeqRef.current
     if (!silent) setLoadingPack(true)
     setError('')
     try {
@@ -146,6 +148,7 @@ export function CoursePackPage({
         api<BatchFetchState>(`/courses/${encodeURIComponent(id)}/batch-fetch`),
         api<CoursePackRunState>(`/courses/${encodeURIComponent(id)}/pack/run`),
       ])
+      if (loadSeqRef.current !== seq) return
       setOverview(packData)
       setBatch(batchData)
       setConfig(normalizeToCustom(packData.config))
@@ -154,9 +157,10 @@ export function CoursePackPage({
         handledRunIdRef.current = runData.run_id
       }
     } catch (err) {
+      if (loadSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : '无法加载课程资料包')
     } finally {
-      if (!silent) setLoadingPack(false)
+      if (!silent && loadSeqRef.current === seq) setLoadingPack(false)
     }
   }, [])
 
