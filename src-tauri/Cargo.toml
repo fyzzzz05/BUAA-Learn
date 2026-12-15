@@ -63,3 +63,6 @@ opt-level = 3
 
 [profile.dev.package.digest]
 opt-level = 3
+
+[profile.dev.package.serde_json]
+opt-level = 3

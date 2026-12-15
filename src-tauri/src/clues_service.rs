@@ -1,6 +1,58 @@
 use super::*;
 use axum::extract::Query;
-use buaa_core::clues::{extract, RULES};
+use buaa_core::clues::{extract, Clue, RULES};
+use sha2::{Digest, Sha256};
+use std::sync::{LazyLock, Mutex};
+
+pub(super) type Cache<T> = LazyLock<Mutex<HashMap<(String, String), ([u8; 32], T)>>>;
+type ClueCache = Cache<Option<Arc<Vec<Clue>>>>;
+static CLUES: ClueCache = LazyLock::new(Default::default);
+
+pub(super) fn cached<T: Clone>(
+    cache: &Cache<T>,
+    o: &str,
+    id: &str,
+    digest: [u8; 32],
+    compute: impl FnOnce() -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    let key = (o.to_owned(), id.to_owned());
+    if let Some((_, value)) = cache
+        .lock()
+        .map_err(|_| INTERNAL)?
+        .get(&key)
+        .filter(|(d, _)| *d == digest)
+    {
+        return Ok(value.clone());
+    }
+    let value = compute()?;
+    cache
+        .lock()
+        .map_err(|_| INTERNAL)?
+        .insert(key, (digest, value.clone()));
+    Ok(value)
+}
+
+pub(super) fn material<T: Clone>(
+    db: &Store,
+    o: &str,
+    cid: &str,
+    lid: &str,
+    cache: &Cache<T>,
+    compute: impl FnOnce(Value) -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    let raw = db
+        .raw_record(o, Kind::Material, lid)?
+        .unwrap_or_else(|| "null".into());
+    let digest = Sha256::new()
+        .chain_update(cid)
+        .chain_update([0])
+        .chain_update(&raw)
+        .finalize()
+        .into();
+    cached(cache, o, lid, digest, || {
+        compute(serde_json::from_str(&raw).map_err(|_| INTERNAL)?)
+    })
+}
 
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "线索参数无效");
 const KEY: &str = "clue_states";
@@ -38,20 +90,23 @@ pub(super) fn scan(db: &Store, o: &str, states: &Value, f: Filter) -> Result<Val
         total += 1;
         let cid = l["course_id"].as_str().ok_or(INTERNAL)?;
         let lid = l["id"].as_str().ok_or(INTERNAL)?;
-        let Some(m) = db.get(o, Kind::Material, lid)? else {
+        let Some(groups) = material(db, o, cid, lid, &CLUES, |mut m| {
+            if rows(&m["segments"]).is_empty() {
+                return Ok(None);
+            }
+            let segments =
+                serde_json::from_value::<Vec<_>>(m["segments"].take()).map_err(|_| INTERNAL)?;
+            Ok(Some(Arc::new(extract(cid, lid, &segments))))
+        })?
+        else {
             continue;
         };
-        if rows(&m["segments"]).is_empty() {
-            continue;
-        }
-        let segments =
-            serde_json::from_value::<Vec<_>>(m["segments"].clone()).map_err(|_| INTERNAL)?;
         scanned += 1;
         let name = courses
             .iter()
             .find(|c| c["id"] == cid)
             .map_or(&l["course_name"], |c| &c["name"]);
-        for g in extract(cid, lid, &segments) {
+        for g in groups.iter() {
             let st = &states[&g.id];
             let status = st["status"].as_str().unwrap_or("pending");
             let bookmarked = st["bookmarked"] == true;
@@ -83,7 +138,9 @@ pub(super) fn scan(db: &Store, o: &str, states: &Value, f: Filter) -> Result<Val
     )
 }
 pub(super) async fn list(State(s): State<Shared>, Query(f): Query<Filter>) -> ApiResult {
-    account(s, move |db, o| scan(db, o, &states(db, o)?, f)).await
+    read_account(s, move |db, o| scan(db, o, &states(db, o)?, f))
+        .await
+        .map(Json)
 }
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -196,4 +253,12 @@ pub(super) async fn to_task(
         )
     })
     .await
+}
+
+#[cfg(test)]
+pub(super) fn cached_groups(id: &str) -> Arc<Vec<Clue>> {
+    CLUES.lock().unwrap()[&("a".into(), id.into())]
+        .1
+        .clone()
+        .unwrap()
 }

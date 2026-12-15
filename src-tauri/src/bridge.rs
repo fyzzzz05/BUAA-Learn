@@ -190,6 +190,7 @@ pub async fn start_bridge(
         )
         .route("/api/courses/{course_id}", get(course))
         .route("/api/lessons/{lesson_id}", get(lesson))
+        .route("/api/lessons/{lesson_id}/subtitles.vtt", get(subtitles))
         .route("/api/tasks/{task_id}", patch(task))
         .route("/api/courses/{course_id}/automation", put(automation_rule))
         .merge(assistant_service::routes())
@@ -294,7 +295,9 @@ async fn boundary(State(state): State<Shared>, req: Request, next: Next) -> Resp
         None => next.run(req).await,
     };
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -376,10 +379,10 @@ type ApiResult = Result<Json<Value>, ApiError>;
 
 // Resolve the owner inside the same lock as the operation. An offline profile
 // may read its cached records, but callers can never select a different owner.
-async fn database(
+async fn database<T: Send + 'static>(
     state: Shared,
-    operation: impl FnOnce(&mut Store, &str, &str) -> Result<Value, ApiError> + Send + 'static,
-) -> ApiResult {
+    operation: impl FnOnce(&mut Store, &str, &str) -> Result<T, ApiError> + Send + 'static,
+) -> Result<Json<T>, ApiError> {
     tokio::task::spawn_blocking(move || {
         let mut store = state.store.lock().map_err(|_| INTERNAL)?;
         let profile = store.get_setting("profile")?;
@@ -391,16 +394,30 @@ async fn database(
     .map_err(|_| INTERNAL)?
 }
 
+async fn read_account<T: Send + 'static>(
+    s: Shared,
+    read: impl FnOnce(&Store, &str) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let Json((snapshot, owner)) = database(s, |db, o, _| {
+        if o.is_empty() {
+            return Err(UNAUTHORIZED_OWNER);
+        }
+        Ok((db.read_snapshot()?, o.to_owned()))
+    })
+    .await?;
+    tokio::task::spawn_blocking(move || read(&snapshot, &owner))
+        .await
+        .map_err(|_| INTERNAL)?
+}
+
+const UNAUTHORIZED_OWNER: ApiError = ApiError(StatusCode::UNAUTHORIZED, "请先登录北航统一身份认证");
 async fn account(
     state: Shared,
     operation: impl FnOnce(&mut Store, &str) -> Result<Value, ApiError> + Send + 'static,
 ) -> ApiResult {
     database(state, move |store, owner, _| {
         if owner.is_empty() {
-            return Err(ApiError(
-                StatusCode::UNAUTHORIZED,
-                "请先登录北航统一身份认证",
-            ));
+            return Err(UNAUTHORIZED_OWNER);
         }
         operation(store, owner)
     })
@@ -588,6 +605,59 @@ async fn course(State(state): State<Shared>, Path(id): Path<String>) -> ApiResul
         Ok(json!({"course":course,"lessons":lessons,"automation":rule}))
     })
     .await
+}
+
+fn timestamp(seconds: f64) -> String {
+    let ms = (seconds * 1000.).round() as u64;
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        ms / 3600000,
+        ms / 60000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
+}
+async fn subtitles(State(s): State<Shared>, Path(id): Path<String>) -> Result<Response, ApiError> {
+    let Json(material) = account(s, move |db, o| {
+        db.get(o, Kind::Lesson, &id)?.ok_or(MISSING)?;
+        Ok(db.get(o, Kind::Material, &id)?.unwrap_or_default())
+    })
+    .await?;
+    let mut cues = vec![];
+    for segment in rows(&material["segments"]) {
+        let text = segment["text"]
+            .as_str()
+            .unwrap_or_default()
+            .replace("-->", " ")
+            .replace(['\r', '\n'], " ");
+        if text.trim().is_empty() {
+            continue;
+        }
+        let start = segment["start"].as_f64().unwrap_or_default().max(0.);
+        let end = segment["end"]
+            .as_f64()
+            .filter(|end| *end > start)
+            .unwrap_or(start + 3.);
+        cues.push((start, end, text))
+    }
+    cues.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut body = String::from("WEBVTT\n\n");
+    for (start, end, text) in cues {
+        body.push_str(&format!(
+            "{} --> {}\n{}\n\n",
+            timestamp(start),
+            timestamp(end),
+            text.trim()
+        ));
+    }
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/vtt; charset=utf-8"),
+            (header::CACHE_CONTROL, "private, max-age=300"),
+        ],
+        body,
+    )
+        .into_response())
 }
 
 async fn lesson(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
@@ -1339,6 +1409,7 @@ mod tests {
             s.request(Method::POST, "/api/automations/backfill"),
             s.request(Method::GET, "/api/courses/c"),
             s.request(Method::GET, "/api/lessons/1"),
+            s.request(Method::GET, "/api/lessons/1/subtitles.vtt"),
             s.request(Method::PUT, "/api/model"),
             s.request(Method::POST, "/api/assistant/runs"),
             s.request(Method::GET, "/api/assistant/runs/x/events"),
@@ -1365,6 +1436,69 @@ mod tests {
                 json!({"detail":"请先登录北航统一身份认证"})
             );
         }
+    }
+
+    #[tokio::test]
+    async fn native_subtitles() {
+        let s = Server::start(true).await;
+        let mut db = Store::open(&s.dir.path().join("test.sqlite3")).unwrap();
+        let path = "/api/lessons/1/subtitles.vtt";
+        let fetch = || s.request(Method::GET, path).send();
+        assert_eq!(
+            s.request(Method::GET, "/api/lessons/missing/subtitles.vtt")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        db.put("a", Kind::Material, "1", &json!({})).unwrap();
+        let empty = fetch().await.unwrap();
+        assert_eq!(empty.status(), 200);
+        assert_eq!(empty.text().await.unwrap(), "WEBVTT\n\n");
+        db.put(
+            "a",
+            Kind::Material,
+            "1",
+            &json!({"segments":[
+                {"start":3601.125,"end":0,"text":"a-->b\nc"},
+                {"start":0,"end":1,"text":"  "},
+                {"start":1,"end":2,"text":"字幕"}
+            ]}),
+        )
+        .unwrap();
+        let response = fetch().await.unwrap();
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/vtt; charset=utf-8"
+        );
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, max-age=300"
+        );
+        assert_eq!(response.text().await.unwrap(),"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n字幕\n\n01:00:01.125 --> 01:00:04.125\na b c\n\n");
+    }
+
+    #[tokio::test]
+    async fn cached_clues_follow_material_changes() {
+        let s = Server::start(true).await;
+        let mut db = Store::open(&s.dir.path().join("test.sqlite3")).unwrap();
+        let id = "cache-test";
+        db.put("a", Kind::Lesson, id, &json!({"id":id,"course_id":"c"}))
+            .unwrap();
+        let material = |text: &str| json!({"segments":[{"id":"1","start":1,"end":3,"text":text}]});
+        db.put("a", Kind::Material, id, &material("作业下周五交"))
+            .unwrap();
+        let first = s.get("/api/clues").await;
+        let groups = clues_service::cached_groups(id);
+        assert_eq!(groups[0].kind, "homework");
+        s.get("/api/today").await;
+        assert_eq!(s.get("/api/clues").await, first);
+        assert!(Arc::ptr_eq(&groups, &clues_service::cached_groups(id)));
+        db.put("a", Kind::Material, id, &material("期末闭卷"))
+            .unwrap();
+        assert_ne!(s.get("/api/clues").await, first);
+        assert_eq!(clues_service::cached_groups(id)[0].kind, "exam");
     }
 
     #[tokio::test]

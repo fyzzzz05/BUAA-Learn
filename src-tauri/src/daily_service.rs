@@ -28,14 +28,17 @@ fn replays(db: &Store, o: &str) -> Result<Vec<Value>, ApiError> {
     let mut result = vec![];
     for mut l in db.list(o, Kind::Lesson)? {
         let id = text(&l["id"]).to_owned();
-        let m = db.get(o, Kind::Material, &id)?.unwrap_or_default();
-        let ready = m["platform_summary"]
-            .as_object()
-            .is_some_and(|v| !v.is_empty())
-            || ["slides", "segments", "platform_chapters"]
-                .iter()
-                .any(|k| !rows(&m[*k]).is_empty())
-            || !text(&m["transcript"]).is_empty();
+        static READY: clues_service::Cache<bool> = std::sync::LazyLock::new(Default::default);
+        let ready = clues_service::material(db, o, text(&l["course_id"]), &id, &READY, |m| {
+            let ready = m["platform_summary"]
+                .as_object()
+                .is_some_and(|v| !v.is_empty())
+                || ["slides", "segments", "platform_chapters"]
+                    .iter()
+                    .any(|k| !rows(&m[*k]).is_empty())
+                || !text(&m["transcript"]).is_empty();
+            Ok(ready)
+        })?;
         if ready || db.get(o, Kind::Analysis, &id)?.is_some() {
             l["lesson_id"] = json!(id);
             l["materials_ready"] = json!(ready);
@@ -69,12 +72,7 @@ fn merge(db: &mut Store, o: &str, events: Vec<Value>) -> Result<Vec<Value>, ApiE
 fn login() -> Value {
     json!({"category":"login_expired","dedup_key":format!("login_expired:{}",now().date_naive()),"message":"登录已过期，请重新登录","href":"#/timetable"})
 }
-fn dashboard(
-    db: &mut Store,
-    o: &str,
-    status: Value,
-    root: Option<PathBuf>,
-) -> Result<Value, ApiError> {
+fn collect_dashboard(db: &Store, o: &str, root: Option<PathBuf>) -> Result<Dashboard, ApiError> {
     let mut data = Dashboard {
         classes: schedule(db, o)?,
         tasks: db.list(o, Kind::Task)?,
@@ -91,6 +89,15 @@ fn dashboard(
             .filter_map(|c| pack_service::updates(db, o, text(&c["id"]), root))
             .collect();
     }
+    Ok(data)
+}
+fn dashboard(
+    db: &mut Store,
+    o: &str,
+    status: Value,
+    data: Dashboard,
+    notifications_only: bool,
+) -> Result<Value, ApiError> {
     let time = now();
     let mut home = daily::today(data, time);
     let mut events = vec![];
@@ -119,7 +126,7 @@ fn dashboard(
         }
     }
     let feed = merge(db, o, events)?;
-    if root.is_none() {
+    if notifications_only {
         return Ok(
             json!({"unread_count":unread(&feed),"notifications":feed,"preferences":prefs(db)}),
         );
@@ -130,11 +137,24 @@ fn dashboard(
 pub(super) async fn today(State(s): State<Shared>) -> ApiResult {
     let status = s.auth.status();
     let root = s.data_directory.clone();
-    account(s, move |db, o| dashboard(db, o, status, Some(root))).await
+    let (owner, data) = read_account(s.clone(), move |db, o| {
+        Ok((o.to_owned(), collect_dashboard(db, o, Some(root))?))
+    })
+    .await?;
+    account(s, move |db, o| {
+        if o != owner {
+            return Err(UNAUTHORIZED_OWNER);
+        }
+        dashboard(db, o, status, data, false)
+    })
+    .await
 }
 pub(super) async fn notifications(State(s): State<Shared>) -> ApiResult {
     let status = s.auth.status();
-    account(s, move |db, o| dashboard(db, o, status, None)).await
+    account(s, move |db, o| {
+        dashboard(db, o, status, collect_dashboard(db, o, None)?, true)
+    })
+    .await
 }
 pub(super) async fn settings(State(s): State<Shared>) -> ApiResult {
     account(s, |db, _| Ok(json!(prefs(db)))).await
