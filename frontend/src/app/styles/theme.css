@@ -1401,6 +1401,7 @@ a {
   gap: 4px;
 }
 .wb-stage-scroll {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -1571,6 +1572,12 @@ details[open] > summary .wb-tl-chevron {
   flex-wrap: wrap;
   margin-bottom: 16px;
 }
+.wb-transcript-layer[inert] {
+  position: absolute;
+  inset: 16px 28px 0;
+  visibility: hidden;
+}
+.wb-transcript-layer,
 .wb-transcript-pane {
   flex: 1;
   min-height: 0;
@@ -1583,6 +1590,7 @@ details[open] > summary .wb-tl-chevron {
   overflow-y: auto;
   overscroll-behavior: contain;
   contain: strict;
+  overflow-anchor: none;
   padding-bottom: 32px;
 }
 .wb-transcript-spacer {
@@ -1596,7 +1604,6 @@ details[open] > summary .wb-tl-chevron {
   right: 0;
   display: flex;
   flex-direction: column;
-  will-change: transform;
 }
 .wb-transcript-list {
   display: flex;
@@ -1626,7 +1633,8 @@ details[open] > summary .wb-tl-chevron {
   flex: 1;
   min-width: 0;
   font-size: 14px;
-  line-height: 1.72;
+  line-height: 24px;
+  overflow-wrap: anywhere;
 }
 
 .wb-slides-actions {

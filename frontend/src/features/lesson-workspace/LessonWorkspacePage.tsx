@@ -1,4 +1,4 @@
-import {memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState} from 'react'
+import {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {AnimatePresence, motion} from 'motion/react'
 import {
   AlertTriangle,
@@ -15,7 +15,6 @@ import {
   PanelLeftOpen,
   Play,
   RefreshCw,
-  Search,
   Sparkles,
   Timer,
   X,
@@ -39,6 +38,7 @@ import {
   SkeletonBlock,
   StatusBadge,
 } from '@/shared/ui/workbench'
+import {TranscriptView} from './TranscriptView'
 
 type LessonTab = 'timeline' | 'video' | 'transcript' | 'slides' | 'findings'
 
@@ -50,24 +50,7 @@ interface SourceInspectorState {
   startTime?: number
 }
 
-const VIRTUAL_OVERSCAN = 12
-const VIRTUAL_BUFFER = 5
 const SLIDES_BATCH = 32
-
-function findOffsetIndex(offsets: Float64Array, targetY: number): number {
-  let lo = 0
-  let hi = offsets.length - 2
-  if (hi < 0) return 0
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1
-    if (offsets[mid] <= targetY) {
-      lo = mid
-    } else {
-      hi = mid - 1
-    }
-  }
-  return lo
-}
 
 function syncCaptionTrackMode(el: HTMLVideoElement | null, enabled: boolean) {
   if (!el || !el.textTracks) return
@@ -75,242 +58,6 @@ function syncCaptionTrackMode(el: HTMLVideoElement | null, enabled: boolean) {
     el.textTracks[i].mode = enabled ? 'showing' : 'hidden'
   }
 }
-
-const TranscriptView = memo(function TranscriptView({
-  segments,
-  activeSegmentId,
-  onJump,
-}: {
-  segments: TranscriptSegment[]
-  activeSegmentId: string | null
-  onJump: (seconds: number, segId?: string) => void
-}) {
-  const [query, setQuery] = useState('')
-  const deferredQuery = useDeferredValue(query)
-  const viewportRef = useRef<HTMLDivElement | null>(null)
-  const [viewportMetrics, setViewportMetrics] = useState({width: 720, height: 600})
-
-  const filtered = useMemo(() => {
-    const q = deferredQuery.trim().toLocaleLowerCase()
-    if (!q) return segments
-    return segments.filter(s => s.text.toLocaleLowerCase().includes(q))
-  }, [segments, deferredQuery])
-
-  // Precompute prefix-sum vertical offsets in O(n) (<0.1ms for 2,000 rows)
-  const offsets = useMemo(() => {
-    const n = filtered.length
-    const arr = new Float64Array(n + 1)
-    const textWidth = Math.max(220, viewportMetrics.width - 124)
-    const charsPerLine = Math.max(14, Math.floor(textWidth / 14.5))
-    let y = 0
-    for (let i = 0; i < n; i += 1) {
-      arr[i] = y
-      const len = filtered[i].text.length
-      const lines = Math.max(1, Math.ceil(len / charsPerLine))
-      y += lines * 25 + 22
-    }
-    arr[n] = y
-    return arr
-  }, [filtered, viewportMetrics.width])
-
-  const totalHeight = offsets[filtered.length] || 0
-
-  const computeRangeForScroll = useCallback(
-    (scrollTop: number, viewHeight: number) => {
-      const n = filtered.length
-      if (n === 0) return {start: 0, end: 0}
-      const first = findOffsetIndex(offsets, Math.max(0, scrollTop))
-      const last = findOffsetIndex(offsets, scrollTop + Math.max(300, viewHeight))
-      return {
-        start: Math.max(0, first - VIRTUAL_OVERSCAN),
-        end: Math.min(n, last + VIRTUAL_OVERSCAN + 1),
-      }
-    },
-    [filtered.length, offsets],
-  )
-
-  const [range, setRange] = useState(() => {
-    const n = filtered.length
-    if (n === 0) return {start: 0, end: 0}
-    if (activeSegmentId) {
-      const idx = filtered.findIndex(s => s.id === activeSegmentId)
-      if (idx >= 0) {
-        return {
-          start: Math.max(0, idx - 16),
-          end: Math.min(n, idx + 24),
-        }
-      }
-    }
-    return {start: 0, end: Math.min(n, 36)}
-  })
-  const offsetsRef = useRef(offsets)
-  offsetsRef.current = offsets
-  const rangeRef = useRef(range)
-  rangeRef.current = range
-
-  useEffect(() => {
-    setQuery('')
-  }, [segments])
-
-  // Track viewport size cleanly with a single ResizeObserver
-  useEffect(() => {
-    const el = viewportRef.current
-    if (!el) return
-    const update = () => {
-      const w = Math.round(el.clientWidth)
-      const h = Math.round(el.clientHeight)
-      if (w > 0 && h > 0) {
-        setViewportMetrics(prev => (prev.width === w && prev.height === h ? prev : {width: w, height: h}))
-      }
-    }
-    update()
-    if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(update)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-
-  // Center viewport immediately on activeSegmentId or top only when data/query/target changes (not on resize)
-  useEffect(() => {
-    const el = viewportRef.current
-    const n = filtered.length
-    if (n === 0) {
-      setRange({start: 0, end: 0})
-      return
-    }
-    const curOffsets = offsetsRef.current
-    const viewH = el?.clientHeight || 600
-    if (activeSegmentId && !deferredQuery.trim()) {
-      const idx = filtered.findIndex(s => s.id === activeSegmentId)
-      if (idx >= 0) {
-        const targetTop = Math.max(0, curOffsets[idx] - viewH * 0.42)
-        if (el) el.scrollTop = targetTop
-        const first = findOffsetIndex(curOffsets, targetTop)
-        const last = findOffsetIndex(curOffsets, targetTop + viewH)
-        setRange({
-          start: Math.max(0, first - VIRTUAL_OVERSCAN),
-          end: Math.min(n, last + VIRTUAL_OVERSCAN + 1),
-        })
-        return
-      }
-    }
-    if (el) el.scrollTop = 0
-    const last = findOffsetIndex(curOffsets, viewH)
-    setRange({
-      start: 0,
-      end: Math.min(n, last + VIRTUAL_OVERSCAN + 1),
-    })
-  }, [filtered, deferredQuery, activeSegmentId])
-
-  // Re-clamp visible slice on resize without losing current scrollTop
-  useEffect(() => {
-    const el = viewportRef.current
-    if (!el || filtered.length === 0) return
-    setRange(computeRangeForScroll(el.scrollTop, viewportMetrics.height))
-  }, [viewportMetrics.width, viewportMetrics.height, filtered.length, computeRangeForScroll])
-
-  // Passive rAF-throttled scroll handler with hysteresis (almost zero React updates while scrolling)
-  useEffect(() => {
-    const el = viewportRef.current
-    if (!el) return
-    let rafId = 0
-    const onScroll = () => {
-      if (rafId) return
-      rafId = window.requestAnimationFrame(() => {
-        rafId = 0
-        const top = el.scrollTop
-        const height = el.clientHeight || 600
-        const first = findOffsetIndex(offsets, Math.max(0, top))
-        const last = findOffsetIndex(offsets, top + height)
-        const cur = rangeRef.current
-        const needTop = first < cur.start + VIRTUAL_BUFFER && cur.start > 0
-        const needBottom = last > cur.end - VIRTUAL_BUFFER && cur.end < filtered.length
-        if (needTop || needBottom) {
-          setRange({
-            start: Math.max(0, first - VIRTUAL_OVERSCAN),
-            end: Math.min(filtered.length, last + VIRTUAL_OVERSCAN + 1),
-          })
-        }
-      })
-    }
-    el.addEventListener('scroll', onScroll, {passive: true})
-    return () => {
-      el.removeEventListener('scroll', onScroll)
-      if (rafId) window.cancelAnimationFrame(rafId)
-    }
-  }, [offsets, filtered.length])
-
-  const visibleSegments = useMemo(
-    () => filtered.slice(range.start, range.end),
-    [filtered, range.start, range.end],
-  )
-  const topOffset = offsets[range.start] || 0
-
-  return (
-    <div className="wb-transcript-pane">
-      <div className="wb-transcript-bar">
-        <div className="wb-search-input">
-          <Search size={15} aria-hidden="true" />
-          <input
-            type="text"
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            placeholder="在课堂原话中搜索关键词…"
-            aria-label="查找课堂原话"
-          />
-        </div>
-        <span className="wb-filter-count">
-          {deferredQuery.trim()
-            ? `命中 ${filtered.length} / ${segments.length} 段`
-            : `共 ${segments.length} 段`}
-        </span>
-      </div>
-
-      {filtered.length === 0 ? (
-        <EmptyState
-          compact
-          icon={<FileText size={24} />}
-          title={segments.length ? '没有匹配的课堂原话' : '暂无课堂识别文本'}
-          action={
-            query ? (
-              <button
-                type="button"
-                className="wb-btn wb-btn-secondary"
-                onClick={() => setQuery('')}
-              >
-                清空搜索
-              </button>
-            ) : undefined
-          }
-        />
-      ) : (
-        <div ref={viewportRef} className="wb-transcript-viewport">
-          <div className="wb-transcript-spacer" style={{height: `${totalHeight}px`}}>
-            <div
-              className="wb-transcript-window"
-              style={{transform: `translate3d(0, ${topOffset}px, 0)`}}
-            >
-              {visibleSegments.map(seg => {
-                const isActive = activeSegmentId === seg.id
-                return (
-                  <button
-                    key={seg.id}
-                    type="button"
-                    className={`wb-transcript-row is-clickable ${isActive ? 'is-active' : ''}`}
-                    onClick={() => onJump(seg.start, seg.id)}
-                  >
-                    <time>{formatClock(seg.start)}</time>
-                    <p>{seg.text}</p>
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  )
-})
 
 const SlidesGridView = memo(function SlidesGridView({
   slides,
@@ -379,6 +126,54 @@ const SlidesGridView = memo(function SlidesGridView({
   )
 })
 
+function lessonStatusBadge(item: LessonSummary) {
+  if (item.analysis_at || item.has_analysis) return <StatusBadge tone="green">笔记已生成</StatusBadge>
+  if (item.has_platform_summary) return <StatusBadge tone="amber">智学摘要</StatusBadge>
+  if (item.materials_at || item.has_materials) return <StatusBadge tone="blue">材料已就绪</StatusBadge>
+  if (item.has_recording) return <StatusBadge tone="blue">回放可用</StatusBadge>
+  return <StatusBadge tone="neutral">尚无回放</StatusBadge>
+}
+
+const CatalogItems = memo(function CatalogItems({
+  lessons,
+  lessonId,
+  courseId,
+  onNavigate,
+  onClose,
+}: {
+  lessons: LessonSummary[]
+  lessonId?: string
+  courseId: string
+  onNavigate: (href: string) => void
+  onClose: () => void
+}) {
+  return lessons.map(item => {
+    const active = item.id === lessonId
+    return (
+      <button
+        key={item.id}
+        type="button"
+        className={`wb-catalog-item ${active ? 'is-active' : ''}`}
+        aria-current={active ? 'true' : undefined}
+        onClick={() => {
+          onNavigate(courseHref(courseId, item.id))
+          if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+            onClose()
+          }
+        }}
+      >
+        <strong>{item.title}</strong>
+        {item.brief && <span className="wb-catalog-brief">{item.brief}</span>}
+        <span className="wb-catalog-item-meta">
+          {formatShortDate(item.date)}
+          {item.duration ? ` · ${formatClock(item.duration)}` : ''}
+        </span>
+        <div className="wb-catalog-item-badge">{lessonStatusBadge(item)}</div>
+      </button>
+    )
+  })
+})
+
 export function LessonWorkspacePage({
   courseId,
   lessonId,
@@ -400,10 +195,13 @@ export function LessonWorkspacePage({
   const [catalogOpen, setCatalogOpen] = useState(() =>
     typeof window === 'undefined' ? true : window.innerWidth > 768,
   )
+  const closeCatalog = useCallback(() => setCatalogOpen(false), [])
   const [videoPlaybackError, setVideoPlaybackError] = useState(false)
   const [selectedVideoIdx, setSelectedVideoIdx] = useState(0)
   const [captionsEnabled, setCaptionsEnabled] = useState(true)
   const [targetSeekTime, setTargetSeekTime] = useState<number | null>(null)
+  // Explicit location resets search and recenters even when the same cue is requested twice.
+  const [locateRequest, setLocateRequest] = useState(0)
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<LessonTab>('timeline')
   const [timelineSource, setTimelineSource] = useState<'local' | 'platform'>('local')
@@ -574,6 +372,9 @@ export function LessonWorkspacePage({
     return []
   }, [materials?.segments, analysis?.evidence])
 
+  const showTranscript = activeTab === 'transcript'
+  const prepareTranscript = activeTab === 'video' && mountedVideoUrl === activeVideoUrl && allSegments.length > 0
+
   const subtitleTrackUrl = useMemo(() => {
     if (!lesson?.id || allSegments.length === 0) return ''
     return `/api/lessons/${encodeURIComponent(lesson.id)}/subtitles.vtt`
@@ -685,14 +486,6 @@ export function LessonWorkspacePage({
     setLightboxSlide(slide)
   }, [])
 
-  function lessonStatusBadge(item: LessonSummary) {
-    if (item.analysis_at || item.has_analysis) return <StatusBadge tone="green">笔记已生成</StatusBadge>
-    if (item.has_platform_summary) return <StatusBadge tone="amber">智学摘要</StatusBadge>
-    if (item.materials_at || item.has_materials) return <StatusBadge tone="blue">材料已就绪</StatusBadge>
-    if (item.has_recording) return <StatusBadge tone="blue">回放可用</StatusBadge>
-    return <StatusBadge tone="neutral">尚无回放</StatusBadge>
-  }
-
   if (error) {
     return (
       <div className="wb-page">
@@ -786,31 +579,13 @@ export function LessonWorkspacePage({
               <p>暂无已同步课次</p>
             </div>
           ) : (
-            (courseData?.lessons ?? []).map(item => {
-              const active = item.id === lessonId
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`wb-catalog-item ${active ? 'is-active' : ''}`}
-                  aria-current={active ? 'true' : undefined}
-                  onClick={() => {
-                    onNavigate(courseHref(courseId, item.id))
-                    if (typeof window !== 'undefined' && window.innerWidth <= 768) {
-                      setCatalogOpen(false)
-                    }
-                  }}
-                >
-                  <strong>{item.title}</strong>
-                  {item.brief && <span className="wb-catalog-brief">{item.brief}</span>}
-                  <span className="wb-catalog-item-meta">
-                    {formatShortDate(item.date)}
-                    {item.duration ? ` · ${formatClock(item.duration)}` : ''}
-                  </span>
-                  <div className="wb-catalog-item-badge">{lessonStatusBadge(item)}</div>
-                </button>
-              )
-            })
+            <CatalogItems
+              lessons={courseData?.lessons ?? []}
+              lessonId={lessonId}
+              courseId={courseId}
+              onNavigate={onNavigate}
+              onClose={closeCatalog}
+            />
           )}
         </div>
       </aside>
@@ -999,7 +774,7 @@ export function LessonWorkspacePage({
               </div>
             </header>
 
-            <div className={`wb-stage-scroll ${activeTab === 'transcript' ? 'is-transcript-mode' : ''}`}>
+            <div className={`wb-stage-scroll ${showTranscript ? 'is-transcript-mode' : ''}`}>
               {/* Tab 1: Lecture Timeline (supports both Local AI Timeline & Zhixue BUAA Smart Brief) */}
               {activeTab === 'timeline' && (
                 <div className="wb-timeline-pane">
@@ -1378,6 +1153,7 @@ export function LessonWorkspacePage({
                                   Math.abs(seg.start - cur) < Math.abs(best.start - cur) ? seg : best,
                                 )
                                 setActiveSegmentId(hit.id)
+                                setLocateRequest(n => n + 1)
                               }
                               setActiveTab('transcript')
                             }}
@@ -1408,13 +1184,16 @@ export function LessonWorkspacePage({
                 </div>
               )}
 
-              {/* Tab 2: Raw Transcript (windowed, memoized full-width list; clicking jumps to video) */}
-              {activeTab === 'transcript' && (
-                <TranscriptView
-                  segments={allSegments}
-                  activeSegmentId={activeSegmentId}
-                  onJump={jumpTranscriptPlayer}
-                />
+              {/* Keep a small, already measured window ready while the player is open. */}
+              {(showTranscript || prepareTranscript) && (
+                <div className="wb-transcript-layer" inert={!showTranscript}>
+                  <TranscriptView
+                    key={`${lesson.id}:${locateRequest}`}
+                    segments={allSegments}
+                    activeSegmentId={activeSegmentId}
+                    onJump={jumpTranscriptPlayer}
+                  />
+                </div>
               )}
 
               {/* Tab 3: PPT Slides */}
