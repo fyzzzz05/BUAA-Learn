@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
+import {memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState} from 'react'
 import {AnimatePresence, motion} from 'motion/react'
 import {
   AlertTriangle,
@@ -27,6 +27,7 @@ import type {
   CourseDetailPayload,
   LessonDetailPayload,
   LessonSummary,
+  SlideItem,
   TimelineSection,
   TranscriptSegment,
 } from '@/app/types'
@@ -48,6 +49,256 @@ interface SourceInspectorState {
   highlightIds: Set<string>
   startTime?: number
 }
+
+const TRANSCRIPT_BATCH = 140
+const SLIDES_BATCH = 32
+
+function computeTranscriptWindow(
+  list: TranscriptSegment[],
+  activeId: string | null,
+): {start: number; end: number} {
+  if (list.length <= TRANSCRIPT_BATCH + 40) {
+    return {start: 0, end: list.length}
+  }
+  if (activeId) {
+    const idx = list.findIndex(s => s.id === activeId)
+    if (idx >= 0) {
+      return {
+        start: Math.max(0, idx - 60),
+        end: Math.min(list.length, idx + 100),
+      }
+    }
+  }
+  return {start: 0, end: TRANSCRIPT_BATCH}
+}
+
+function syncCaptionTrackMode(el: HTMLVideoElement | null, enabled: boolean) {
+  if (!el || !el.textTracks) return
+  for (let i = 0; i < el.textTracks.length; i += 1) {
+    el.textTracks[i].mode = enabled ? 'showing' : 'hidden'
+  }
+}
+
+const TranscriptView = memo(function TranscriptView({
+  segments,
+  activeSegmentId,
+  onJump,
+}: {
+  segments: TranscriptSegment[]
+  activeSegmentId: string | null
+  onJump: (seconds: number, segId?: string) => void
+}) {
+  const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
+
+  const filtered = useMemo(() => {
+    const q = deferredQuery.trim().toLocaleLowerCase()
+    if (!q) return segments
+    return segments.filter(s => s.text.toLocaleLowerCase().includes(q))
+  }, [segments, deferredQuery])
+
+  const [windowRange, setWindowRange] = useState(() =>
+    computeTranscriptWindow(filtered, activeSegmentId),
+  )
+  const activeRowRef = useRef<HTMLButtonElement | null>(null)
+  const bottomSentinelRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    setQuery('')
+  }, [segments])
+
+  useEffect(() => {
+    setWindowRange(computeTranscriptWindow(filtered, deferredQuery.trim() ? null : activeSegmentId))
+  }, [filtered, deferredQuery, activeSegmentId])
+
+  useEffect(() => {
+    if (!activeSegmentId || deferredQuery.trim()) return
+    const raf = window.requestAnimationFrame(() => {
+      activeRowRef.current?.scrollIntoView({behavior: 'auto', block: 'center'})
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [activeSegmentId, deferredQuery, filtered])
+
+  useEffect(() => {
+    const sentinel = bottomSentinelRef.current
+    if (!sentinel || windowRange.end >= filtered.length) return
+    if (typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(e => e.isIntersecting)) {
+          setWindowRange(prev => ({
+            start: prev.start,
+            end: Math.min(filtered.length, prev.end + TRANSCRIPT_BATCH),
+          }))
+        }
+      },
+      {rootMargin: '420px 0px'},
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [windowRange.end, filtered.length])
+
+  const visibleSegments = useMemo(
+    () => filtered.slice(windowRange.start, windowRange.end),
+    [filtered, windowRange.start, windowRange.end],
+  )
+
+  return (
+    <div className="wb-transcript-pane">
+      <div className="wb-transcript-bar">
+        <div className="wb-search-input">
+          <Search size={15} aria-hidden="true" />
+          <input
+            type="text"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder="在课堂原话中搜索关键词…"
+            aria-label="查找课堂原话"
+          />
+        </div>
+        <span className="wb-filter-count">
+          {deferredQuery.trim()
+            ? `命中 ${filtered.length} / ${segments.length} 段`
+            : `共 ${segments.length} 段`}
+        </span>
+      </div>
+
+      {filtered.length === 0 ? (
+        <EmptyState
+          compact
+          icon={<FileText size={24} />}
+          title={segments.length ? '没有匹配的课堂原话' : '暂无课堂识别文本'}
+          action={
+            query ? (
+              <button
+                type="button"
+                className="wb-btn wb-btn-secondary"
+                onClick={() => setQuery('')}
+              >
+                清空搜索
+              </button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <div className="wb-transcript-list">
+          {windowRange.start > 0 && (
+            <button
+              type="button"
+              className="wb-transcript-load-more"
+              onClick={() =>
+                setWindowRange(prev => ({
+                  ...prev,
+                  start: Math.max(0, prev.start - TRANSCRIPT_BATCH),
+                }))
+              }
+            >
+              展开前面 {Math.min(TRANSCRIPT_BATCH, windowRange.start)} 段（上方还有 {windowRange.start} 段）
+            </button>
+          )}
+          {visibleSegments.map(seg => {
+            const isActive = activeSegmentId === seg.id
+            return (
+              <button
+                key={seg.id}
+                ref={isActive ? activeRowRef : undefined}
+                type="button"
+                className={`wb-transcript-row is-clickable ${isActive ? 'is-active' : ''}`}
+                onClick={() => onJump(seg.start, seg.id)}
+              >
+                <time>{formatClock(seg.start)}</time>
+                <p>{seg.text}</p>
+              </button>
+            )
+          })}
+          {windowRange.end < filtered.length && (
+            <div ref={bottomSentinelRef} className="wb-transcript-sentinel">
+              <button
+                type="button"
+                className="wb-transcript-load-more"
+                onClick={() =>
+                  setWindowRange(prev => ({
+                    ...prev,
+                    end: Math.min(filtered.length, prev.end + TRANSCRIPT_BATCH),
+                  }))
+                }
+              >
+                加载更多（剩余 {filtered.length - windowRange.end} 段）
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+})
+
+const SlidesGridView = memo(function SlidesGridView({
+  slides,
+  onSelect,
+}: {
+  slides: SlideItem[]
+  onSelect: (slide: {url: string; title: string}) => void
+}) {
+  const [visibleCount, setVisibleCount] = useState(SLIDES_BATCH)
+  const sentinelRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    setVisibleCount(SLIDES_BATCH)
+  }, [slides])
+
+  useEffect(() => {
+    const sentinel = sentinelRef.current
+    if (!sentinel || visibleCount >= slides.length) return
+    if (typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(e => e.isIntersecting)) {
+          setVisibleCount(prev => Math.min(slides.length, prev + SLIDES_BATCH))
+        }
+      },
+      {rootMargin: '500px 0px'},
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [visibleCount, slides.length])
+
+  const visibleSlides = useMemo(() => slides.slice(0, visibleCount), [slides, visibleCount])
+
+  return (
+    <>
+      <div className="wb-slides-grid">
+        {visibleSlides.map((slide, idx) => {
+          const url = slide.image_url || slide.url || slide.path || ''
+          const stamp = slide.time ?? slide.start
+          const label = stamp !== undefined ? `第 ${idx + 1} 张 · ${formatClock(stamp)}` : `第 ${idx + 1} 张`
+          return (
+            <button
+              key={slide.id || idx}
+              type="button"
+              className="wb-slide-card"
+              onClick={() => url && onSelect({url, title: label})}
+            >
+              {url && <img src={url} alt={label} loading="lazy" decoding="async" />}
+              <span>{label}</span>
+            </button>
+          )
+        })}
+      </div>
+      {visibleCount < slides.length && (
+        <div ref={sentinelRef} className="wb-transcript-sentinel">
+          <button
+            type="button"
+            className="wb-transcript-load-more"
+            onClick={() => setVisibleCount(prev => Math.min(slides.length, prev + SLIDES_BATCH))}
+          >
+            加载更多截图（{visibleCount} / {slides.length}）
+          </button>
+        </div>
+      )}
+    </>
+  )
+})
 
 export function LessonWorkspacePage({
   courseId,
@@ -77,12 +328,10 @@ export function LessonWorkspacePage({
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<LessonTab>('timeline')
   const [timelineSource, setTimelineSource] = useState<'local' | 'platform'>('local')
-  const [transcriptQuery, setTranscriptQuery] = useState('')
   const [inspector, setInspector] = useState<SourceInspectorState | null>(null)
   const [lightboxSlide, setLightboxSlide] = useState<{url: string; title: string} | null>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const transcriptVideoRef = useRef<HTMLVideoElement>(null)
-  const segmentRefs = useRef<Record<string, HTMLButtonElement | null>>({})
 
   const owner = state?.auth.profile?.owner || 'local'
 
@@ -122,7 +371,6 @@ export function LessonWorkspacePage({
   const loadLesson = useCallback(async (id: string) => {
     setLoadingLesson(true)
     setInspector(null)
-    setTranscriptQuery('')
     try {
       const detail = await api<LessonDetailPayload>(`/lessons/${encodeURIComponent(id)}`)
       setLessonData(detail)
@@ -163,7 +411,6 @@ export function LessonWorkspacePage({
         lessonData.materials?.ppt_video_url,
     )
     setActiveTab(hasVideo ? 'video' : 'transcript')
-    setTranscriptQuery('')
     setTargetSeekTime(initialTime)
     setActiveSegmentId(closest?.id ?? null)
     if (transcriptVideoRef.current && transcriptVideoRef.current.readyState >= 1) {
@@ -171,15 +418,6 @@ export function LessonWorkspacePage({
       void transcriptVideoRef.current.play().catch(() => {})
     }
   }, [lessonId, initialTime, lessonData])
-
-  // Auto-scroll highlighted transcript row into view whenever entering transcript tab
-  useEffect(() => {
-    if (activeTab !== 'transcript' || !activeSegmentId) return
-    const timer = window.setTimeout(() => {
-      segmentRefs.current[activeSegmentId]?.scrollIntoView({behavior: 'smooth', block: 'center'})
-    }, 100)
-    return () => window.clearTimeout(timer)
-  }, [activeTab, activeSegmentId])
 
   // Persist reading/playback position for TodayPage "继续阅读"
   const progressSeconds = targetSeekTime ?? inspector?.startTime ?? initialTime ?? 0
@@ -249,44 +487,15 @@ export function LessonWorkspacePage({
     return []
   }, [materials?.segments, analysis?.evidence])
 
-  const nativeTrackRef = useRef<TextTrack | null>(null)
-  const attachNativeSubtitles = useCallback(
-    (el: HTMLVideoElement | null) => {
-      if (!el || typeof window === 'undefined' || typeof window.VTTCue === 'undefined') return
-      const existing = el.textTracks && el.textTracks.length > 0 ? el.textTracks[0] : null
-      const track = existing ?? el.addTextTrack('subtitles', '课堂字幕', 'zh')
-      nativeTrackRef.current = track
-      if (track.cues) {
-        while (track.cues.length > 0) {
-          track.removeCue(track.cues[0])
-        }
-      }
-      for (const seg of allSegments) {
-        const text = seg.text?.trim()
-        if (!text) continue
-        const start = Math.max(0, Number(seg.start) || 0)
-        const end = seg.end > start ? seg.end : start + 3
-        try {
-          track.addCue(new window.VTTCue(start, end, text))
-        } catch {
-          // Skip invalid cue timing
-        }
-      }
-      track.mode = captionsEnabled ? 'showing' : 'hidden'
-    },
-    [allSegments, captionsEnabled],
-  )
+  const subtitleTrackUrl = useMemo(() => {
+    if (!lesson?.id || allSegments.length === 0) return ''
+    return `/api/lessons/${encodeURIComponent(lesson.id)}/subtitles.vtt`
+  }, [lesson?.id, allSegments.length])
 
   useEffect(() => {
     if (activeTab !== 'video') return
-    const el = transcriptVideoRef.current
-    if (!el) return
-    if (nativeTrackRef.current) {
-      nativeTrackRef.current.mode = captionsEnabled ? 'showing' : 'hidden'
-    } else if (el.readyState >= 1) {
-      attachNativeSubtitles(el)
-    }
-  }, [captionsEnabled, activeTab, attachNativeSubtitles])
+    syncCaptionTrackMode(transcriptVideoRef.current, captionsEnabled)
+  }, [captionsEnabled, activeTab, activeVideoUrl, subtitleTrackUrl])
 
   const evidenceMap = useMemo(() => {
     const map: Record<string, TranscriptSegment> = {}
@@ -297,13 +506,7 @@ export function LessonWorkspacePage({
     return map
   }, [allSegments, analysis?.evidence])
 
-  const filteredTranscript = useMemo(() => {
-    const q = transcriptQuery.trim().toLocaleLowerCase()
-    if (!q) return allSegments
-    return allSegments.filter(s => s.text.toLocaleLowerCase().includes(q))
-  }, [allSegments, transcriptQuery])
-
-  const slides = materials?.slides ?? []
+  const slides = useMemo(() => materials?.slides ?? [], [materials?.slides])
   const sections = analysis?.sections ?? []
   const platformChapters = materials?.platform_chapters ?? []
   const platformSummary = materials?.platform_summary
@@ -372,18 +575,25 @@ export function LessonWorkspacePage({
     void videoRef.current.play().catch(() => {})
   }
 
-  function jumpTranscriptPlayer(seconds: number, segId?: string) {
-    setTargetSeekTime(seconds)
-    if (segId) setActiveSegmentId(segId)
-    if (activeVideoUrl) {
-      setActiveTab('video')
-    }
-    const el = transcriptVideoRef.current
-    if (el && el.readyState >= 1) {
-      el.currentTime = seconds
-      void el.play().catch(() => {})
-    }
-  }
+  const jumpTranscriptPlayer = useCallback(
+    (seconds: number, segId?: string) => {
+      setTargetSeekTime(seconds)
+      if (segId) setActiveSegmentId(segId)
+      if (activeVideoUrl) {
+        setActiveTab('video')
+      }
+      const el = transcriptVideoRef.current
+      if (el && el.readyState >= 1) {
+        el.currentTime = seconds
+        void el.play().catch(() => {})
+      }
+    },
+    [activeVideoUrl],
+  )
+
+  const handleSelectSlide = useCallback((slide: {url: string; title: string}) => {
+    setLightboxSlide(slide)
+  }, [])
 
   function lessonStatusBadge(item: LessonSummary) {
     if (item.analysis_at || item.has_analysis) return <StatusBadge tone="green">笔记已生成</StatusBadge>
@@ -1005,23 +1215,25 @@ export function LessonWorkspacePage({
                             setVideoPlaybackError(false)
                             const el = transcriptVideoRef.current
                             if (!el) return
-                            nativeTrackRef.current = null
-                            attachNativeSubtitles(el)
+                            syncCaptionTrackMode(el, captionsEnabled)
                             if (targetSeekTime !== null) {
                               el.currentTime = targetSeekTime
                               void el.play().catch(() => {})
                             }
                           }}
-                          onTimeUpdate={() => {
-                            const el = transcriptVideoRef.current
-                            if (!el || allSegments.length === 0) return
-                            const t = el.currentTime
-                            const hit = allSegments.find(s => t >= s.start && t <= s.end)
-                            if (hit && hit.id !== activeSegmentId) {
-                              setActiveSegmentId(hit.id)
-                            }
-                          }}
-                        />
+                        >
+                          {subtitleTrackUrl && (
+                            <track
+                              key={subtitleTrackUrl}
+                              kind="subtitles"
+                              srcLang="zh"
+                              label="课堂字幕"
+                              src={subtitleTrackUrl}
+                              default
+                              onLoad={() => syncCaptionTrackMode(transcriptVideoRef.current, captionsEnabled)}
+                            />
+                          )}
+                        </video>
                       </div>
 
                       <div className="wb-transcript-player-bar">
@@ -1097,66 +1309,13 @@ export function LessonWorkspacePage({
                 </div>
               )}
 
-              {/* Tab 2: Raw Transcript (spacious full-width list; clicking jumps to video) */}
+              {/* Tab 2: Raw Transcript (windowed, memoized full-width list; clicking jumps to video) */}
               {activeTab === 'transcript' && (
-                <div className="wb-transcript-pane">
-                  <div className="wb-transcript-bar">
-                    <div className="wb-search-input">
-                      <Search size={15} aria-hidden="true" />
-                      <input
-                        type="text"
-                        value={transcriptQuery}
-                        onChange={e => setTranscriptQuery(e.target.value)}
-                        placeholder="在课堂原话中搜索关键词…"
-                        aria-label="查找课堂原话"
-                      />
-                    </div>
-                    <span className="wb-filter-count">
-                      {transcriptQuery.trim()
-                        ? `命中 ${filteredTranscript.length} / ${allSegments.length} 段`
-                        : `共 ${allSegments.length} 段`}
-                    </span>
-                  </div>
-
-                  {filteredTranscript.length === 0 ? (
-                    <EmptyState
-                      compact
-                      icon={<FileText size={24} />}
-                      title={allSegments.length ? '没有匹配的课堂原话' : '暂无课堂识别文本'}
-                      action={
-                        transcriptQuery ? (
-                          <button
-                            type="button"
-                            className="wb-btn wb-btn-secondary"
-                            onClick={() => setTranscriptQuery('')}
-                          >
-                            清空搜索
-                          </button>
-                        ) : undefined
-                      }
-                    />
-                  ) : (
-                    <div className="wb-transcript-list">
-                      {filteredTranscript.map(seg => {
-                        const isActive = activeSegmentId === seg.id
-                        return (
-                          <button
-                            key={seg.id}
-                            ref={el => {
-                              segmentRefs.current[seg.id] = el
-                            }}
-                            type="button"
-                            className={`wb-transcript-row is-clickable ${isActive ? 'is-active' : ''}`}
-                            onClick={() => jumpTranscriptPlayer(seg.start, seg.id)}
-                          >
-                            <time>{formatClock(seg.start)}</time>
-                            <p>{seg.text}</p>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
+                <TranscriptView
+                  segments={allSegments}
+                  activeSegmentId={activeSegmentId}
+                  onJump={jumpTranscriptPlayer}
+                />
               )}
 
               {/* Tab 3: PPT Slides */}
@@ -1200,24 +1359,7 @@ export function LessonWorkspacePage({
                       description="获取包含课件画面的回放材料后，可在此浏览并一键导出去重 PDF。"
                     />
                   ) : (
-                    <div className="wb-slides-grid">
-                      {slides.map((slide, idx) => {
-                        const url = slide.image_url || slide.url || slide.path || ''
-                        const stamp = slide.time ?? slide.start
-                        const label = stamp !== undefined ? `第 ${idx + 1} 张 · ${formatClock(stamp)}` : `第 ${idx + 1} 张`
-                        return (
-                          <button
-                            key={slide.id || idx}
-                            type="button"
-                            className="wb-slide-card"
-                            onClick={() => url && setLightboxSlide({url, title: label})}
-                          >
-                            {url && <img src={url} alt={label} loading="lazy" />}
-                            <span>{label}</span>
-                          </button>
-                        )
-                      })}
-                    </div>
+                    <SlidesGridView slides={slides} onSelect={handleSelectSlide} />
                   )}
                 </div>
               )}
@@ -1342,7 +1484,17 @@ export function LessonWorkspacePage({
                           videoRef.current.currentTime = inspector.startTime
                         }
                       }}
-                    />
+                    >
+                      {subtitleTrackUrl && (
+                        <track
+                          kind="subtitles"
+                          srcLang="zh"
+                          label="课堂字幕"
+                          src={subtitleTrackUrl}
+                          default
+                        />
+                      )}
+                    </video>
                     {videoPlaybackError && (
                       <div className="wb-video-fallback" role="status">
                         <span>当前设备暂不支持直接播放此回放流。</span>

@@ -1576,6 +1576,9 @@ details[open] > summary .wb-tl-chevron {
   padding: 11px 12px;
   border-radius: 9px;
   border-bottom: 1px solid var(--wb-border-soft);
+  content-visibility: auto;
+  contain-intrinsic-size: 0 46px;
+  contain: layout style;
 }
 .wb-transcript-row:hover {
   background: #faf9f6;
@@ -1610,6 +1613,9 @@ details[open] > summary .wb-tl-chevron {
   overflow: hidden;
   background: var(--wb-surface);
   text-align: left;
+  content-visibility: auto;
+  contain-intrinsic-size: 260px 180px;
+  contain: layout style;
   transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .wb-slide-card:hover {
@@ -4804,7 +4810,6 @@ details[open] > summary .wb-tl-chevron {
   text-align: left;
   cursor: pointer;
   border-radius: 8px;
-  transition: background-color 0.14s ease;
 }
 .wb-transcript-row.is-clickable:hover,
 .wb-transcript-row.is-clickable:focus-visible {
@@ -4812,6 +4817,32 @@ details[open] > summary .wb-tl-chevron {
 }
 .wb-transcript-row.is-clickable:focus {
   outline: none;
+  box-shadow: none;
+}
+.wb-transcript-sentinel {
+  padding: 12px 0 4px;
+  display: flex;
+  justify-content: center;
+}
+.wb-transcript-load-more {
+  width: 100%;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--wb-surface-2);
+  color: var(--wb-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: center;
+}
+.wb-transcript-load-more:hover,
+.wb-transcript-load-more:focus-visible {
+  background: var(--wb-brand-soft);
+  color: var(--wb-brand);
+}
+.wb-transcript-load-more:focus {
+  outline: none;
+  box-shadow: none;
 }
 .wb-transcript-row.is-clickable.is-active {
   background: var(--wb-brand-soft);
