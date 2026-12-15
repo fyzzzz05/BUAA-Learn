@@ -26,7 +26,7 @@ fn rows(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
 
-fn prose(v: &Value) -> String {
+pub(crate) fn prose(v: &Value) -> String {
     match v {
         Value::String(t) => t.trim().into(),
         Value::Array(a) => a
@@ -59,7 +59,7 @@ fn prose(v: &Value) -> String {
     }
 }
 
-fn slide(slides: &[Value], start: f64) -> Option<Value> {
+pub(crate) fn slide(slides: &[Value], start: f64) -> Option<Value> {
     let page = slides
         .iter()
         .filter_map(|p| Some((p, p["start"].as_f64()?)))
@@ -269,6 +269,15 @@ fn sync(db: &Connection, store: &Store, owner: &str) -> Result<Value, StoreError
 }
 
 pub fn search(path: &Path, store: &Store, owner: &str, f: &Filter) -> Result<Value, StoreError> {
+    scoped(path, store, owner, f, "")
+}
+pub(crate) fn scoped(
+    path: &Path,
+    store: &Store,
+    owner: &str,
+    f: &Filter,
+    lesson: &str,
+) -> Result<Value, StoreError> {
     #[cfg(unix)]
     if path != Path::new(":memory:") {
         use std::os::unix::fs::OpenOptionsExt;
@@ -299,8 +308,9 @@ CREATE TRIGGER IF NOT EXISTS removed AFTER DELETE ON docs BEGIN INSERT INTO ft(f
             f.date_from.clone(),
             f.date_to.clone(),
             kinds,
+            lesson.to_owned(),
         ];
-        let mut sql=String::from(" FROM docs WHERE owner=?1 AND (?2='' OR course=?2) AND day>=?3 AND (?4='' OR (day<>'' AND day<=?4)) AND (?5=',,' OR instr(?5,',all,') OR instr(?5,','||kind||','))");
+        let mut sql=String::from(" FROM docs WHERE owner=?1 AND (?6='' OR lesson=?6) AND (?2='' OR course=?2) AND day>=?3 AND (?4='' OR (day<>'' AND day<=?4)) AND (?5=',,' OR instr(?5,',all,') OR instr(?5,','||kind||','))");
         for term in &terms {
             if term.chars().count() >= 3 {
                 sql.push_str(" AND id IN (SELECT rowid FROM ft WHERE ft MATCH ?)");

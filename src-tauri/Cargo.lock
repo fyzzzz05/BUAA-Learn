@@ -267,6 +267,7 @@ dependencies = [
  "axum",
  "buaa-core",
  "chrono",
+ "futures-util",
  "keyring",
  "mime_guess",
  "percent-encoding",
