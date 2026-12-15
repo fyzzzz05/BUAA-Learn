@@ -38,6 +38,7 @@ const MISSING_LABELS: Record<string, string> = {
   no_transcript: '无字幕',
   no_platform_summary: '缺智学摘要',
   no_slides: '缺课件',
+  partial_slide_images: '部分本地课件图片缺失',
 }
 
 const MIME_BY_FORMAT: Record<PackFormat, string> = {
