@@ -4754,12 +4754,12 @@ details[open] > summary .wb-tl-chevron {
   font-weight: 500;
 }
 
-/* ═══ Inline Transcript Video Player & Seek Highlight ═══ */
+/* ═══ Side-by-Side 16:9 Video Player + In-Video Subtitles & Transcript ═══ */
 .wb-stage-scroll.is-transcript-split {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  padding-bottom: 0;
+  padding-bottom: 14px;
 }
 .wb-stage-scroll.is-transcript-split .wb-transcript-pane {
   display: flex;
@@ -4767,34 +4767,56 @@ details[open] > summary .wb-tl-chevron {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  gap: 14px;
 }
-.wb-stage-scroll.is-transcript-split .wb-transcript-bar {
-  flex-shrink: 0;
-  margin-bottom: 8px;
-}
-.wb-stage-scroll.is-transcript-split .wb-transcript-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding-bottom: 24px;
+.wb-stage-scroll.is-transcript-split .wb-transcript-pane.has-video {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(270px, 1fr);
+  align-items: stretch;
+  gap: 16px;
 }
 .wb-transcript-player {
-  flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-bottom: 12px;
-  padding: 10px;
-  border-radius: 12px;
-  border: 1px solid var(--wb-border);
-  background: var(--wb-surface);
+  gap: 10px;
+  min-width: 0;
+  align-self: start;
 }
-.wb-transcript-player video {
+.wb-video-frame {
+  position: relative;
   width: 100%;
-  max-height: 280px;
-  border-radius: 8px;
+  aspect-ratio: 16 / 9;
+  border-radius: 11px;
+  overflow: hidden;
   background: #0f172a;
+  border: 1px solid var(--wb-border);
+}
+.wb-video-frame video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
   display: block;
+}
+.wb-video-caption-overlay {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 44px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 3;
+}
+.wb-video-caption-overlay span {
+  max-width: 92%;
+  padding: 5px 12px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #ffffff;
+  font-size: 14px;
+  line-height: 1.45;
+  text-align: center;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 .wb-transcript-player-bar {
   display: flex;
@@ -4806,8 +4828,33 @@ details[open] > summary .wb-tl-chevron {
 }
 .wb-video-stream-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+.wb-transcript-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-left: 1px solid var(--wb-border-soft);
+  padding-left: 14px;
+}
+.wb-stage-scroll.is-transcript-split .wb-transcript-pane:not(.has-video) .wb-transcript-column {
+  border-left: 0;
+  padding-left: 0;
+  flex: 1;
+}
+.wb-stage-scroll.is-transcript-split .wb-transcript-bar {
+  flex-shrink: 0;
+  margin-bottom: 8px;
+}
+.wb-stage-scroll.is-transcript-split .wb-transcript-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 24px;
 }
 .wb-transcript-row.is-clickable {
   width: 100%;
@@ -4832,6 +4879,19 @@ details[open] > summary .wb-tl-chevron {
 .wb-transcript-row.is-clickable.is-active time {
   color: var(--wb-brand);
   font-weight: 600;
+}
+
+@media (max-width: 1120px) {
+  .wb-stage-scroll.is-transcript-split .wb-transcript-pane.has-video {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .wb-transcript-column {
+    border-left: 0;
+    padding-left: 0;
+    border-top: 1px solid var(--wb-border-soft);
+    padding-top: 10px;
+  }
 }
 
 /* ═══ Today Page & Daily Preferences (v0.4.2) ═══ */
