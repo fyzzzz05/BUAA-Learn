@@ -354,19 +354,21 @@ export function CoursePackPage({
   const hasAnyContentSelected = Boolean(
     config && (hasTextSelected || config.custom.include_slides_pdf),
   )
-  const outputHint = !config
-    ? ''
-    : !hasTextSelected && config.custom.include_slides_pdf
-      ? '去重课件 PDF'
-      : hasTextSelected && config.custom.include_slides_pdf
-        ? '按课次分文件 + 课件 PDF（ZIP）'
-        : '按课次分文件（ZIP）'
   const selectedLessonCount =
     !config || !overview
       ? 0
       : config.custom.lesson_ids.length === 0
         ? overview.lessons.length
         : config.custom.lesson_ids.length
+  const outputHint = !config
+    ? ''
+    : !hasTextSelected && config.custom.include_slides_pdf
+      ? selectedLessonCount > 1
+        ? '按课次分课件 PDF（ZIP）'
+        : '去重课件 PDF'
+      : hasTextSelected && config.custom.include_slides_pdf
+        ? '按课次分文件 + 课件 PDF（ZIP）'
+        : '按课次分文件（ZIP）'
 
   const activeProgressLabel =
     runState?.status === 'running'
