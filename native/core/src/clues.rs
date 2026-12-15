@@ -54,6 +54,23 @@ pub struct Clue {
 fn contains(s: &str, words: &str) -> bool {
     words.split_whitespace().any(|w| s.contains(w))
 }
+fn technical_term(left: &str, word: &str, right: &str) -> bool {
+    match word {
+        "截止" => ["频率", "角频率", "区", "电压", "电流", "波长", "态", "状态"]
+            .iter()
+            .any(|suffix| right.starts_with(suffix)),
+        "权重" => {
+            ["矩阵", "系数", "参数"]
+                .iter()
+                .any(|suffix| right.starts_with(suffix))
+                || ["网络", "特征", "节点"]
+                    .iter()
+                    .any(|prefix| left.ends_with(prefix))
+        }
+        _ => false,
+    }
+}
+
 fn positive(s: &str, words: &str) -> bool {
     // Keep negation local so “没有小测，但期末闭卷” retains the second clause.
     const BEFORE:&str="不用 无需 没有 不是 不交 不作 不算 不计 不会 不需要 不要求 不布置 不安排 不参加 取消 不做 免交 不纳入 不涉及 不考 不用提交 不再";
@@ -65,7 +82,8 @@ fn positive(s: &str, words: &str) -> bool {
                     let left = &part[..i];
                     let window = &left[left.char_indices().rev().nth(7).map_or(0, |(i, _)| i)..];
                     let right: String = part[i + word.len()..].chars().take(8).collect();
-                    !contains(window, BEFORE)
+                    !technical_term(left, word, &right)
+                        && !contains(window, BEFORE)
                         && !window.ends_with(['不', '没', '无'])
                         && !contains(&right, AFTER)
                 })
@@ -251,6 +269,36 @@ mod tests {
                 })
                 .collect::<Vec<_>>(),
         )
+    }
+    #[test]
+    fn technical_terms_do_not_trigger_clues() {
+        for line in [
+            "只能开完截止频率我们的C",
+            "截止角频率",
+            "截止区",
+            "截止电压",
+            "截止电流",
+            "截止波长",
+            "截止态",
+            "截止状态",
+            "权重矩阵",
+            "权重系数",
+            "权重参数",
+            "网络权重",
+            "特征权重",
+            "节点权重",
+        ] {
+            assert!(run(&[line]).is_empty(), "{line}");
+        }
+        assert_eq!(run(&["截止频率的计算今晚截止"])[0].kind, "homework");
+        assert_eq!(
+            run(&["网络权重这部分的成绩权重为百分之十"])[0].kind,
+            "grading"
+        );
+        assert_eq!(
+            run(&["截止时间是12月20日"])[0].due_hint.as_deref(),
+            Some("12月20日")
+        );
     }
     #[test]
     fn classroom() {
