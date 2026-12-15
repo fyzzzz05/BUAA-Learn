@@ -1106,6 +1106,22 @@ fn publish_split_pdf_stores_pages_in_multi_lesson_zip() {
     }
 }
 
+pub(super) fn updates(db: &Store, o: &str, id: &str, root: &FilePath) -> Option<Value> {
+    db.get(o, Kind::Meta, &format!("pack_record:{id}")).ok()??;
+    let mut view = load(snapshot(db, o, id).ok()?, o, id, root).ok()?.view;
+    let summary = &view["summary"];
+    if ["new_lessons", "updated_lessons"]
+        .iter()
+        .all(|k| summary[*k] == 0)
+    {
+        return None;
+    }
+    view.as_object_mut()?.remove("lessons");
+    view.as_object_mut()?.remove("prompts_markdown");
+    view["href"] = json!(format!("#/pack/{id}"));
+    Some(view)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

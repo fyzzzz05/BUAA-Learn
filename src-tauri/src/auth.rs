@@ -114,6 +114,10 @@ impl Batch {
     }
     fn matches(&self, l: &Value) -> bool {
         match self.scope.as_deref() {
+            Some("daily") => field(l, "date")
+                .get(..10)
+                .and_then(|v| v.parse::<chrono::NaiveDate>().ok())
+                .is_none_or(|d| Some(d) >= self.start_date),
             Some("selected") => self.lesson_ids.iter().any(|id| id == field(l, "lesson_id")),
             Some("date_range") => field(l, "date")
                 .get(..10)
@@ -403,11 +407,23 @@ impl AuthManager {
         };
         let now = chrono::Utc::now();
         let job = json!({"id":id,"created_at":now,"updated_at":now,"kind":kind,"target":target,"status":"queued","message":"等待同步"});
-        self.db
-            .lock()
-            .unwrap()
-            .put(&active.owner, Kind::Job, &id, &job)
+        let mut db = self.db.lock().unwrap();
+        if kind == "batch-fetch"
+            && db
+                .list(&active.owner, Kind::Job)
+                .map_err(|_| "无法读取任务")?
+                .iter()
+                .any(|j| {
+                    j["target"] == target
+                        && j["kind"] == "batch-fetch"
+                        && matches!(field(j, "status"), "queued" | "running")
+                })
+        {
+            return Err("课程正在获取中");
+        }
+        db.put(&active.owner, Kind::Job, &id, &job)
             .map_err(|_| "无法保存同步任务")?;
+        drop(db);
         let this = self.clone();
         let mut record = job.clone();
         thread::spawn(move || {
@@ -419,7 +435,28 @@ impl AuthManager {
                 .lock()
                 .unwrap()
                 .put(&active.owner, Kind::Job, &id, &record);
+            use crate::bridge::daily_service;
+            let daily = match &work {
+                Work::Batch(c, b, ..)
+                    if matches!(b.scope.as_deref(), Some("daily" | "backfill")) =>
+                {
+                    Some((
+                        c.clone(),
+                        daily_service::before(&this.db.lock().unwrap(), &active.owner, c),
+                    ))
+                }
+                _ => None,
+            };
             let result = this.run(&active, &mut session, work);
+            if let Some((c, old)) = daily {
+                let _ = daily_service::completed(
+                    &mut this.db.lock().unwrap(),
+                    &active.owner,
+                    &c,
+                    old,
+                    matches!(result, Err(EXPIRED | RECORDING)),
+                );
+            }
             let (status, msg) = match result {
                 Ok(()) => ("completed", "同步完成"),
                 Err(m) => ("failed", m),
@@ -809,7 +846,7 @@ impl AuthManager {
         };
         let mut items = load()?;
         save(&items, true, Value::Null)?;
-        if items.is_empty() {
+        if items.is_empty() || matches!(b.scope.as_deref(), Some("daily" | "backfill")) {
             if let Err(e) = self.sync(a, s, Work::Course(id.into())) {
                 save(&items, false, json!(reason(&e)))?;
                 return Err(e);
@@ -821,6 +858,14 @@ impl AuthManager {
         for (i, item) in items.iter_mut().enumerate() {
             if item["status"] == "fetching" {
                 item["status"] = "pending".into()
+            }
+            if matches!(b.scope.as_deref(), Some("daily" | "backfill"))
+                && (item["has_transcript"] == true
+                    || item["has_slides"] == true
+                    || item["has_summary"] == true
+                    || item["has_chapters"] == true)
+            {
+                continue;
             }
             if b.matches(item)
                 && !b.retry_failed_only
