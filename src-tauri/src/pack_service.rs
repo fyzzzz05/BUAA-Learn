@@ -85,8 +85,11 @@ pub(crate) fn cache_slides(root: &FilePath, o: &str, m: &Value) {
                     && disk::create_dir_all(path.parent().unwrap()).is_ok()
                 {
                     let tmp = path.with_extension(token());
-                    if disk::write(&tmp, data).is_ok() {
-                        let _ = disk::rename(&tmp, path);
+                    if disk::write(&tmp, data)
+                        .and_then(|_| disk::rename(&tmp, path))
+                        .is_err()
+                    {
+                        let _ = disk::remove_file(tmp);
                     }
                 }
             });
@@ -268,13 +271,12 @@ fn load(db: &Store, o: &str, id: &str, root: &FilePath) -> Result<Pack, ApiError
             .iter()
             .map(|s| slide_path(root, o, &s.url))
             .collect();
-        if paths.iter().all(|p| p.is_file()) {
-            lesson.slide_image_paths = paths
-        }
+        lesson.slide_image_paths = paths;
         dates.insert(lid.to_owned(), l["date"].clone());
         input.lessons.push(lesson);
     }
-    let canonical = build_course_pack(input).map_err(error)?;
+    static CACHE: std::sync::LazyLock<SlideHashCache> = std::sync::LazyLock::new(Default::default);
+    let canonical = CACHE.build(input).map_err(error)?;
     let record = db
         .get(o, Kind::Meta, &format!("pack_record:{id}"))?
         .unwrap_or_default();
@@ -374,7 +376,11 @@ fn publish(files: PackFiles, dir: &FilePath) -> io::Result<(String, usize)> {
     } else {
         let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
         for (name, data) in files {
-            zip.start_file(name, zip::write::SimpleFileOptions::default())?;
+            zip.start_file(
+                &name,
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(pack_compression(&name)),
+            )?;
             zip.write_all(&data)?
         }
         ("zip", zip.finish()?.into_inner())
@@ -394,16 +400,20 @@ fn directory(
         return Err(MISSING);
     }
     let mut path = root.canonicalize().map_err(|_| INTERNAL)?;
-    for part in ["exports", o, id, aid] {
+    for (index, part) in ["exports", o, id, aid].into_iter().enumerate() {
         path.push(part);
-        if create && !path.exists() {
+        if create && (index == 3 || !path.exists()) {
             let mut builder = disk::DirBuilder::new();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::DirBuilderExt;
                 builder.mode(0o700);
             }
-            builder.create(&path).map_err(|_| INTERNAL)?
+            if let Err(e) = builder.create(&path) {
+                if index == 3 || e.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(INTERNAL);
+                }
+            }
         }
         if path.canonicalize().ok().as_ref() != Some(&path) {
             return Err(MISSING);
@@ -411,12 +421,21 @@ fn directory(
     }
     Ok(path)
 }
+struct PendingExport(Option<PathBuf>);
+impl Drop for PendingExport {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = disk::remove_dir_all(dir);
+        }
+    }
+}
 fn export_pack_with_store(
     store: &std::sync::Mutex<Store>,
     o: &str,
     id: &str,
     root: &FilePath,
     mut patch: Value,
+    progress: impl Fn(PackProgress) + Sync,
 ) -> Result<Value, ApiError> {
     let mode = match patch
         .as_object_mut()
@@ -475,15 +494,20 @@ fn export_pack_with_store(
     }
     let aid = token();
     let dir = directory(root, o, id, &aid, true)?;
+    let mut pending = PendingExport(Some(dir.clone()));
     let mut output = None;
-    let result = export_course_pack_in(&canonical, &cfg, previous.as_ref(), &dir, |files| {
-        output = Some(publish(files, &dir)?);
-        Ok(())
-    });
-    let record = result.map_err(|e| {
-        let _ = disk::remove_dir_all(&dir);
-        error(e)
-    })?;
+    let result = export_course_pack_in_with_progress(
+        &canonical,
+        &cfg,
+        previous.as_ref(),
+        &dir,
+        progress,
+        |files| {
+            output = Some(publish(files, &dir)?);
+            Ok(())
+        },
+    );
+    let record = result.map_err(error)?;
     let (ext, volumes) = output.ok_or(INTERNAL)?;
     let filename = format!(
         "{}-课程资料包.{ext}",
@@ -509,6 +533,7 @@ fn export_pack_with_store(
             ],
         )?;
     }
+    pending.0 = None;
     Ok(
         json!({"empty_diff":false,"artifact_id":aid,"filename":filename,"download_url":url,"included_lessons":included,"volume_count":volumes,"prompts_markdown":render_review_prompts(),"missing_items":view["summary"]["missing_items"]}),
     )
@@ -529,7 +554,7 @@ pub(super) async fn export(
     let owner = text(&owner_val).to_owned();
     let shared = s.clone();
     tokio::task::spawn_blocking(move || {
-        export_pack_with_store(&shared.store, &owner, &id, &root, patch)
+        export_pack_with_store(&shared.store, &owner, &id, &root, patch, |_| {})
     })
     .await
     .map_err(|_| INTERNAL)?
@@ -628,10 +653,13 @@ fn cache_slides_with_progress(
                                 && disk::create_dir_all(path.parent().unwrap()).is_ok()
                             {
                                 let tmp = path.with_extension(token());
-                                if disk::write(&tmp, data).is_ok() {
-                                    let _ = disk::rename(&tmp, &path);
+                                if disk::write(&tmp, data)
+                                    .and_then(|_| disk::rename(&tmp, &path))
+                                    .is_ok()
+                                {
                                     break;
                                 }
+                                let _ = disk::remove_file(tmp);
                             }
                         }
                     }
@@ -885,7 +913,30 @@ pub(super) async fn run_start(
                 export_payload["custom"]["lesson_ids"] = Value::Array(ids);
             }
         }
-        let outcome = export_pack_with_store(&shared.store, &owner, &id, &root, export_payload);
+        let outcome = export_pack_with_store(
+            &shared.store,
+            &owner,
+            &id,
+            &root,
+            export_payload,
+            |event| {
+                let (label, done, total, percent) = match event {
+                    PackProgress::Pdf { done, total } => (
+                        format!("正在生成去重课件 PDF（{done} / {total} 讲）"),
+                        done,
+                        total,
+                        86 + 11 * done / total,
+                    ),
+                    PackProgress::Packaging => ("正在打包资料…".to_owned(), 0, 0, 98),
+                };
+                set_run(
+                    &shared,
+                    &owner,
+                    &id,
+                    json!({"run_id":run_id,"status":"running","stage":"packaging","label":label,"done":done,"total":total,"percent":percent,"result":null,"error":null}),
+                );
+            },
+        );
         match outcome {
             Ok(res) => set_run(
                 &shared,
@@ -922,4 +973,26 @@ pub(super) async fn run_start(
         }
     });
     Ok((StatusCode::ACCEPTED, Json(initial)))
+}
+
+#[test]
+fn publish_split_pdf_stores_pages_in_multi_lesson_zip() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut files = PackFiles::from([("01-first.pdf".into(), b"%PDF-a".to_vec())]);
+    assert_eq!(
+        publish(files.clone(), dir.path()).unwrap(),
+        ("pdf".into(), 1)
+    );
+    files.insert("02-second.pdf".into(), b"%PDF-b".to_vec());
+    assert_eq!(publish(files, dir.path()).unwrap(), ("zip".into(), 2));
+    let mut archive =
+        zip::ZipArchive::new(disk::File::open(dir.path().join("course-pack.zip")).unwrap())
+            .unwrap();
+    assert_eq!(archive.len(), 2);
+    for i in 0..2 {
+        assert_eq!(
+            archive.by_index(i).unwrap().compression(),
+            zip::CompressionMethod::Stored
+        );
+    }
 }
