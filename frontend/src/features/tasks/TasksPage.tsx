@@ -2,8 +2,8 @@ import {useCallback, useEffect, useMemo, useState} from 'react'
 import {
   ArrowUpRight,
   Bell,
+  BellPlus,
   Bookmark,
-  Check,
   CheckSquare,
   ChevronDown,
   ChevronUp,
@@ -30,7 +30,7 @@ import {
 } from '@/shared/ui/workbench'
 
 type TaskTab = 'clues' | 'todo' | 'done' | 'notices'
-type ClueStatusFilter = 'pending' | 'confirmed' | 'bookmarked' | 'ignored'
+type ClueStatusFilter = 'pending' | 'bookmarked' | 'ignored'
 type ClueKindFilter = 'all' | ClueKind
 
 const CLUE_KINDS: {value: ClueKindFilter; label: string}[] = [
@@ -69,17 +69,8 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
     setCluesLoading(true)
     setCluesError('')
     try {
-      const params = new URLSearchParams()
+      const params = new URLSearchParams({include_ignored: 'true'})
       if (courseFilter !== 'all') params.set('course_id', courseFilter)
-      if (clueKind !== 'all') params.set('kind', clueKind)
-      if (clueStatus === 'ignored') {
-        params.set('status', 'ignored')
-        params.set('include_ignored', 'true')
-      } else if (clueStatus === 'pending' || clueStatus === 'confirmed') {
-        params.set('status', clueStatus)
-      } else if (clueStatus === 'bookmarked') {
-        params.set('include_ignored', 'true')
-      }
       const res = await api<CluesResponse>(`/clues?${params.toString()}`)
       setCluesData(res)
     } catch (err) {
@@ -87,38 +78,60 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
     } finally {
       setCluesLoading(false)
     }
-  }, [courseFilter, clueKind, clueStatus])
+  }, [courseFilter])
 
   useEffect(() => {
     void loadClues()
   }, [loadClues])
 
-  const visibleClues = useMemo(() => {
-    const list = cluesData?.clues ?? []
-    if (clueStatus === 'bookmarked') {
-      return list.filter(c => c.bookmarked)
-    }
-    return list
-  }, [cluesData?.clues, clueStatus])
+  const allClues = cluesData?.clues ?? []
 
-  const visibleKindPills = useMemo(() => {
-    const byKind = cluesData?.counts.by_kind
-    return CLUE_KINDS.filter(
-      item => item.value === 'all' || item.value === clueKind || (byKind?.[item.value] ?? 0) > 0,
-    )
-  }, [cluesData?.counts.by_kind, clueKind])
+  const confirmedNoticeClues = useMemo(
+    () => allClues.filter(c => c.status === 'confirmed' && !c.task_id),
+    [allClues],
+  )
+
+  const statusFilteredClues = useMemo(() => {
+    if (clueStatus === 'pending') return allClues.filter(c => c.status === 'pending')
+    if (clueStatus === 'ignored') return allClues.filter(c => c.status === 'ignored')
+    return allClues.filter(c => c.bookmarked)
+  }, [allClues, clueStatus])
+
+  const visibleClues = useMemo(() => {
+    if (clueKind === 'all') return statusFilteredClues
+    return statusFilteredClues.filter(c => c.kind === clueKind)
+  }, [statusFilteredClues, clueKind])
+
+  const kindCountsInView = useMemo(() => {
+    const counts: Partial<Record<ClueKind, number>> = {}
+    for (const c of statusFilteredClues) {
+      counts[c.kind] = (counts[c.kind] ?? 0) + 1
+    }
+    return counts
+  }, [statusFilteredClues])
+
+  const visibleKindPills = useMemo(
+    () =>
+      CLUE_KINDS.filter(
+        item =>
+          item.value === 'all' ||
+          item.value === clueKind ||
+          (kindCountsInView[item.value] ?? 0) > 0,
+      ),
+    [kindCountsInView, clueKind],
+  )
 
   const courseOptions = useMemo<SelectOption[]>(() => {
     const map = new Map<string, string>()
     for (const c of state?.courses ?? []) map.set(c.id, c.name)
     for (const t of tasks) map.set(t.course_id, t.course_name)
     for (const n of notices) map.set(n.course_id, n.course_name)
-    for (const cl of cluesData?.clues ?? []) map.set(cl.course_id, cl.course_name)
+    for (const cl of allClues) map.set(cl.course_id, cl.course_name)
     return [
       {value: 'all', label: '全部课程'},
       ...[...map.entries()].map(([id, name]) => ({value: id, label: name})),
     ]
-  }, [state?.courses, tasks, notices, cluesData?.clues])
+  }, [state?.courses, tasks, notices, allClues])
 
   const filteredTasks = useMemo(
     () =>
@@ -176,6 +189,7 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
   const todoCount = tasks.filter(t => !t.done).length
   const doneCount = tasks.filter(t => t.done).length
   const pendingClueCount = cluesData?.counts.pending ?? 0
+  const totalNoticesCount = filteredNotices.length + confirmedNoticeClues.length
 
   if (loading && !state) {
     return (
@@ -203,8 +217,8 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
           options={[
             {value: 'clues', label: '课堂线索', count: pendingClueCount},
             {value: 'todo', label: '待完成作业', count: todoCount},
+            {value: 'notices', label: '重要事项', count: totalNoticesCount},
             {value: 'done', label: '已完成', count: doneCount},
-            {value: 'notices', label: '重要事项', count: notices.length},
           ]}
         />
 
@@ -230,11 +244,13 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
             <SegmentedTabs<ClueStatusFilter>
               id="clues-status-tabs"
               value={clueStatus}
-              onChange={setClueStatus}
+              onChange={next => {
+                setClueStatus(next)
+                setClueKind('all')
+              }}
               ariaLabel="线索处理状态"
               options={[
                 {value: 'pending', label: '待核对', count: cluesData?.counts.pending ?? 0},
-                {value: 'confirmed', label: '已保留', count: cluesData?.counts.confirmed ?? 0},
                 {value: 'bookmarked', label: '收藏', count: cluesData?.counts.bookmarked ?? 0},
                 {value: 'ignored', label: '已忽略', count: cluesData?.counts.ignored ?? 0},
               ]}
@@ -245,7 +261,7 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
                 {visibleKindPills.map(item => {
                   const active = clueKind === item.value
                   const count =
-                    item.value === 'all' ? undefined : cluesData?.counts.by_kind?.[item.value]
+                    item.value === 'all' ? undefined : kindCountsInView[item.value]
                   return (
                     <button
                       key={item.value}
@@ -293,11 +309,9 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
               title={
                 clueStatus === 'pending'
                   ? '暂无待核对的课堂线索'
-                  : clueStatus === 'confirmed'
-                    ? '暂无已保留线索'
-                    : clueStatus === 'bookmarked'
-                      ? '暂无收藏的线索'
-                      : '暂无已忽略线索'
+                  : clueStatus === 'bookmarked'
+                    ? '暂无收藏的线索'
+                    : '暂无已忽略线索'
               }
               action={
                 cluesData && cluesData.coverage.scanned_lessons === 0 ? (
@@ -418,11 +432,11 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
                             className="wb-clue-btn"
                             disabled={isBusy}
                             onClick={() =>
-                              void handlePatchClue(clue, {status: 'confirmed'}, '已保留至重要线索')
+                              void handlePatchClue(clue, {status: 'confirmed'}, '已加入重要事项')
                             }
                           >
-                            <Check size={13} aria-hidden="true" />
-                            <span>仅保留</span>
+                            <BellPlus size={13} aria-hidden="true" />
+                            <span>加入重要事项</span>
                           </button>
                           <button
                             type="button"
@@ -446,15 +460,10 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
                               <span>已加入待办</span>
                             </span>
                           ) : (
-                            <button
-                              type="button"
-                              className="wb-clue-btn is-primary"
-                              disabled={isBusy}
-                              onClick={() => void handleConvertToTask(clue)}
-                            >
-                              <ListPlus size={13} aria-hidden="true" />
-                              <span>加入待办</span>
-                            </button>
+                            <span className="wb-clue-converted">
+                              <Bell size={12} aria-hidden="true" />
+                              <span>已在重要事项</span>
+                            </span>
                           )}
                           <button
                             type="button"
@@ -491,35 +500,92 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
           )}
         </div>
       ) : tab === 'notices' ? (
-        filteredNotices.length === 0 ? (
-          <EmptyState
-            compact
-            icon={<Bell size={24} />}
-            title="暂无重要事项"
-          />
+        totalNoticesCount === 0 ? (
+          <EmptyState compact icon={<Bell size={24} />} title="暂无重要事项" />
         ) : (
-          <div className="wb-surface-list">
-            {filteredNotices.map((item, idx) => (
-              <div key={`${item.lesson_id}-${idx}`} className="wb-task-row">
-                <div className="wb-notice-dot" aria-hidden="true" />
-                <div className="wb-task-content">
-                  <p className="wb-task-text">{item.text}</p>
-                  <div className="wb-task-meta">
-                    <span>{item.course_name}</span>
-                    <span>·</span>
-                    <span>{item.lesson_title}</span>
+          <div className="wb-clues-list">
+            {confirmedNoticeClues.map(clue => {
+              const isBusy = busyId === clue.id
+              const href = courseHref(clue.course_id, clue.lesson_id, clue.start)
+              return (
+                <article key={`clue-notice-${clue.id}`} className="wb-clue-card">
+                  <div className="wb-clue-top">
+                    <div className="wb-clue-head">
+                      <StatusBadge tone={KIND_TONES[clue.kind] || 'neutral'}>
+                        {clue.kind_label}
+                      </StatusBadge>
+                      <span className="wb-search-hit-course">{clue.course_name}</span>
+                      <span className="wb-search-hit-sep">·</span>
+                      <span className="wb-search-hit-lesson">{clue.lesson_title}</span>
+                      <button
+                        type="button"
+                        className="wb-clue-time-link"
+                        title={clue.has_recording ? '跳转该时间点回放' : '查看该课次'}
+                        onClick={() => onNavigate(href)}
+                      >
+                        <Play size={10} aria-hidden="true" />
+                        <span>{formatClock(clue.start)}</span>
+                      </button>
+                      {clue.due_hint && (
+                        <span className={`wb-clue-due ${clue.date_ambiguous ? 'is-ambiguous' : ''}`}>
+                          {clue.due_hint}
+                          {clue.date_ambiguous ? ' · 待核对' : ''}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  className="wb-amber-pill"
-                  onClick={() => onNavigate(courseHref(item.course_id, item.lesson_id))}
-                >
-                  <span>回课次核对</span>
-                  <ArrowUpRight size={12} aria-hidden="true" />
-                </button>
+                  <p className="wb-clue-quote">{clue.quote}</p>
+                  <div className="wb-clue-decision">
+                    <button
+                      type="button"
+                      className="wb-clue-btn"
+                      disabled={isBusy}
+                      onClick={() => void handleConvertToTask(clue)}
+                    >
+                      <ListPlus size={13} aria-hidden="true" />
+                      <span>转为待办</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="wb-clue-btn is-quiet"
+                      disabled={isBusy}
+                      onClick={() =>
+                        void handlePatchClue(clue, {status: 'pending'}, '已移出重要事项')
+                      }
+                    >
+                      <RotateCcw size={12} aria-hidden="true" />
+                      <span>移回待核对</span>
+                    </button>
+                  </div>
+                </article>
+              )
+            })}
+
+            {filteredNotices.length > 0 && (
+              <div className="wb-surface-list">
+                {filteredNotices.map((item, idx) => (
+                  <div key={`${item.lesson_id}-${idx}`} className="wb-task-row">
+                    <div className="wb-notice-dot" aria-hidden="true" />
+                    <div className="wb-task-content">
+                      <p className="wb-task-text">{item.text}</p>
+                      <div className="wb-task-meta">
+                        <span>{item.course_name}</span>
+                        <span>·</span>
+                        <span>{item.lesson_title}</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="wb-amber-pill"
+                      onClick={() => onNavigate(courseHref(item.course_id, item.lesson_id))}
+                    >
+                      <span>回课次核对</span>
+                      <ArrowUpRight size={12} aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
           </div>
         )
       ) : filteredTasks.length === 0 ? (
