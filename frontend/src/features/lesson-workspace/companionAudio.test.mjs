@@ -28,9 +28,15 @@ class Media extends EventTarget {
   remove() { this.removed = true }
 }
 
+function makeTrackList(count) {
+  const list = Object.assign(new EventTarget(), {length: count})
+  for (let i = 0; i < count; i += 1) list[i] = {enabled: true}
+  return list
+}
+
 function setup(t, count) {
   const video = new Media()
-  if (count !== undefined) video.audioTracks = Object.assign(new EventTarget(), {length: count})
+  if (count !== undefined) video.audioTracks = makeTrackList(count)
   const original = globalThis.document
   globalThis.document = {createElement: () => new Media()}
   const cleanup = bindCompanionAudio(video, 'teacher.mp4')
@@ -39,24 +45,25 @@ function setup(t, count) {
     if (original) globalThis.document = original
     else delete globalThis.document
   })
-  assert.equal(video.audio, undefined)
+  assert.equal(video.audio?.src, 'teacher.mp4')
   video.emit('loadedmetadata', {readyState: 4})
   return {video, audio: video.audio, cleanup}
 }
 
-test('embedded audio prevents a companion, including tracks added after metadata', t => {
-  const {video} = setup(t, 1)
-  assert.equal(video.audio, undefined)
-  video.audioTracks.length = 0
-  video.audioTracks.dispatchEvent(new Event('removetrack'))
-  const audio = video.audio
+test('embedded silent PPT audio tracks are disabled while teacher companion plays', t => {
+  const {video, audio} = setup(t, 1)
+  assert.equal(video.audioTracks[0].enabled, false)
+  assert.equal(video.muted, false)
   assert.equal(audio.src, 'teacher.mp4')
   audio.emit('loadedmetadata', {readyState: 4})
   video.emit('playing', {paused: false})
   assert.equal(audio.paused, false)
-  video.audioTracks.length = 1
+  // Late-added tracks are disabled too without stopping companion audio
+  video.audioTracks[1] = {enabled: true}
+  video.audioTracks.length = 2
   video.audioTracks.dispatchEvent(new Event('addtrack'))
-  assert.ok(audio.paused && audio.removed && !audio.src)
+  assert.equal(video.audioTracks[1].enabled, false)
+  assert.equal(audio.paused, false)
 })
 
 test('missing audioTracks uses the companion and late metadata follows the initial seek', t => {

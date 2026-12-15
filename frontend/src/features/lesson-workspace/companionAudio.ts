@@ -1,5 +1,10 @@
-// Safari exposes audioTracks after loadedmetadata. Other engines may omit it.
-type VideoWithTracks = HTMLVideoElement & {audioTracks?: EventTarget & {length: number}}
+// BUAA PPT screen-capture MP4s often embed a silent dummy AAC track (audioTracks.length === 1),
+// while the classroom microphone lives on the teacher stream. Disable any embedded PPT audio
+// track via AudioTrack.enabled = false (without muting the player UI) and always sync the
+// companion teacher <audio>.
+type AudioTrackItem = {enabled: boolean}
+type AudioTrackListLike = EventTarget & ArrayLike<AudioTrackItem>
+type VideoWithTracks = HTMLVideoElement & {audioTracks?: AudioTrackListLike}
 
 export function bindCompanionAudio(video: VideoWithTracks, url: string) {
   const controller = new AbortController()
@@ -7,6 +12,14 @@ export function bindCompanionAudio(video: VideoWithTracks, url: string) {
   let audio: HTMLAudioElement | null = null
   let waiting = false
   let correctedAt = -Infinity
+
+  function disableEmbeddedTracks() {
+    const tracks = video.audioTracks
+    if (!tracks) return
+    for (let i = 0; i < tracks.length; i += 1) {
+      if (tracks[i].enabled) tracks[i].enabled = false
+    }
+  }
 
   function release() {
     if (!audio) return
@@ -34,28 +47,43 @@ export function bindCompanionAudio(video: VideoWithTracks, url: string) {
     const canPlay = !video.paused && !video.ended && !waiting && video.readyState >= video.HAVE_FUTURE_DATA
     if (canPlay && audio.paused) {
       void audio.play().catch(() => {})
+    } else if (!canPlay && !audio.paused) {
+      audio.pause()
     }
   }
 
-  function checkTracks() {
-    if (!video.readyState || video.audioTracks?.length) {
-      release()
-      return
-    }
+  function mountCompanion() {
+    disableEmbeddedTracks()
     if (audio) return
     audio = document.createElement('audio')
     audio.hidden = true
     audio.preload = 'auto'
     audio.addEventListener('loadedmetadata', align, {once: true, ...options})
+    audio.addEventListener('canplay', align, {once: true, ...options})
     syncSettings()
     audio.src = url
     video.after(audio)
   }
 
-  video.addEventListener('loadedmetadata', checkTracks, options)
-  video.audioTracks?.addEventListener('addtrack', checkTracks, options)
-  video.audioTracks?.addEventListener('removetrack', checkTracks, options)
-  video.addEventListener('play', align, options)
+  video.addEventListener('loadedmetadata', disableEmbeddedTracks, options)
+  video.audioTracks?.addEventListener('addtrack', disableEmbeddedTracks, options)
+  video.addEventListener('play', () => {
+    disableEmbeddedTracks()
+    if (!audio) return
+    if (!audio.readyState) {
+      // Unlock WebKit audio playback inside the user gesture before metadata finishes loading.
+      void audio
+        .play()
+        .then(() => {
+          if (video.paused || video.ended || waiting || video.readyState < video.HAVE_FUTURE_DATA) {
+            audio?.pause()
+          }
+        })
+        .catch(() => {})
+      return
+    }
+    align()
+  }, options)
   for (const event of ['pause', 'ended', 'seeking', 'error']) {
     video.addEventListener(event, () => audio?.pause(), options)
   }
@@ -85,7 +113,7 @@ export function bindCompanionAudio(video: VideoWithTracks, url: string) {
       correctedAt = now
     }
   }, options)
-  checkTracks()
+  mountCompanion()
 
   return () => {
     controller.abort()
