@@ -234,6 +234,7 @@ fn load(db: &Store, o: &str, id: &str, root: &FilePath) -> Result<Pack, ApiError
         ..Default::default()
     };
     let mut dates = HashMap::new();
+    let states = clues_service::states(db, o)?;
     for l in db
         .list(o, Kind::Lesson)?
         .into_iter()
@@ -265,6 +266,19 @@ fn load(db: &Store, o: &str, id: &str, root: &FilePath) -> Result<Pack, ApiError
         };
         lesson.chapters = material_list(&m["platform_chapters"])?;
         lesson.transcript = material_list(&m["segments"])?;
+        for clue in buaa_core::clues::extract(id, lid, &lesson.transcript) {
+            let status = &states[&clue.id]["status"];
+            if status != "ignored" {
+                input.clues.push(CourseClue {
+                    confirmed: status == "confirmed",
+                    kind: clue.kind_label.into(),
+                    text: clue.quote,
+                    lesson_id: lid.into(),
+                    start: clue.start,
+                    end: clue.end,
+                });
+            }
+        }
         lesson.slides = material_list(&m["slides"])?;
         let paths: Vec<_> = lesson
             .slides

@@ -1,3 +1,5 @@
+#[path = "clues_service.rs"]
+mod clues_service;
 #[path = "pack_service.rs"]
 pub(crate) mod pack_service;
 use crate::auth::{AuthManager, Work};
@@ -130,6 +132,9 @@ pub async fn start_bridge(
             "/api/courses/{course_id}/batch-fetch",
             get(pack_service::progress).post(pack_service::batch),
         )
+        .route("/api/clues", get(clues_service::list))
+        .route("/api/clues/{id}", patch(clues_service::edit))
+        .route("/api/clues/{id}/to-task", post(clues_service::to_task))
         .route("/api/courses/{course_id}/pack", get(pack_service::preview))
         .route(
             "/api/courses/{course_id}/pack/config",
@@ -1050,6 +1055,9 @@ mod tests {
         assert_eq!(s.get("/api/state").await["auth"]["logged_in"], false);
         assert_eq!(s.get("/api/desktop/health").await["status"], "ready");
         for request in [
+            s.request(Method::GET, "/api/clues"),
+            s.request(Method::PATCH, "/api/clues/x"),
+            s.request(Method::POST, "/api/clues/x/to-task"),
             s.request(Method::GET, "/api/courses/c"),
             s.request(Method::GET, "/api/lessons/1"),
             s.request(Method::GET, "/api/assistant"),
@@ -1071,6 +1079,84 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn clues_survive_resync_and_export_only_visible_candidates() {
+        use std::io::Read;
+        let s = Server::start(true).await;
+        let mut db = Store::open(&s.dir.path().join("test.sqlite3")).unwrap();
+        let mut m = db.get("a", Kind::Material, "1").unwrap().unwrap();
+        m["segments"] = json!([
+            {"id":"1","start":1,"end":3,"text":"作业下周五交"},
+            {"id":"2","start":5,"end":8,"text":"期末闭卷"},
+            {"id":"3","start":9,"end":10,"text":"明天停课"}
+        ]);
+        db.put("a", Kind::Material, "1", &m).unwrap();
+        let list = s.get("/api/clues?course_id=c").await;
+        let path = |kind: &str| {
+            format!(
+                "/api/clues/{}",
+                rows(&list["clues"])
+                    .iter()
+                    .find(|g| g["kind"] == kind)
+                    .unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+            )
+        };
+        let hw = path("homework");
+        s.write_json(Method::PATCH, &hw, json!({"bookmarked":true}), 200)
+            .await;
+        s.write_json(
+            Method::PATCH,
+            &path("schedule"),
+            json!({"status":"ignored"}),
+            200,
+        )
+        .await;
+        assert_eq!(rows(&s.get("/api/state").await["tasks"]).len(), 1);
+        let url = format!("{hw}/to-task");
+        let a = s.write_json(Method::POST, &url, json!({}), 200).await;
+        assert_eq!(a["task"]["due_date"], "");
+        assert_eq!(s.write_json(Method::POST, &url, json!({}), 200).await, a);
+        assert_eq!(rows(&s.get("/api/state").await["tasks"]).len(), 2);
+        m["segments"][0]["text"] = json!("作业，下周五交。");
+        db.put("a", Kind::Material, "1", &m).unwrap();
+        let fresh = s.get("/api/clues?kind=homework&status=confirmed").await;
+        assert_eq!(fresh["counts"]["ignored"], 1);
+        assert_eq!(fresh["clues"][0]["bookmarked"], true);
+        assert_eq!(fresh["clues"][0]["task_id"], a["task"]["id"]);
+        let full = s
+            .write_json(
+                Method::POST,
+                "/api/courses/c/pack/export",
+                json!({"preset":"exam_review","format":"zip","mode":"full"}),
+                200,
+            )
+            .await;
+        let bytes = s
+            .request(Method::GET, full["download_url"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let mut zip = zip::ZipArchive::new(io::Cursor::new(bytes)).unwrap();
+        let mut md = String::new();
+        zip.by_name("01-课堂.md")
+            .unwrap()
+            .read_to_string(&mut md)
+            .unwrap();
+        assert!(
+            md.contains("已确认") && md.contains("作业：作业，下周五交。"),
+            "{md}"
+        );
+        assert!(
+            md.contains("待核对") && md.contains("考试：期末闭卷"),
+            "{md}"
+        );
+        assert!(!md.contains("课程变动：明天停课"));
+    }
     #[tokio::test]
     async fn account_state_and_lesson_materials_round_trip() {
         let s = Server::start(true).await;
