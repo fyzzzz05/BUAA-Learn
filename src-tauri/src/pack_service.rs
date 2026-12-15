@@ -1107,19 +1107,72 @@ fn publish_split_pdf_stores_pages_in_multi_lesson_zip() {
 }
 
 pub(super) fn updates(db: &Store, o: &str, id: &str, root: &FilePath) -> Option<Value> {
-    db.get(o, Kind::Meta, &format!("pack_record:{id}")).ok()??;
-    let mut view = load(snapshot(db, o, id).ok()?, o, id, root).ok()?.view;
+    static UPDATES: clues_service::Cache<Option<Value>> =
+        std::sync::LazyLock::new(Default::default);
+    let record = db
+        .raw_record(o, Kind::Meta, &format!("pack_record:{id}"))
+        .ok()??;
+    let mut hash = Sha256::new()
+        .chain_update(root.as_os_str().as_encoded_bytes())
+        .chain_update(record);
+    // Slide downloads add files without rewriting the lesson material.
+    if safe(o) {
+        if let Ok(modified) =
+            disk::metadata(root.join("slide-cache").join(o)).and_then(|m| m.modified())
+        {
+            hash.update(
+                modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+                    .to_le_bytes(),
+            );
+        }
+    }
+    hash.update(db.raw_record(o, Kind::Course, id).ok()??);
+    hash.update(
+        db.raw_record(o, Kind::Meta, "clue_states")
+            .ok()?
+            .unwrap_or_default(),
+    );
+    for lesson in db
+        .list(o, Kind::Lesson)
+        .ok()?
+        .iter()
+        .filter(|l| l["course_id"] == id)
+    {
+        hash.update(lesson.to_string());
+        hash.update(
+            db.raw_record(o, Kind::Material, text(&lesson["id"]))
+                .ok()?
+                .unwrap_or_default(),
+        );
+    }
+    clues_service::cached(&UPDATES, o, id, hash.finalize().into(), || {
+        compute_updates(db, o, id, root)
+    })
+    .ok()
+    .flatten()
+}
+fn compute_updates(
+    db: &Store,
+    o: &str,
+    id: &str,
+    root: &FilePath,
+) -> Result<Option<Value>, ApiError> {
+    let mut view = load(snapshot(db, o, id)?, o, id, root)?.view;
     let summary = &view["summary"];
     if ["new_lessons", "updated_lessons"]
         .iter()
         .all(|k| summary[*k] == 0)
     {
-        return None;
+        return Ok(None);
     }
-    view.as_object_mut()?.remove("lessons");
-    view.as_object_mut()?.remove("prompts_markdown");
+    let fields = view.as_object_mut().ok_or(INTERNAL)?;
+    fields.remove("lessons");
+    fields.remove("prompts_markdown");
     view["href"] = json!(format!("#/pack/{id}"));
-    Some(view)
+    Ok(Some(view))
 }
 
 #[cfg(test)]

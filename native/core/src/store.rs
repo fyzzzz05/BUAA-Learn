@@ -265,6 +265,18 @@ impl Store {
 
     /// Open a new native database, or a database already using this exact schema.
     /// Do not point this at the legacy database during migration.
+    /// Pin an independent WAL snapshot before releasing the writer lock.
+    pub fn read_snapshot(&self) -> Result<Self, StoreError> {
+        let path = self
+            .db
+            .path()
+            .filter(|p| !p.is_empty())
+            .ok_or(StoreError::InvalidPath)?;
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.execute_batch("BEGIN; SELECT 1 FROM settings LIMIT 1;")?;
+        Ok(Self { db })
+    }
+
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         #[cfg(unix)]
         if path != Path::new(":memory:") {
@@ -378,7 +390,7 @@ impl Store {
     }
 
     /// Search can hash the stored JSON before decoding large unchanged snapshots.
-    pub(crate) fn raw_record(
+    pub fn raw_record(
         &self,
         owner: &str,
         kind: RecordKind,
