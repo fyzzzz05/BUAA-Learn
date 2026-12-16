@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod bridge;
 pub mod cas_login;
+mod password;
 pub mod secrets;
 pub mod sso;
 pub mod transport;

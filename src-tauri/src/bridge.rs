@@ -216,6 +216,8 @@ async fn start_with_refinements(
         .route("/api/auth/login", post(login))
         .route("/api/auth/login/prepare", post(login_prepare))
         .route("/api/auth/login/captcha", post(login_prepare))
+        .route("/api/auth/login/options", post(login_options))
+        .route("/api/auth/login/forget", post(forget_password))
         .route("/api/auth/login/direct", post(login_direct))
         .route("/api/auth/logout", post(logout))
         .route(
@@ -492,8 +494,39 @@ async fn login_prepare(State(s): State<Shared>) -> ApiResult {
     .map_err(|_| INTERNAL)?
 }
 
+async fn login_options(State(s): State<Shared>) -> ApiResult {
+    database(s, |db, _, _| {
+        let p = db.get_setting("profile")?;
+        Ok(json!({"username": p["saved_login"]["username"], "auto_login":p["auto_login"] == true}))
+    })
+    .await
+}
+
+async fn forget_password(State(s): State<Shared>) -> ApiResult {
+    let auth = s.auth.clone();
+    database(s, move |db, _, _| {
+        let mut p = db.get_setting("profile")?;
+        if let Some(slot) = p["saved_login"]["slot"].as_str() {
+            auth.vault.write(slot, None).map_err(|_| {
+                ApiError(StatusCode::INTERNAL_SERVER_ERROR, "无法删除系统保存的密码")
+            })?;
+            p["saved_login"] = Value::Null;
+            p["auto_login"] = json!(false);
+            db.set_setting("profile", &p)?;
+        }
+        Ok(json!({}))
+    })
+    .await
+}
+
 #[derive(Deserialize)]
 struct DirectLogin {
+    #[serde(default)]
+    use_saved: bool,
+    #[serde(default)]
+    remember_password: bool,
+    #[serde(default)]
+    auto_login: bool,
     username: Option<String>,
     password: Option<String>,
     challenge_id: Option<String>,
@@ -505,25 +538,44 @@ async fn login_direct(
 ) -> ApiResult {
     let Json(input) = body?;
     let username = input.username.unwrap_or_default();
-    let password = input.password.unwrap_or_default();
-    if username.trim().is_empty() || password.is_empty() {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "请输入学号和密码"));
-    }
     tokio::task::spawn_blocking(move || {
-        Json(
-            s.cas
-                .submit_direct(
-                    &s.auth,
-                    &username,
-                    &password,
-                    input.challenge_id.as_deref().unwrap_or_default(),
-                    input.captcha.as_deref().unwrap_or_default(),
-                )
-                .unwrap_or_else(|error| json!({"status":"error","error":error})),
-        )
+        let mut options = json!({"auto_login":input.auto_login && input.remember_password});
+        let password = if input.use_saved {
+            let p = s.store.lock().unwrap().get_setting("profile")?;
+            let saved = &p["saved_login"];
+            let slot = saved["slot"]
+                .as_str()
+                .filter(|_| saved["username"] == username.trim())
+                .ok_or(ApiError(StatusCode::BAD_REQUEST, "请重新输入密码"))?;
+            options["saved_login"] = saved.clone();
+            s.auth
+                .vault
+                .read(slot)
+                .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "无法读取保存的密码，请重新输入"))?
+        } else {
+            input.password.unwrap_or_default()
+        };
+        if username.trim().is_empty() || password.is_empty() {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "请输入学号和密码"));
+        }
+        if input.remember_password && !input.use_saved {
+            options["saved_login"] = json!({"username":username.trim(),"slot":token()});
+        }
+        let result = s
+            .cas
+            .submit_direct(
+                &s.auth,
+                &username,
+                &password,
+                input.challenge_id.as_deref().unwrap_or_default(),
+                input.captcha.as_deref().unwrap_or_default(),
+                &options,
+            )
+            .unwrap_or_else(|error| json!({"status":"error","error":error}));
+        Ok(Json(result))
     })
     .await
-    .map_err(|_| INTERNAL)
+    .map_err(|_| INTERNAL)?
 }
 
 async fn logout(State(s): State<Shared>) -> ApiResult {
@@ -2336,6 +2388,74 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn remembered_login_is_account_bound_and_logout_disables_auto_login() {
+        let s = school_server("ok").await;
+        let options = "/api/auth/login/options";
+        let restore = || {
+            AuthManager::restore_from_store(
+                Store::open(&s.dir.path().join("test.sqlite3")).unwrap(),
+                s.secrets.clone(),
+                s.host.clone(),
+                Arc::new(|| Ok(Box::new(Recording::default()))),
+            )
+            .status()["logged_in"]
+                .clone()
+        };
+        let first = s
+            .write_json(
+                Method::POST,
+                DIRECT,
+                json!({
+                    "username":"student","password":TEST_PASSWORD,"remember_password":true
+                }),
+                200,
+            )
+            .await;
+        assert_eq!(first["status"], "ok");
+        s.settle().await;
+        assert_eq!(restore(), false);
+        assert_eq!(
+            s.post(options, 200).await,
+            json!({"username":"student","auto_login":false})
+        );
+        let profile = s.auth.db.lock().unwrap().get_setting("profile").unwrap();
+        assert!(!profile.to_string().contains(TEST_PASSWORD.trim()));
+        let slot = profile["saved_login"]["slot"].as_str().unwrap();
+        assert!(s.auth.vault.read(slot).unwrap() == TEST_PASSWORD);
+        s.post("/api/auth/logout", 200).await;
+        s.write_json(
+            Method::POST,
+            DIRECT,
+            json!({"username":"other","use_saved":true}),
+            400,
+        )
+        .await;
+        let next = s
+            .write_json(
+                Method::POST,
+                DIRECT,
+                json!({
+                    "username":"student","use_saved":true,"remember_password":true,"auto_login":true
+                }),
+                200,
+            )
+            .await;
+        assert_eq!(next["status"], "ok");
+        assert!(!next.to_string().contains(TEST_PASSWORD.trim()));
+        s.settle().await;
+        assert_eq!(restore(), true);
+        s.post("/api/auth/logout", 200).await;
+        assert_eq!(restore(), false);
+        assert_eq!(
+            s.post(options, 200).await,
+            json!({"username":"student","auto_login":false})
+        );
+        s.post("/api/auth/login/forget", 200).await;
+        assert!(s.auth.vault.read(slot).is_err());
+        assert!(s.post(options, 200).await["username"].is_null());
+    }
+
+    #[tokio::test]
     async fn direct_login_manual_captcha_retry() {
         let s = school_server("captcha").await;
         let prep = s.post(PREPARE, 200).await;
@@ -2395,7 +2515,13 @@ mod tests {
     #[tokio::test]
     async fn direct_login_requires_session_csrf_and_credentials() {
         let s = Server::start(false).await;
-        for path in [DIRECT, PREPARE, CAPTCHA_ROUTE] {
+        for path in [
+            DIRECT,
+            PREPARE,
+            CAPTCHA_ROUTE,
+            "/api/auth/login/options",
+            "/api/auth/login/forget",
+        ] {
             assert_eq!(
                 s.request(Method::POST, path).send().await.unwrap().status(),
                 403

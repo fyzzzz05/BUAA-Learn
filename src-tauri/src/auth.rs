@@ -140,6 +140,7 @@ pub enum Work {
 pub struct AuthManager {
     state: Mutex<State>,
     pub db: Db,
+    pub(crate) vault: crate::password::Vault,
     pub(crate) material_events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>>,
     host: Arc<dyn LoginHost>,
     secrets: Arc<dyn SecretStore>,
@@ -167,7 +168,7 @@ impl AuthManager {
         if !state.owner.is_empty() {
             recover_interrupted_state(&mut store, &state.owner);
         }
-        if !state.owner.is_empty() {
+        if !state.owner.is_empty() && p["auto_login"] != false {
             match secrets.load(&state.owner) {
                 Ok(Some(c)) => {
                     let restored = factory().and_then(|t| {
@@ -189,6 +190,7 @@ impl AuthManager {
         Arc::new(Self {
             state: Mutex::new(state),
             db: Arc::new(Mutex::new(store)),
+            vault: Default::default(),
             material_events: Mutex::new(None),
             host,
             secrets,
@@ -247,6 +249,15 @@ impl AuthManager {
             s.message = "登录窗口已关闭，请重试";
         }
     }
+    pub(crate) fn disable_auto_login(&self) -> Result<(), &'static str> {
+        let db = self.db.lock().unwrap();
+        let mut p = db.get_setting("profile").map_err(|_| STORAGE)?;
+        if p["auto_login"] == true {
+            p["auto_login"] = json!(false);
+            db.set_setting("profile", &p).map_err(|_| STORAGE)?;
+        }
+        Ok(())
+    }
     pub fn logout(&self) {
         {
             let mut s = self.state.lock().unwrap();
@@ -255,7 +266,10 @@ impl AuthManager {
             s.saved = None;
             s.recording = false;
             s.phase = AuthState::Offline;
-            s.message = "已断开学校连接；本地课程记录仍可查看";
+            s.message = "已断开学校连接，请重新登录";
+            if self.disable_auto_login().is_err() {
+                s.fail(STORAGE);
+            }
             if !s.owner.is_empty() && self.secrets.clear(&s.owner).is_err() {
                 s.fail(STORAGE)
             }
@@ -340,7 +354,7 @@ impl AuthManager {
         if s.pending.as_deref() != Some(n) {
             return Err(EXPIRED);
         }
-        self.commit_login(&mut s, owner, p.name, session)
+        self.commit_login(&mut s, owner, p.name, session, None)
     }
     pub(crate) fn transport_client(&self) -> Result<Box<dyn SchoolTransport>, Error> {
         (self.factory)()
@@ -350,6 +364,7 @@ impl AuthManager {
         payload: PortalLoginPayload,
         jar: &mut CookieJar,
         endpoints: &Endpoints,
+        options: &Value,
     ) -> Result<(), &'static str> {
         let p = payload.validate()?;
         let owner = derive_owner_id(&p.user_id);
@@ -378,7 +393,7 @@ impl AuthManager {
         let close = {
             let mut s = self.state.lock().unwrap();
             let pending = s.pending.is_some();
-            self.commit_login(&mut s, owner, p.name, session)?;
+            self.commit_login(&mut s, owner, p.name, session, Some(options))?;
             pending
         };
         if close {
@@ -393,7 +408,19 @@ impl AuthManager {
         owner: String,
         name: String,
         session: Session,
+        options: Option<&Value>,
     ) -> Result<(), &'static str> {
+        let mut profile = json!({"owner":owner,"name":name});
+        if let Some(opts) = options {
+            profile["auto_login"] = opts["auto_login"].clone();
+            profile["saved_login"] = opts["saved_login"].clone();
+        }
+        let old_profile = self
+            .db
+            .lock()
+            .unwrap()
+            .get_setting("profile")
+            .map_err(|_| STORAGE)?;
         // Keep the previous credentials recoverable until the SQLite write succeeds.
         let previous = self.secrets.load(&owner).map_err(|_| STORAGE)?;
         self.save(&owner, &session)?;
@@ -401,7 +428,7 @@ impl AuthManager {
             .db
             .lock()
             .unwrap()
-            .set_setting("profile", &json!({"owner":owner,"name":name}))
+            .set_setting("profile", &profile)
             .is_err()
         {
             match previous {
@@ -413,6 +440,11 @@ impl AuthManager {
         }
         s.pending = None;
         s.claimed = false;
+        if let Some(slot) = old_profile["saved_login"]["slot"].as_str() {
+            if profile["saved_login"]["slot"] != slot {
+                let _ = self.vault.write(slot, None);
+            }
+        }
         s.owner = owner;
         s.name = name;
         s.connect(session);

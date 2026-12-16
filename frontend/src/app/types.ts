@@ -19,6 +19,7 @@ export interface DirectLoginPrepareResponse {
 }
 
 export interface DirectLoginResponse {
+  warning?: string | null
   status: 'ok' | 'captcha_required' | 'fallback_required' | 'error'
   challenge_id?: string
   captcha_image?: string | null

@@ -1,4 +1,4 @@
-//! Interactive CAS login. Only the challenge and its cookies survive between requests.
+//! Interactive CAS login with optional native credential storage.
 use crate::{
     auth::AuthManager,
     sso::{self, PortalLoginPayload},
@@ -411,6 +411,7 @@ impl CasLoginManager {
         password: &str,
         challenge_id: &str,
         captcha: &str,
+        options: &Value,
     ) -> Result<Value> {
         let username = username.trim();
         let captcha = captcha.trim();
@@ -475,8 +476,33 @@ impl CasLoginManager {
                     return Err(INVALID);
                 }
                 let payload = self.exchange(&client, &mut c.jar, username)?;
-                auth.complete_direct_login(payload, &mut c.jar, &self.endpoints)?;
-                Ok(json!({"status":"ok","auth":auth.status()}))
+                let mut options = options.clone();
+                let mut warning = None;
+                let slot = options["saved_login"]["slot"].as_str();
+                let old = auth
+                    .db
+                    .lock()
+                    .unwrap()
+                    .get_setting("profile")
+                    .map_err(|_| "无法读取登录设置")?;
+                let new_slot = slot
+                    .filter(|id| old["saved_login"]["slot"] != **id)
+                    .map(str::to_owned);
+                if let Some(id) = &new_slot {
+                    if auth.vault.write(id, Some(password)).is_err() {
+                        warning = Some("系统无法保存密码，已关闭记住密码和自动登录");
+                        options = json!({"auto_login":false});
+                    }
+                }
+                if let Err(e) =
+                    auth.complete_direct_login(payload, &mut c.jar, &self.endpoints, &options)
+                {
+                    if let Some(id) = new_slot {
+                        let _ = auth.vault.write(&id, None);
+                    }
+                    return Err(e);
+                }
+                Ok(json!({"status":"ok","auth":auth.status(),"warning":warning}))
             }
             _ => Err(INVALID),
         }
