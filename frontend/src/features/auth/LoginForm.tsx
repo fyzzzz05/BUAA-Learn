@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useRef, useState, type FormEvent} from 'react'
-import {AlertCircle, Eye, EyeOff, Globe, Lock, RefreshCw} from 'lucide-react'
+import {AlertCircle, Eye, EyeOff, RefreshCw} from 'lucide-react'
 import {api} from '@/app/api'
 import {useApp} from '@/app/store'
 import type {DirectLoginPrepareResponse, DirectLoginResponse} from '@/app/types'
@@ -25,7 +25,7 @@ export function LoginForm({
   const [refreshingCaptcha, setRefreshingCaptcha] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
-  const [fallbackHighlighted, setFallbackHighlighted] = useState(false)
+  const [fallbackRequired, setFallbackRequired] = useState(false)
 
   const usernameInputRef = useRef<HTMLInputElement>(null)
   const captchaInputRef = useRef<HTMLInputElement>(null)
@@ -51,7 +51,7 @@ export function LoginForm({
     setCaptcha('')
     setShowPassword(false)
     setError('')
-    setFallbackHighlighted(false)
+    setFallbackRequired(false)
     if (!active) return
     const timer = window.setTimeout(() => usernameInputRef.current?.focus(), 40)
     void prepareChallenge(seq)
@@ -97,7 +97,7 @@ export function LoginForm({
       }
       setSubmitting(true)
       setError('')
-      setFallbackHighlighted(false)
+      setFallbackRequired(false)
       try {
         const res = await api<DirectLoginResponse>('/auth/login/direct', {
           method: 'POST',
@@ -126,9 +126,9 @@ export function LoginForm({
           return
         }
         if (res.status === 'fallback_required') {
-          setFallbackHighlighted(true)
+          setFallbackRequired(true)
           setError(
-            res.error || '当前账号需要额外安全验证，请点击下方「微信扫码 / 学校网页登录」',
+            res.error || '当前账号需要额外安全验证，请使用学校网页验证完成登录',
           )
           return
         }
@@ -153,6 +153,16 @@ export function LoginForm({
           <div className="wb-alert wb-alert-red wb-login-error" role="alert">
             <AlertCircle size={15} aria-hidden="true" />
             <span>{error}</span>
+            {fallbackRequired && (
+              <button
+                type="button"
+                className="wb-btn wb-btn-secondary wb-login-error-action"
+                disabled={submitting}
+                onClick={() => void loginWithWebView()}
+              >
+                使用学校网页验证
+              </button>
+            )}
           </div>
         ) : initialNotice ? (
           <div className="wb-alert wb-alert-amber wb-login-error" role="status">
@@ -242,27 +252,6 @@ export function LoginForm({
           <span>{submitting ? '正在验证并连接教学空间…' : '登录'}</span>
         </button>
       </form>
-
-      <div className="wb-login-divider">
-        <span>或</span>
-      </div>
-
-      <button
-        type="button"
-        className={`wb-btn wb-login-fallback ${
-          fallbackHighlighted ? 'wb-btn-primary' : 'wb-btn-secondary'
-        }`}
-        disabled={submitting}
-        onClick={() => void loginWithWebView()}
-      >
-        <Globe size={14} aria-hidden="true" />
-        <span>微信扫码 / 学校网页登录</span>
-      </button>
-
-      <p className="wb-login-note">
-        <Lock size={11} aria-hidden="true" />
-        <span>密码仅当次直连北航统一认证，不在本地保存</span>
-      </p>
     </div>
   )
 }
