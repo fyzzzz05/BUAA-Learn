@@ -18,3 +18,9 @@ Avoid unnecessary secondary labels and descriptions. Let the layout do the expla
 - 学习笔记仅展示课堂时间轴，不重复展示独立的摘要、知识点、作业、事项和复习建议区块。
 
 - 课程自动化使用官方 Base UI Checkbox/Switch 的多课程列表；勾选先形成草稿，统一保存后生效，未开启自动获取时禁止切换自动笔记。
+
+## Git 分支与发布约定
+
+- 所有功能开发与专项修复均从 `dev` 切出独立分支（`feat/...`、`fix/...`）。
+- 开发与验证通过后推送特性分支并向 `dev` 发起 Pull Request，CI 通过后合入 `dev`。
+- 阶段整合或发版时由 `dev` 向 `main` 发起 Pull Request，不在 `main` 上直接开发提交。

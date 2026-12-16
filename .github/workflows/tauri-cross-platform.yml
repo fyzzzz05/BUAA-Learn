@@ -3,6 +3,7 @@ name: Tauri cross-platform
 'on':
   workflow_dispatch:
   pull_request:
+    branches: [dev, main]
     paths:
       - 'src-tauri/**'
       - 'native/core/**'
@@ -127,14 +128,21 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - name: Install Android SDK packages and configure NDK for SQLite
         run: |
-          sdkmanager "ndk;$NDK_VERSION" "build-tools;36.0.0" "platforms;android-36"
+          ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          test -x "$SDKMANAGER"
+          { yes || true; } | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "ndk;$NDK_VERSION" "build-tools;36.0.0" "platforms;android-36"
           ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
           bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
           {
             echo "ANDROID_HOME=$ANDROID_HOME"
+            echo "ANDROID_SDK_ROOT=$ANDROID_HOME"
             echo "NDK_HOME=$ndk"
             echo "CC_aarch64_linux_android=$bin/aarch64-linux-android24-clang"
             echo "AR_aarch64_linux_android=$bin/llvm-ar"
@@ -157,13 +165,20 @@ jobs:
         run: |
           cargo build --manifest-path native/core/Cargo.toml --lib --target aarch64-linux-android
           cargo build --manifest-path src-tauri/Cargo.toml --lib --target aarch64-linux-android
+      - name: Install Tauri CLI
+        run: npm install -g '@tauri-apps/cli@^2'
       - name: Initialize Android project
         run: |
           if [[ ! -d src-tauri/gen/android ]]; then
-            npx --yes '@tauri-apps/cli@^2' android init --ci
+            env -u npm_execpath tauri android init --ci
           fi
+          find src-tauri/gen/android -maxdepth 5 \( -name 'BuildTask.kt' -o -name 'RustPlugin.kt' \) -print -exec cat {} +
       - name: Build arm64 APK
-        run: npx --yes '@tauri-apps/cli@^2' android build --apk --target aarch64 --debug
+        env:
+          TAURI_ANDROID_PROJECT_PATH: ${{ github.workspace }}/src-tauri/gen/android
+        run: |
+          env -u npm_execpath tauri android build --apk --target aarch64 --debug
+          grep -q 'buaa_loopback' src-tauri/gen/android/app/src/main/AndroidManifest.xml
       - uses: actions/upload-artifact@v4
         with:
           name: BUAA-Learn-tauri-android-arm64
