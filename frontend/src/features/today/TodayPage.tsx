@@ -73,7 +73,6 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
           method: 'POST',
           body: JSON.stringify({title: clue.title || undefined}),
         })
-        notify('已加入待完成作业', 'success')
         await Promise.all([load(true), refresh()])
       } catch (err) {
         notify(err instanceof Error ? err.message : '加入待办失败', 'danger')
@@ -85,14 +84,13 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
   )
 
   const handleClueStatus = useCallback(
-    async (clue: ClueItem, status: ClueStatus, message: string) => {
+    async (clue: ClueItem, status: ClueStatus) => {
       setBusyClueId(clue.id)
       try {
         await api(`/clues/${encodeURIComponent(clue.id)}`, {
           method: 'PATCH',
           body: JSON.stringify({status}),
         })
-        notify(message, 'default')
         await Promise.all([load(true), refresh()])
       } catch (err) {
         notify(err instanceof Error ? err.message : '更新线索状态失败', 'danger')
@@ -363,9 +361,7 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
                           type="button"
                           className="wb-clue-btn"
                           disabled={isBusy}
-                          onClick={() =>
-                            void handleClueStatus(clue, 'confirmed', '已加入重要事项')
-                          }
+                          onClick={() => void handleClueStatus(clue, 'confirmed')}
                         >
                           <BellPlus size={13} aria-hidden="true" />
                           <span>加入重要事项</span>
@@ -374,7 +370,7 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
                           type="button"
                           className="wb-clue-btn is-quiet"
                           disabled={isBusy}
-                          onClick={() => void handleClueStatus(clue, 'ignored', '已忽略')}
+                          onClick={() => void handleClueStatus(clue, 'ignored')}
                         >
                           <X size={13} aria-hidden="true" />
                           <span>忽略</span>

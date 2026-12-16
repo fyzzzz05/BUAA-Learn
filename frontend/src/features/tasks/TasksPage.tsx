@@ -204,14 +204,13 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
   )
 
   const handlePatchClue = useCallback(
-    async (clue: ClueItem, patch: {status?: ClueStatus; bookmarked?: boolean}, message?: string) => {
+    async (clue: ClueItem, patch: {status?: ClueStatus; bookmarked?: boolean}) => {
       setBusyId(clue.id)
       try {
         await api(`/clues/${encodeURIComponent(clue.id)}`, {
           method: 'PATCH',
           body: JSON.stringify(patch),
         })
-        if (message) notify(message, 'default')
         await loadClues()
       } catch (err) {
         notify(err instanceof Error ? err.message : '更新线索状态失败', 'danger')
@@ -230,7 +229,6 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
           method: 'POST',
           body: JSON.stringify({title: clue.title || undefined}),
         })
-        notify('已加入待完成作业', 'success')
         await Promise.all([loadClues(), refresh()])
       } catch (err) {
         notify(err instanceof Error ? err.message : '转为待办失败', 'danger')
@@ -500,13 +498,7 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
                           aria-label={clue.bookmarked ? '取消收藏' : '收藏'}
                           title={clue.bookmarked ? '取消收藏' : '收藏'}
                           disabled={isBusy}
-                          onClick={() =>
-                            void handlePatchClue(
-                              clue,
-                              {bookmarked: !clue.bookmarked},
-                              clue.bookmarked ? '已取消收藏' : '已收藏',
-                            )
-                          }
+                          onClick={() => void handlePatchClue(clue, {bookmarked: !clue.bookmarked})}
                         >
                           <Bookmark size={14} />
                         </button>
@@ -552,9 +544,7 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
                             type="button"
                             className="wb-clue-btn"
                             disabled={isBusy}
-                            onClick={() =>
-                              void handlePatchClue(clue, {status: 'confirmed'}, '已加入重要事项')
-                            }
+                            onClick={() => void handlePatchClue(clue, {status: 'confirmed'})}
                           >
                             <BellPlus size={13} aria-hidden="true" />
                             <span>加入重要事项</span>
@@ -563,9 +553,7 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
                             type="button"
                             className="wb-clue-btn is-quiet"
                             disabled={isBusy}
-                            onClick={() =>
-                              void handlePatchClue(clue, {status: 'ignored'}, '已忽略')
-                            }
+                            onClick={() => void handlePatchClue(clue, {status: 'ignored'})}
                           >
                             <X size={13} aria-hidden="true" />
                             <span>忽略</span>
@@ -590,9 +578,7 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
                             type="button"
                             className="wb-clue-btn is-quiet"
                             disabled={isBusy}
-                            onClick={() =>
-                              void handlePatchClue(clue, {status: 'pending'}, '已移回待核对')
-                            }
+                            onClick={() => void handlePatchClue(clue, {status: 'pending'})}
                           >
                             <RotateCcw size={12} aria-hidden="true" />
                             <span>移回待核对</span>
@@ -605,9 +591,7 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
                           type="button"
                           className="wb-clue-btn"
                           disabled={isBusy}
-                          onClick={() =>
-                            void handlePatchClue(clue, {status: 'pending'}, '已恢复')
-                          }
+                          onClick={() => void handlePatchClue(clue, {status: 'pending'})}
                         >
                           <RotateCcw size={12} aria-hidden="true" />
                           <span>恢复</span>
@@ -677,9 +661,7 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
                       type="button"
                       className="wb-clue-btn is-quiet"
                       disabled={isBusy}
-                      onClick={() =>
-                        void handlePatchClue(clue, {status: 'pending'}, '已移出重要事项')
-                      }
+                      onClick={() => void handlePatchClue(clue, {status: 'pending'})}
                     >
                       <RotateCcw size={12} aria-hidden="true" />
                       <span>移回待核对</span>
