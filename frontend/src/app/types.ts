@@ -740,8 +740,8 @@ export interface BookmarkItem {
   created_at?: string
 }
 
-// ── v0.4.1 Transcript Clues (YUZ-17) ────────────────────────────────────────
-export type ClueKind = 'homework' | 'exam' | 'schedule' | 'grading' | 'emphasis'
+// ── v0.4.1 Transcript Clues (YUZ-17 / YUZ-26) ──────────────────────────────
+export type ClueKind = 'homework' | 'exam' | 'schedule'
 export type ClueStatus = 'pending' | 'confirmed' | 'ignored'
 
 export interface ClueOccurrence {
@@ -758,6 +758,8 @@ export interface ClueItem {
   lesson_date: string
   kind: ClueKind
   kind_label: string
+  title?: string | null
+  refined?: boolean
   quote: string
   context_before: string
   context_after: string
@@ -788,10 +790,28 @@ export interface ClueCoverage {
   unfetched_lessons: number
 }
 
+export interface ClueRefineMeta {
+  model_ready: boolean
+  refined_lessons: number
+  unrefined_candidate_lessons: number
+  running: boolean
+}
+
+export interface ClueRefineStatus {
+  status: 'idle' | 'running' | 'completed' | 'failed'
+  total: number
+  processed: number
+  refined_lessons: number
+  skipped_cached: number
+  failed_lessons: number
+  error?: string | null
+}
+
 export interface CluesResponse {
   clues: ClueItem[]
   counts: ClueCounts
   coverage: ClueCoverage
+  refinement?: ClueRefineMeta
 }
 
 // ── v0.4.2 Daily Assistant & Notifications (YUZ-18/19/20) ───────────────────
