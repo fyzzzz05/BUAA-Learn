@@ -49,25 +49,21 @@ const MIME_BY_FORMAT: Record<PackFormat, string> = {
 }
 
 function deriveFormat(custom: CoursePackCustomConfig): PackFormat {
-  const hasText =
-    custom.include_summary ||
-    custom.include_chapters ||
-    custom.include_transcript ||
-    custom.include_clues
+  const hasText = custom.include_summary || custom.include_transcript
   const hasPdf = custom.include_slides_pdf
   if (!hasText && hasPdf) return 'pdf'
   return 'zip'
 }
 
 function normalizeToCustom(cfg: CoursePackConfig): CoursePackConfig {
-  if (cfg.preset === 'custom') return cfg
+  const isCustom = cfg.preset === 'custom'
   const custom: CoursePackCustomConfig = {
     lesson_ids: cfg.custom?.lesson_ids ?? [],
-    include_summary: true,
-    include_chapters: true,
-    include_transcript: cfg.preset !== 'light',
+    include_slides_pdf: isCustom ? Boolean(cfg.custom?.include_slides_pdf) : cfg.preset === 'full',
+    include_transcript: isCustom ? Boolean(cfg.custom?.include_transcript) : cfg.preset !== 'light',
+    include_summary: isCustom ? Boolean(cfg.custom?.include_summary) : true,
+    include_chapters: false,
     include_clues: false,
-    include_slides_pdf: cfg.preset === 'full',
   }
   return {
     ...cfg,
@@ -223,10 +219,16 @@ export function CoursePackPage({
 
   const saveConfig = useCallback(
     async (next: CoursePackConfig) => {
+      const sanitizedCustom: CoursePackCustomConfig = {
+        ...next.custom,
+        include_chapters: false,
+        include_clues: false,
+      }
       const normalized: CoursePackConfig = {
         ...next,
         preset: 'custom',
-        format: deriveFormat(next.custom),
+        format: deriveFormat(sanitizedCustom),
+        custom: sanitizedCustom,
       }
       setConfig(normalized)
       if (!selectedCourseId) return
@@ -246,7 +248,12 @@ export function CoursePackPage({
   const handleOneStepExport = useCallback(
     async (mode: PackExportMode) => {
       if (!selectedCourseId || !config) return
-      const format = deriveFormat(config.custom)
+      const sanitizedCustom: CoursePackCustomConfig = {
+        ...config.custom,
+        include_chapters: false,
+        include_clues: false,
+      }
+      const format = deriveFormat(sanitizedCustom)
       setStartingRun(true)
       try {
         const started = await api<CoursePackRunState>(
@@ -258,7 +265,7 @@ export function CoursePackPage({
               preset: 'custom',
               format,
               max_volume_bytes: config.max_volume_bytes,
-              custom: config.custom,
+              custom: sanitizedCustom,
               sync_before_export: true,
             }),
           },
@@ -355,11 +362,7 @@ export function CoursePackPage({
   )
 
   const hasTextSelected = Boolean(
-    config &&
-      (config.custom.include_summary ||
-        config.custom.include_chapters ||
-        config.custom.include_transcript ||
-        config.custom.include_clues),
+    config && (config.custom.include_summary || config.custom.include_transcript),
   )
   const hasAnyContentSelected = Boolean(
     config && (hasTextSelected || config.custom.include_slides_pdf),
@@ -492,11 +495,9 @@ export function CoursePackPage({
               <div className="wb-pack-checks">
                 {(
                   [
-                    ['include_summary', '智学摘要与关键词'],
-                    ['include_chapters', '章节目录'],
-                    ['include_transcript', '带时间戳课堂原文'],
-                    ['include_clues', '作业与考试线索'],
-                    ['include_slides_pdf', '去重 PPT 课件（PDF）'],
+                    ['include_slides_pdf', '课件 PDF'],
+                    ['include_transcript', '字幕'],
+                    ['include_summary', '智学摘要'],
                   ] as const
                 ).map(([key, label]) => (
                   <label key={key} className="wb-pack-check-item">

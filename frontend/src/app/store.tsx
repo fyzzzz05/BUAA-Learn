@@ -131,7 +131,7 @@ export function AppProvider({children}: {children: ReactNode}) {
   const login = useCallback(async () => {
     try {
       await api('/auth/login', {method: 'POST'})
-      notify('请在新打开的浏览器窗口中完成北航 SSO 登录')
+      notify('请在新打开的登录窗口中完成北航 SSO 登录')
       await refresh()
     } catch (err) {
       notify(err instanceof Error ? err.message : '无法发起登录', 'danger')
