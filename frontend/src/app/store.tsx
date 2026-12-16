@@ -19,6 +19,8 @@ interface AppContextValue {
   setCommandOpen: (open: boolean) => void
   loginOpen: boolean
   setLoginOpen: (open: boolean) => void
+  offlineMode: boolean
+  enterOfflineMode: () => void
   refresh: () => Promise<AppStatePayload | null>
   notify: (text: string, tone?: ToastMessage['tone']) => void
   dismissToast: (id: number) => void
@@ -42,6 +44,7 @@ export function AppProvider({children}: {children: ReactNode}) {
   const [toasts, setToasts] = useState<ToastMessage[]>([])
   const [commandOpen, setCommandOpen] = useState(false)
   const [loginOpen, setLoginOpen] = useState(false)
+  const [offlineMode, setOfflineMode] = useState(false)
   const toastSeq = useRef(0)
   const prevActiveIds = useRef<Set<string>>(new Set())
   const silentJobIdsRef = useRef<Set<string>>(new Set())
@@ -135,8 +138,13 @@ export function AppProvider({children}: {children: ReactNode}) {
   useEffect(() => {
     if (state?.auth.logged_in) {
       setLoginOpen(false)
+      setOfflineMode(false)
     }
   }, [state?.auth.logged_in])
+
+  const enterOfflineMode = useCallback(() => {
+    setOfflineMode(true)
+  }, [])
 
   const login = useCallback(async () => {
     setLoginOpen(true)
@@ -156,6 +164,8 @@ export function AppProvider({children}: {children: ReactNode}) {
   const logout = useCallback(async () => {
     try {
       await api('/auth/logout', {method: 'POST'})
+      setOfflineMode(false)
+      setLoginOpen(false)
       notify('已断开学校连接')
       await refresh()
     } catch (err) {
@@ -209,6 +219,8 @@ export function AppProvider({children}: {children: ReactNode}) {
       setCommandOpen,
       loginOpen,
       setLoginOpen,
+      offlineMode,
+      enterOfflineMode,
       refresh,
       notify,
       dismissToast,
@@ -227,6 +239,8 @@ export function AppProvider({children}: {children: ReactNode}) {
       toasts,
       commandOpen,
       loginOpen,
+      offlineMode,
+      enterOfflineMode,
       refresh,
       notify,
       dismissToast,
