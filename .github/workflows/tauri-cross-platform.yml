@@ -165,13 +165,20 @@ jobs:
         run: |
           cargo build --manifest-path native/core/Cargo.toml --lib --target aarch64-linux-android
           cargo build --manifest-path src-tauri/Cargo.toml --lib --target aarch64-linux-android
+      - name: Install Tauri CLI
+        run: npm install -g '@tauri-apps/cli@^2'
       - name: Initialize Android project
         run: |
           if [[ ! -d src-tauri/gen/android ]]; then
-            npx --yes '@tauri-apps/cli@^2' android init --ci
+            env -u npm_execpath tauri android init --ci
           fi
+          cat src-tauri/gen/android/buildSrc/src/main/kotlin/BuildTask.kt
       - name: Build arm64 APK
-        run: npx --yes '@tauri-apps/cli@^2' android build --apk --target aarch64 --debug
+        env:
+          TAURI_ANDROID_PROJECT_PATH: ${{ github.workspace }}/src-tauri/gen/android
+        run: |
+          env -u npm_execpath tauri android build --apk --target aarch64 --debug
+          grep -q 'buaa_loopback' src-tauri/gen/android/app/src/main/AndroidManifest.xml
       - uses: actions/upload-artifact@v4
         with:
           name: BUAA-Learn-tauri-android-arm64
