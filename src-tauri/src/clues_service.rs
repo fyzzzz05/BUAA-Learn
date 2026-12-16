@@ -1,6 +1,13 @@
 use super::*;
 use axum::extract::Query;
-use buaa_core::clues::{extract, Clue, RULES};
+use buaa_core::{
+    assistant::ChatCompletionClient,
+    clues::{
+        extract, parse_refinement, refinement_context, refinement_request, Clue,
+        REFINE_PROMPT_VERSION, RULES,
+    },
+    materials::Segment,
+};
 use sha2::{Digest, Sha256};
 use std::sync::{LazyLock, Mutex};
 
@@ -32,6 +39,14 @@ pub(super) fn cached<T: Clone>(
     Ok(value)
 }
 
+fn material_digest(cid: &str, raw: &str) -> sha2::digest::Output<Sha256> {
+    Sha256::new()
+        .chain_update(cid)
+        .chain_update([0])
+        .chain_update(raw)
+        .finalize()
+}
+
 pub(super) fn material<T: Clone>(
     db: &Store,
     o: &str,
@@ -39,19 +54,63 @@ pub(super) fn material<T: Clone>(
     lid: &str,
     cache: &Cache<T>,
     compute: impl FnOnce(Value) -> Result<T, ApiError>,
-) -> Result<T, ApiError> {
+) -> Result<(String, T), ApiError> {
     let raw = db
         .raw_record(o, Kind::Material, lid)?
         .unwrap_or_else(|| "null".into());
-    let digest = Sha256::new()
-        .chain_update(cid)
-        .chain_update([0])
-        .chain_update(&raw)
-        .finalize()
-        .into();
-    cached(cache, o, lid, digest, || {
+    let digest = material_digest(cid, &raw);
+    let result = cached(cache, o, lid, digest.into(), || {
         compute(serde_json::from_str(&raw).map_err(|_| INTERNAL)?)
-    })
+    })?;
+    Ok((format!("{digest:x}"), result))
+}
+
+const REFINEMENTS: &str = "clue_refinements";
+
+fn refinements(db: &Store, o: &str) -> Result<Value, ApiError> {
+    Ok(db
+        .get(o, Kind::Meta, REFINEMENTS)?
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({})))
+}
+
+fn segments(mut material: Value) -> Result<Vec<Segment>, ApiError> {
+    serde_json::from_value(material["segments"].take()).map_err(|_| INTERNAL)
+}
+
+struct Candidates {
+    digest: String,
+    groups: Arc<Vec<Clue>>,
+}
+
+fn candidates(db: &Store, o: &str, cid: &str, lid: &str) -> Result<Option<Candidates>, ApiError> {
+    let (digest, groups) = material(db, o, cid, lid, &CLUES, |m| {
+        if rows(&m["segments"]).is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Arc::new(extract(cid, lid, &segments(m)?))))
+    })?;
+    Ok(groups.map(|groups| Candidates { digest, groups }))
+}
+
+impl Candidates {
+    fn hit<'a>(&self, entry: &'a Value, model: &str) -> Option<&'a [Value]> {
+        if entry["digest"] != self.digest
+            || entry["prompt_version"] != REFINE_PROMPT_VERSION
+            || (!model.is_empty() && entry["model"] != model)
+        {
+            return None;
+        }
+        let clues = entry["clues"].as_array()?;
+        clues
+            .iter()
+            .all(|g| {
+                g["refined"] == true
+                    && RULES.iter().any(|r| g["kind"] == r.0)
+                    && self.groups.iter().any(|c| g["id"] == c.id)
+            })
+            .then_some(clues)
+    }
 }
 
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "线索参数无效");
@@ -82,6 +141,11 @@ pub(super) fn scan(db: &Store, o: &str, states: &Value, f: Filter) -> Result<Val
     }
     let mut total = 0;
     let mut scanned = 0;
+    let mut refined = 0;
+    let mut unrefined = 0;
+    let cache = refinements(db, o)?;
+    let settings = assistant_service::settings(db, o)?;
+    let model = settings["model"].as_str().unwrap_or_default().trim();
     let courses = db.list(o, Kind::Course)?;
     for l in db.list(o, Kind::Lesson)? {
         if !f.course_id.is_empty() && l["course_id"] != f.course_id {
@@ -90,57 +154,65 @@ pub(super) fn scan(db: &Store, o: &str, states: &Value, f: Filter) -> Result<Val
         total += 1;
         let cid = l["course_id"].as_str().ok_or(INTERNAL)?;
         let lid = l["id"].as_str().ok_or(INTERNAL)?;
-        let Some(groups) = material(db, o, cid, lid, &CLUES, |mut m| {
-            if rows(&m["segments"]).is_empty() {
-                return Ok(None);
-            }
-            let segments =
-                serde_json::from_value::<Vec<_>>(m["segments"].take()).map_err(|_| INTERNAL)?;
-            Ok(Some(Arc::new(extract(cid, lid, &segments))))
-        })?
-        else {
+        let Some(stage) = candidates(db, o, cid, lid)? else {
             continue;
         };
         scanned += 1;
+        if stage.groups.is_empty() {
+            continue;
+        }
+        let groups = if let Some(hit) = stage.hit(&cache[lid], model) {
+            refined += 1;
+            hit.to_vec()
+        } else {
+            unrefined += 1;
+            stage.groups.iter().map(|c| json!(c)).collect()
+        };
         let name = courses
             .iter()
             .find(|c| c["id"] == cid)
             .map_or(&l["course_name"], |c| &c["name"]);
-        for g in groups.iter() {
-            let st = &states[&g.id];
+        for mut g in groups {
+            let kind = g["kind"].as_str().ok_or(INTERNAL)?;
+            let st = &states[g["id"].as_str().ok_or(INTERNAL)?];
             let status = st["status"].as_str().unwrap_or("pending");
             let bookmarked = st["bookmarked"] == true;
             {
                 let v = &mut counts[status];
                 *v = json!(v.as_u64().ok_or(INTERNAL)? + 1)
             }
-            let n = &mut counts["by_kind"][g.kind];
+            let n = &mut counts["by_kind"][kind];
             *n = json!(n.as_u64().ok_or(INTERNAL)? + 1);
             if bookmarked {
                 counts["bookmarked"] = json!(counts["bookmarked"].as_u64().ok_or(INTERNAL)? + 1)
             }
-            if (!f.kind.is_empty() && g.kind != f.kind)
+            if (!f.kind.is_empty() && kind != f.kind)
                 || (!f.status.is_empty() && status != f.status)
                 || (status == "ignored" && f.include_ignored != "true" && f.status != "ignored")
             {
                 continue;
             }
-            let mut v = json!(g);
             let meta = json!({"course_id":cid,"lesson_id":lid,"course_name":name,"lesson_title":l["title"],"lesson_date":l["date"],"has_recording":l["has_recording"]==true,"status":status,"bookmarked":bookmarked,"task_id":st["task_id"]});
-            v.as_object_mut()
+            g.as_object_mut()
                 .unwrap()
                 .extend(meta.as_object().unwrap().clone());
-            result.push(v)
+            result.push(g)
         }
     }
     Ok(
-        json!({"clues":result,"counts":counts,"coverage":{"total_lessons":total,"scanned_lessons":scanned,"unfetched_lessons":total-scanned}}),
+        json!({"clues":result,"counts":counts,"refinement":{"refined_lessons":refined,"unrefined_candidate_lessons":unrefined},"coverage":{"total_lessons":total,"scanned_lessons":scanned,"unfetched_lessons":total-scanned}}),
     )
 }
 pub(super) async fn list(State(s): State<Shared>, Query(f): Query<Filter>) -> ApiResult {
-    read_account(s, move |db, o| scan(db, o, &states(db, o)?, f))
-        .await
-        .map(Json)
+    read_account(s.clone(), move |db, o| {
+        let mut result = scan(db, o, &states(db, o)?, f)?;
+        result["refinement"]["model_ready"] =
+            json!(assistant_service::client_config(&s.data_directory, db, o)?.is_some());
+        result["refinement"]["running"] = json!(s.refinements.status(o)?.status == "running");
+        Ok(result)
+    })
+    .await
+    .map(Json)
 }
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -188,14 +260,23 @@ fn update(db: &mut Store, o: &str, id: &str, e: Edit, t: Option<Task>) -> Result
         if let Some(existing) = db.get(o, Kind::Task, &tid)? {
             Some(existing)
         } else {
-            let title = t.title.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
-                clue["quote"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(60)
-                    .collect()
-            });
+            let title = t
+                .title
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    clue["title"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| {
+                    clue["quote"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(60)
+                        .collect()
+                });
             let due = t.due_date.unwrap_or_else(|| {
                 if clue["date_ambiguous"] == true {
                     String::new()
@@ -261,4 +342,319 @@ pub(super) fn cached_groups(id: &str) -> Arc<Vec<Clue>> {
         .1
         .clone()
         .unwrap()
+}
+
+#[derive(Clone, serde::Serialize)]
+struct ClueRefineStatus {
+    status: &'static str,
+    total: usize,
+    processed: usize,
+    refined_lessons: usize,
+    skipped_cached: usize,
+    failed_lessons: usize,
+    error: Option<&'static str>,
+}
+impl Default for ClueRefineStatus {
+    fn default() -> Self {
+        Self {
+            status: "idle",
+            total: 0,
+            processed: 0,
+            refined_lessons: 0,
+            skipped_cached: 0,
+            failed_lessons: 0,
+            error: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Run {
+    status: ClueRefineStatus,
+    pending: std::collections::HashSet<JobKey>,
+}
+
+pub(super) struct Refinements {
+    runs: Mutex<HashMap<String, Run>>,
+    permits: tokio::sync::Semaphore,
+    #[cfg(test)]
+    pub(super) mock: Option<Arc<dyn ChatCompletionClient>>,
+}
+impl Default for Refinements {
+    fn default() -> Self {
+        Self {
+            runs: Default::default(),
+            permits: tokio::sync::Semaphore::new(3),
+            #[cfg(test)]
+            mock: None,
+        }
+    }
+}
+impl Refinements {
+    #[cfg(test)]
+    pub(super) fn finished(&self, owner: &str) -> bool {
+        self.status(owner).is_ok_and(|s| s.status != "running")
+    }
+    fn status(&self, owner: &str) -> Result<ClueRefineStatus, ApiError> {
+        let runs = self.runs.lock().map_err(|_| INTERNAL)?;
+        Ok(runs
+            .get(owner)
+            .map(|r| r.status.clone())
+            .unwrap_or_default())
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Refine {
+    course_id: String,
+    force: bool,
+}
+
+pub(super) async fn refine_status(State(s): State<Shared>) -> ApiResult {
+    account(s.clone(), move |_, o| Ok(json!(s.refinements.status(o)?))).await
+}
+
+pub(super) async fn refine_start(
+    State(s): State<Shared>,
+    input: Result<Json<Refine>, JsonRejection>,
+) -> ApiResult {
+    start(s, input.map(|j| j.0).map_err(|_| INVALID), None).await
+}
+
+pub(super) fn listen(s: &Shared) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    *s.auth.material_events.lock().unwrap() = Some(tx);
+    let weak = Arc::downgrade(s);
+    tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            let Some(state) = weak.upgrade() else { break };
+            let _ = start(state, Ok(Refine::default()), Some(event)).await;
+        }
+    });
+}
+
+impl Run {
+    fn finish(&mut self, key: &JobKey, result: Result<(), &'static str>) {
+        self.pending.remove(key);
+        let st = &mut self.status;
+        st.processed += 1;
+        match result {
+            Ok(()) => st.refined_lessons += 1,
+            Err(e) => {
+                st.failed_lessons += 1;
+                st.error = Some(e);
+            }
+        }
+        if self.pending.is_empty() {
+            st.status = if st.failed_lessons == 0 {
+                "completed"
+            } else {
+                "failed"
+            };
+        }
+    }
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct JobKey {
+    lid: String,
+    digest: String,
+    model: String,
+}
+struct Job {
+    key: JobKey,
+    cid: String,
+    groups: Arc<Vec<Clue>>,
+}
+
+impl Job {
+    fn current_material(&self, db: &Store, o: &str) -> Result<String, ApiError> {
+        let raw = db
+            .raw_record(o, Kind::Material, &self.key.lid)?
+            .ok_or(MISSING)?;
+        if format!("{:x}", material_digest(&self.cid, &raw)) != self.key.digest {
+            return Err(MISSING);
+        }
+        Ok(raw)
+    }
+
+    fn context(&self, db: &Store, o: &str) -> Result<Value, ApiError> {
+        let lesson = db.get(o, Kind::Lesson, &self.key.lid)?.ok_or(MISSING)?;
+        if lesson["course_id"] != self.cid {
+            return Err(MISSING);
+        }
+        let course = db.get(o, Kind::Course, &self.cid)?.unwrap_or_default();
+        let material =
+            serde_json::from_str(&self.current_material(db, o)?).map_err(|_| INTERNAL)?;
+        Ok(refinement_context(
+            course["name"]
+                .as_str()
+                .or_else(|| lesson["course_name"].as_str())
+                .unwrap_or_default(),
+            lesson["title"].as_str().unwrap_or_default(),
+            lesson["date"].as_str().unwrap_or_default(),
+            &self.groups,
+            &segments(material)?,
+        ))
+    }
+}
+
+const NOT_READY: ApiError = ApiError(
+    StatusCode::BAD_REQUEST,
+    "请先在「模型与设置」中配置模型与 API Key",
+);
+
+// Plan on a read-only snapshot. The writer is free even on the first full-course scan.
+async fn start(
+    s: Shared,
+    input: Result<Refine, ApiError>,
+    event: Option<(String, String)>,
+) -> ApiResult {
+    read_account(s.clone(), move |db, o| {
+        let filter = input?;
+        let automatic = event.is_some();
+        if event.as_ref().is_some_and(|(owner, _)| owner != o) {
+            return Err(UNAUTHORIZED_OWNER);
+        }
+        let config =
+            assistant_service::client_config(&s.data_directory, db, o)?.ok_or(NOT_READY)?;
+        let status = s.refinements.status(o)?;
+        if !automatic && status.status == "running" {
+            return Ok(json!(status));
+        }
+        let lessons = if let Some((_, lid)) = event {
+            vec![db.get(o, Kind::Lesson, &lid)?.ok_or(MISSING)?]
+        } else {
+            db.list(o, Kind::Lesson)?
+        };
+        let cache = refinements(db, o)?;
+        let mut skipped = 0;
+        let mut jobs = vec![];
+        for l in lessons {
+            let cid = l["course_id"].as_str().ok_or(INTERNAL)?;
+            if !filter.course_id.is_empty() && filter.course_id != cid {
+                continue;
+            }
+            let lid = l["id"].as_str().ok_or(INTERNAL)?;
+            let Some(stage) = candidates(db, o, cid, lid)? else {
+                continue;
+            };
+            if stage.groups.is_empty() {
+                continue;
+            }
+            if !filter.force && stage.hit(&cache[lid], &config.model).is_some() {
+                skipped += 1;
+                continue;
+            }
+            jobs.push(Job {
+                key: JobKey {
+                    lid: lid.into(),
+                    digest: stage.digest,
+                    model: config.model.clone(),
+                },
+                cid: cid.into(),
+                groups: stage.groups,
+            });
+        }
+        let mut runs = s.refinements.runs.lock().map_err(|_| INTERNAL)?;
+        let run = runs.entry(o.into()).or_default();
+        if (automatic && jobs.is_empty()) || (!automatic && run.status.status == "running") {
+            return Ok(json!(run.status));
+        }
+        if run.status.status != "running" {
+            run.status = ClueRefineStatus {
+                status: "completed",
+                skipped_cached: skipped,
+                ..Default::default()
+            };
+        }
+        for job in jobs {
+            let key = job.key.clone();
+            if !run.pending.insert(key.clone()) {
+                continue;
+            }
+            run.status.total += 1;
+            run.status.status = "running";
+            let state = s.clone();
+            let owner = o.to_owned();
+            tokio::spawn(async move {
+                let result = refine_one(&state, &owner, job).await;
+                if let Ok(mut runs) = state.refinements.runs.lock() {
+                    if let Some(run) = runs.get_mut(&owner) {
+                        run.finish(&key, result);
+                    }
+                }
+            });
+        }
+        Ok(json!(run.status))
+    })
+    .await
+    .map(Json)
+}
+
+async fn refine_one(s: &Shared, owner: &str, job: Job) -> Result<(), &'static str> {
+    let _permit = s
+        .refinements
+        .permits
+        .acquire()
+        .await
+        .map_err(|_| "精修已停止")?;
+    // Recheck queued jobs after acquiring a slot. Only these three jobs hold subtitle windows.
+    let expected = owner.to_owned();
+    let root = s.data_directory.clone();
+    let (job, context, client) = read_account(s.clone(), move |db, o| {
+        if o != expected {
+            return Err(UNAUTHORIZED_OWNER);
+        }
+        let config = assistant_service::client_config(&root, db, o)?
+            .filter(|c| c.model == job.key.model)
+            .ok_or(NOT_READY)?;
+        let context = job.context(db, o)?;
+        Ok((job, context, config.client))
+    })
+    .await
+    .map_err(|_| "账号、模型或材料已变化")?;
+
+    // No SQLite lock or read transaction survives into the blocking HTTP request.
+    let client: Arc<dyn ChatCompletionClient> = Arc::new(client);
+    #[cfg(test)]
+    let client = s.refinements.mock.clone().unwrap_or(client);
+    let (job, clues) = tokio::task::spawn_blocking(move || {
+        let response = client.complete(refinement_request(&job.key.model, &context))?;
+        let content = response["choices"][0]["message"]["content"]
+            .as_str()
+            .ok_or("模型未返回线索")?;
+        let clues = parse_refinement(content, &job.groups)?;
+        Ok::<_, &'static str>((job, clues))
+    })
+    .await
+    .map_err(|_| "精修请求失败")??;
+
+    let expected = owner.to_owned();
+    let _ = account(s.clone(), move |db, o| {
+        if o != expected
+            || assistant_service::settings(db, o)?["model"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                != job.key.model
+        {
+            return Err(MISSING);
+        }
+        job.current_material(db, o)?;
+        let mut cache = refinements(db, o)?;
+        cache[&job.key.lid] = json!({
+            "digest": job.key.digest,
+            "model": job.key.model,
+            "prompt_version": REFINE_PROMPT_VERSION,
+            "refined_at": Utc::now().to_rfc3339(),
+            "clues": clues
+        });
+        db.put(o, Kind::Meta, REFINEMENTS, &cache)?;
+        Ok(Value::Null)
+    })
+    .await
+    .map_err(|_| "精修结果未保存，请重试")?;
+    Ok(())
 }
