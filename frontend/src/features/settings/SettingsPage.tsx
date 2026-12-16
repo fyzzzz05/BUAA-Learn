@@ -454,8 +454,7 @@ export function SettingsPage() {
               <div className="wb-pref-quiet-controls">
                 <input
                   type="time"
-                  className="wb-search-date-input"
-                  style={{width: 96}}
+                  className="wb-search-date-input wb-pref-time-input"
                   value={prefs.quiet_hours.start}
                   disabled={!prefs.quiet_hours.enabled || savingPrefs}
                   onChange={e =>
@@ -469,8 +468,7 @@ export function SettingsPage() {
                 <span>–</span>
                 <input
                   type="time"
-                  className="wb-search-date-input"
-                  style={{width: 96}}
+                  className="wb-search-date-input wb-pref-time-input"
                   value={prefs.quiet_hours.end}
                   disabled={!prefs.quiet_hours.enabled || savingPrefs}
                   onChange={e =>

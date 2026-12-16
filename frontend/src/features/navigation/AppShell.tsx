@@ -53,6 +53,7 @@ const MAIN_NAV = [
 const MOBILE_TAB_NAV = [
   {id: 'today', href: '#/today', label: '今日', icon: Sun},
   {id: 'timetable', href: '#/timetable', label: '课表', icon: CalendarDays},
+  {id: 'courses', href: '#/courses', label: '课程', icon: Library},
   {id: 'pack', href: '#/pack', label: '资料包', icon: Package},
   {id: 'tasks', href: '#/tasks', label: '事项', icon: NotebookPen},
 ] as const
@@ -448,20 +449,11 @@ function ShellInner({
               type="button"
               className="wb-cmd-trigger"
               onClick={() => setCommandOpen(true)}
-              aria-label="打开全学期搜索与快速跳转"
+              aria-label="打开快速跳转"
             >
               <Search size={14} aria-hidden="true" />
               <span>搜索…</span>
               <kbd className="wb-kbd">⌘K</kbd>
-            </button>
-
-            <button
-              type="button"
-              className="wb-mobile-search-btn"
-              onClick={() => onNavigate('#/search')}
-              aria-label="全学期搜索"
-            >
-              <Search size={17} aria-hidden="true" />
             </button>
 
             {topbarExtra}
@@ -512,6 +504,11 @@ function ShellInner({
               >
                 <span className="wb-mobile-tab-icon">
                   <Icon size={19} aria-hidden="true" />
+                  {link.id === 'tasks' && pendingTaskCount > 0 && (
+                    <span className="wb-mobile-tab-badge">
+                      {pendingTaskCount > 99 ? '99+' : pendingTaskCount}
+                    </span>
+                  )}
                 </span>
                 <span className="wb-mobile-tab-label">{link.label}</span>
               </a>

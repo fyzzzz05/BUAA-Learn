@@ -3,6 +3,7 @@ name: Tauri cross-platform
 'on':
   workflow_dispatch:
   pull_request:
+    branches: [dev, main]
     paths:
       - 'src-tauri/**'
       - 'native/core/**'
@@ -127,14 +128,21 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - name: Install Android SDK packages and configure NDK for SQLite
         run: |
-          sdkmanager "ndk;$NDK_VERSION" "build-tools;36.0.0" "platforms;android-36"
+          ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          test -x "$SDKMANAGER"
+          { yes || true; } | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "ndk;$NDK_VERSION" "build-tools;36.0.0" "platforms;android-36"
           ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
           bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
           {
             echo "ANDROID_HOME=$ANDROID_HOME"
+            echo "ANDROID_SDK_ROOT=$ANDROID_HOME"
             echo "NDK_HOME=$ndk"
             echo "CC_aarch64_linux_android=$bin/aarch64-linux-android24-clang"
             echo "AR_aarch64_linux_android=$bin/llvm-ar"
