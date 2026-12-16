@@ -265,8 +265,10 @@ name = "buaa-learn"
 version = "0.4.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "buaa-core",
  "chrono",
+ "cookie",
  "futures-util",
  "keyring",
  "mime_guess",

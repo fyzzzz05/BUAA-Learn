@@ -1,4 +1,5 @@
 use crate::{
+    cas_login::{CookieJar, Endpoints},
     secrets::{SecretStore, StoredCredentials},
     sso::*,
     transport::SchoolTransport,
@@ -339,20 +340,81 @@ impl AuthManager {
         if s.pending.as_deref() != Some(n) {
             return Err(EXPIRED);
         }
+        self.commit_login(&mut s, owner, p.name, session)
+    }
+    pub(crate) fn transport_client(&self) -> Result<Box<dyn SchoolTransport>, Error> {
+        (self.factory)()
+    }
+    pub(crate) fn complete_direct_login(
+        self: &Arc<Self>,
+        payload: PortalLoginPayload,
+        jar: &mut CookieJar,
+        endpoints: &Endpoints,
+    ) -> Result<(), &'static str> {
+        let p = payload.validate()?;
+        let owner = derive_owner_id(&p.user_id);
+        let mut session = Session::new(
+            Client(self.transport_client().map_err(message)?),
+            p.token,
+            p.refresh_token,
+            p.role,
+        )
+        .map_err(message)?;
+        if let Some(term) = session.semesters().map_err(message)?.first() {
+            let courses = session.courses(term).map_err(message)?;
+            for c in courses.iter().take(3) {
+                let Ok(sig) = session.recording_signature(&c.id, &c.task_id) else {
+                    continue;
+                };
+                let Ok(entry) = build_recording_entry_url(&sig) else {
+                    continue;
+                };
+                if let Some(token) = endpoints.recording_token(jar, entry) {
+                    session.set_recording_token(token).map_err(message)?;
+                    break;
+                }
+            }
+        }
+        let close = {
+            let mut s = self.state.lock().unwrap();
+            let pending = s.pending.is_some();
+            self.commit_login(&mut s, owner, p.name, session)?;
+            pending
+        };
+        if close {
+            self.host.close_login();
+        }
+        self.enqueue(Work::Sync)?;
+        Ok(())
+    }
+    fn commit_login(
+        &self,
+        s: &mut State,
+        owner: String,
+        name: String,
+        session: Session,
+    ) -> Result<(), &'static str> {
+        // Keep the previous credentials recoverable until the SQLite write succeeds.
+        let previous = self.secrets.load(&owner).map_err(|_| STORAGE)?;
         self.save(&owner, &session)?;
         if self
             .db
             .lock()
             .unwrap()
-            .set_setting("profile", &json!({"owner":owner,"name":p.name}))
+            .set_setting("profile", &json!({"owner":owner,"name":name}))
             .is_err()
         {
-            let _ = self.secrets.clear(&owner);
+            match previous {
+                Some(old) => self.secrets.save(&owner, &old),
+                None => self.secrets.clear(&owner),
+            }
+            .map_err(|_| STORAGE)?;
             return Err("无法保存账户信息");
         }
         s.pending = None;
+        s.claimed = false;
         s.owner = owner;
-        s.name = p.name;
+        s.name = name;
         s.connect(session);
         Ok(())
     }
