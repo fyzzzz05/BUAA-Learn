@@ -172,7 +172,7 @@ jobs:
           if [[ ! -d src-tauri/gen/android ]]; then
             env -u npm_execpath tauri android init --ci
           fi
-          cat src-tauri/gen/android/buildSrc/src/main/kotlin/BuildTask.kt
+          find src-tauri/gen/android -maxdepth 5 \( -name 'BuildTask.kt' -o -name 'RustPlugin.kt' \) -print -exec cat {} +
       - name: Build arm64 APK
         env:
           TAURI_ANDROID_PROJECT_PATH: ${{ github.workspace }}/src-tauri/gen/android
