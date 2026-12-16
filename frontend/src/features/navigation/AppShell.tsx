@@ -38,6 +38,7 @@ import {useApp} from '@/app/store'
 import {courseHref, searchHref, type ParsedRoute} from '@/app/router'
 import type {SearchHit, SearchResponse} from '@/app/types'
 import {formatClock} from '@/shared/lib/format'
+import {LoginModal} from '@/features/auth/LoginModal'
 import {ToastViewport} from '@/shared/ui/workbench'
 
 const MAIN_NAV = [
@@ -272,7 +273,18 @@ function ShellInner({
   onNavigate: (href: string) => void
   children: ReactNode
 }) {
-  const {state, recentCourseIds, toasts, dismissToast, commandOpen, setCommandOpen, login, logout} = useApp()
+  const {
+    state,
+    recentCourseIds,
+    toasts,
+    dismissToast,
+    commandOpen,
+    setCommandOpen,
+    loginOpen,
+    setLoginOpen,
+    login,
+    logout,
+  } = useApp()
   const {state: sidebarState, isMobile, setOpenMobile} = useSidebar()
 
   useEffect(() => {
@@ -473,7 +485,7 @@ function ShellInner({
                   onClick={() => void login()}
                 >
                   <LogIn size={14} aria-hidden="true" />
-                  <span>{auth.state === 'waiting' ? '等待登录…' : 'SSO 登录'}</span>
+                  <span>{auth.state === 'waiting' ? '等待登录…' : '登录'}</span>
                 </button>
               )
             )}
@@ -518,6 +530,7 @@ function ShellInner({
       </div>
 
       <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} onNavigate={onNavigate} />
+      <LoginModal open={loginOpen} onClose={() => setLoginOpen(false)} />
       <ToastViewport toasts={toasts} onDismiss={dismissToast} />
     </div>
   )

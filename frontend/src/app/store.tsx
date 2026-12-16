@@ -17,11 +17,14 @@ interface AppContextValue {
   toasts: ToastMessage[]
   commandOpen: boolean
   setCommandOpen: (open: boolean) => void
+  loginOpen: boolean
+  setLoginOpen: (open: boolean) => void
   refresh: () => Promise<AppStatePayload | null>
   notify: (text: string, tone?: ToastMessage['tone']) => void
   dismissToast: (id: number) => void
   rememberCourse: (courseId: string) => void
   login: () => Promise<void>
+  loginWithWebView: () => Promise<void>
   logout: () => Promise<void>
   enqueueAction: (path: string, successMessage?: string, options?: {silent?: boolean}) => Promise<JobItem | null>
   toggleTask: (taskId: string, done: boolean) => Promise<void>
@@ -38,6 +41,7 @@ export function AppProvider({children}: {children: ReactNode}) {
   )
   const [toasts, setToasts] = useState<ToastMessage[]>([])
   const [commandOpen, setCommandOpen] = useState(false)
+  const [loginOpen, setLoginOpen] = useState(false)
   const toastSeq = useRef(0)
   const prevActiveIds = useRef<Set<string>>(new Set())
   const silentJobIdsRef = useRef<Set<string>>(new Set())
@@ -128,9 +132,20 @@ export function AppProvider({children}: {children: ReactNode}) {
     })
   }, [])
 
+  useEffect(() => {
+    if (state?.auth.logged_in) {
+      setLoginOpen(false)
+    }
+  }, [state?.auth.logged_in])
+
   const login = useCallback(async () => {
+    setLoginOpen(true)
+  }, [])
+
+  const loginWithWebView = useCallback(async () => {
     try {
       await api('/auth/login', {method: 'POST'})
+      setLoginOpen(false)
       notify('请在新打开的登录窗口中完成北航 SSO 登录')
       await refresh()
     } catch (err) {
@@ -192,11 +207,14 @@ export function AppProvider({children}: {children: ReactNode}) {
       toasts,
       commandOpen,
       setCommandOpen,
+      loginOpen,
+      setLoginOpen,
       refresh,
       notify,
       dismissToast,
       rememberCourse,
       login,
+      loginWithWebView,
       logout,
       enqueueAction,
       toggleTask,
@@ -208,11 +226,13 @@ export function AppProvider({children}: {children: ReactNode}) {
       recentCourseIds,
       toasts,
       commandOpen,
+      loginOpen,
       refresh,
       notify,
       dismissToast,
       rememberCourse,
       login,
+      loginWithWebView,
       logout,
       enqueueAction,
       toggleTask,
