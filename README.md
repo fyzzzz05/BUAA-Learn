@@ -1,7 +1,7 @@
 <p align="right"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
-  <img src="desktop/assets/icon.svg" alt="BUAA Learn" width="88" height="88">
+  <img src="landing/images/icon.svg" alt="BUAA Learn" width="88" height="88">
 </p>
 
 <h1 align="center">BUAA Learn</h1>
@@ -15,12 +15,12 @@
   <a href="https://github.com/fyzzzz05/BUAA-Learn/releases"><img src="https://img.shields.io/github/v/release/fyzzzz05/BUAA-Learn?label=release&color=266094" alt="Latest Release"></a>
   <a href="https://fyzzzz05.github.io/BUAA-Learn/"><img src="https://img.shields.io/badge/Website-Live%20Demo-E8A33D" alt="Website & Interactive Demo"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f7d4d" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-5c6674" alt="macOS & Windows">
+  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Android-5c6674" alt="macOS, Windows & Android">
 </p>
 
 <p align="center">
   <a href="https://fyzzzz05.github.io/BUAA-Learn/"><strong>🌐 Website &amp; Interactive Demo</strong></a> ·
-  <a href="https://github.com/fyzzzz05/BUAA-Learn/releases"><strong>⬇️ Download Desktop App</strong></a> ·
+  <a href="https://github.com/fyzzzz05/BUAA-Learn/releases"><strong>⬇️ Download App</strong></a> ·
   <a href="#-why-buaa-learn">Why BUAA Learn</a> ·
   <a href="#-interface-tour">Interface Tour</a> ·
   <a href="#-quick-start">Quick Start</a> ·
@@ -41,11 +41,11 @@ Most students end up juggling school SSO portals, 90-minute lecture replays, sca
 
 | Capability | General AI Chat | BUAA Learn |
 | --- | --- | --- |
-| **Understanding every lecture at a glance** | Requires manual transcript copy-paste & burns tokens | **Zero-cost Zhixue BUAA smart briefs** (overview, keywords & chapters) surfaced directly in the lesson catalog & workspace |
-| **Classroom-aware Agent tools** | Generic text search or blind summarization | Purpose-built BUAA tools: `get_lesson_brief`, `get_course_digest`, `get_course_deadlines`, falling back to verbatim transcript/slide inspection only when needed |
-| **Trust & verification without noise** | Prone to hallucinations or walls of raw subtitle quotes | Every answer carries a **green Assurance Bar** (exact sources + indexed lecture coverage) and calm on-demand **Citation Drawers** |
-| **Homework & exam tracking** | Forgotten inside 2-hour video replays | Automatically extracted into a course-filterable **Assignments & Notices** tracker with due dates |
-| **Privacy & data ownership** | Cloud-hosted chat history | **100% Local-First**: runs on `127.0.0.1`, stores SQLite & API keys locally, zero telemetry, zero relay server |
+| **Ready without any API key** | Requires API keys & token spend before reading or exporting | **Zero-cost Zhixue BUAA smart briefs**, **one-click Course Pack export** (deduplicated slide PDFs / transcripts / summaries), and local rule-based classroom clue triage |
+| **Classroom-aware Agent tools** | Generic text search or blind summarization | 6 built-in local read-only evidence tools (`get_lesson_brief`, `get_course_digest`, `get_course_deadlines`, etc.) backed by SQLite FTS5 & 7 interactive UI card types |
+| **Trust & verification without noise** | Prone to hallucinations or walls of raw subtitle quotes | Every answer carries a **green Assurance Bar** (exact sources + indexed lecture coverage) and on-demand **Citation Drawers** jumping straight to playback timestamps |
+| **Homework & exam clue tracking** | Forgotten inside 2-hour video replays | Extracts homework, exam, and schedule-change clues into the **Today Action Hub** for inline triage into todos or important notices |
+| **Privacy & data ownership** | Cloud-hosted chat history | **100% Local-First**: native Tauri v2 + Rust loopback runtime; direct BUAA CAS sign-in (system vault used only when Remember Password is checked); `0600` local key/data storage, zero telemetry |
 
 ---
 
@@ -86,46 +86,46 @@ Most students end up juggling school SSO portals, 90-minute lecture replays, sca
 
 ## ✨ Core Features
 
-- **Zero-Cost Zhixue BUAA Smart Briefs** — Automatically parses Zhixue BUAA's native overviews, keywords, key points, and chapter summaries so you can grasp any lecture immediately without paying for LLM tokens.
-- **Calm, Dual-Source Lecture Timeline** — Switch smoothly between the official Zhixue brief and your locally generated timestamped timeline; raw transcripts stay tucked behind on-demand verification buttons.
-- **Domain-Specific Classroom Agent** — Built-in `get_lesson_brief`, `get_course_digest`, and `get_course_deadlines` tools paired with 4 quick-start scenarios (Course Knowledge Map, Homework & Assessment Checklist, Latest Lecture 30s Brief, Pre-Exam Self-Quiz).
-- **Verifiable & Reassuring Answers** — Transparent source badges, indexed vs. unindexed coverage counts, and an on-demand slide/quote citation drawer that jumps straight back to the lecture workspace.
-- **Full-Lifecycle Study Exports** — Export Markdown notes, timestamped TXT transcripts, and deduplicated PDF slide decks for offline review.
-- **Local-First & Cross-Platform** — Native installers for **macOS (Apple Silicon & Intel)** and **Windows (x64)** with built-in SHA-256 verified updates and `⌘K` global quick jump.
+- **In-App BUAA SSO Login (Remember Password & Auto-Login)** — Direct HTTP BUAA CAS + SPOC token exchange with in-form image CAPTCHA support, optional native credential-vault persistence & auto-login, plus native WebView fallback for MFA challenges.
+- **Zero-API-Key AI Course Pack Export** — Concurrently caches lecture assets and exports **deduplicated Slide PDFs**, **verbatim transcripts**, and **Zhixue BUAA summaries** as per-lecture PDFs or multi-lecture ZIP bundles.
+- **3-Block Today Action Hub & Focused Classroom Clues** — Surfaces Today's Classes, Due/Upcoming Todos, and Pending Clues (homework, exam, schedule changes) with optional LLM refinement and timestamp jump-to-video.
+- **Native Rust Learning Assistant & Interactive UI Cards** — Direct OpenAI-compatible model support backed by local FTS5 full-text search, 6 read-only evidence tools, green assurance bars, and 7 interactive UI blocks.
+- **WebVTT Fullscreen Subtitles & PPT Companion Audio** — Clean split Video & Transcript tabs with `/subtitles.vtt` fullscreen tracks and automatic teacher companion audio for silent PPT streams.
+- **Tauri v2 Cross-Platform Native App** — Powered by `buaa-core` across **macOS (Apple Silicon & Intel)**, **Windows (x64)**, and **Android (arm64)** with mobile-adapted two-column course cards and `⌘K` global quick jump.
 
 ---
 
 ## 🚀 Quick Start
 
-### Option 1: Desktop App (Recommended)
+### Option 1: Download Native Installers (Recommended)
 
-1. Download the installer for your platform from [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases):
-   - **macOS (Apple Silicon)**: `BUAA-Learn-*-mac-arm64.dmg`
-   - **macOS (Intel)**: `BUAA-Learn-*-mac-x64.dmg`
-   - **Windows (64-bit)**: `BUAA-Learn-*-win-x64.exe`
-2. Sign in with your BUAA SSO account and sync your semester timetable.
-3. Open any lecture with a replay and fetch materials to view its **Zhixue BUAA smart brief** right away (zero model cost).
-4. *(Optional)* Add any OpenAI-compatible model endpoint (e.g. DeepSeek, Qwen, OpenAI, or local Ollama) in **Model & Settings** to generate local timelines and use the Learning Assistant.
+1. Download the `desktop-v0.4.0` build for your platform from [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases):
+   - **macOS (Apple Silicon)**: `BUAA-Learn-0.4.0-mac-arm64.dmg`
+   - **macOS (Intel)**: `BUAA-Learn-0.4.0-mac-x64.dmg`
+   - **Windows (64-bit)**: `BUAA-Learn-0.4.0-win-x64.exe`
+   - **Android (arm64)**: `BUAA-Learn-0.4.0-android-arm64.apk`
+2. Launch the app and sign in directly on the built-in BUAA login screen (optionally enable Remember Password & Auto-Login) to sync your semester timetable.
+3. Without configuring any API key, review clues on **Today**, inspect **Zhixue BUAA smart briefs**, watch fullscreen WebVTT replays, and export **AI Course Packs**.
+4. *(Optional)* Add any OpenAI-compatible model endpoint (e.g. DeepSeek, Qwen, OpenAI, or local Ollama) in **Model & Settings** to unlock local AI timelines, clue refinement, and the Learning Assistant.
 
-### Option 2: Run from Source
+### Option 2: Run from Source (Tauri v2 + Rust)
 
-Requires **Python 3.11+** and **Node.js 22+**.
+Requires a **Rust toolchain** (`cargo`) and **Node.js 22+**.
 
 ```bash
 git clone https://github.com/fyzzzz05/BUAA-Learn.git
 cd BUAA-Learn
 
-# 1. Install Python backend & optional replay dependencies
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ".[dev,replay]"
-
-# 2. Build the React 19 frontend
+# 1. Build the React 19 frontend
 npm --prefix frontend ci
 npm --prefix frontend run build -- --desktop-only
 
-# 3. Launch local server at http://127.0.0.1:8765
-python -m buaa_agent --port 8765
+# 2. Run Rust core & bridge tests
+cargo test --manifest-path native/core/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml --features custom-protocol
+
+# 3. Launch Tauri desktop dev preview
+npx --yes @tauri-apps/cli@^2 dev
 ```
 
 ---
@@ -162,9 +162,9 @@ Contributions, bug reports, and classroom workflow ideas are warmly welcome!
 
 ## 🧱 Tech Stack
 
-- **Backend**: Python, FastAPI, SQLite, Playwright, `pydantic-ai`
+- **Shell & Native Core**: Tauri v2, Rust (`buaa-core`), `axum`, `rusqlite` (SQLite FTS5), `reqwest` (`rustls-tls`)
 - **Frontend**: React 19, TypeScript, Tailwind CSS v4, Motion, shadcn/ui (Base UI)
-- **Desktop**: Electron, PyInstaller, GitHub Actions multi-platform CI/CD
+- **Packaging & Release**: GitHub Actions multi-platform CI (macOS arm64/x64 DMG, Windows x64 NSIS/MSI, Android arm64 APK)
 
 Third-party licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
