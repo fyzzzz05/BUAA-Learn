@@ -541,6 +541,9 @@ async fn login_direct(
     tokio::task::spawn_blocking(move || {
         let mut options = json!({"auto_login":input.auto_login && input.remember_password});
         let password = if input.use_saved {
+            if !input.remember_password {
+                return Err(ApiError(StatusCode::BAD_REQUEST, "请重新输入密码"));
+            }
             let p = s.store.lock().unwrap().get_setting("profile")?;
             let saved = &p["saved_login"];
             let slot = saved["slot"]
@@ -548,10 +551,16 @@ async fn login_direct(
                 .filter(|_| saved["username"] == username.trim())
                 .ok_or(ApiError(StatusCode::BAD_REQUEST, "请重新输入密码"))?;
             options["saved_login"] = saved.clone();
-            s.auth
-                .vault
-                .read(slot)
-                .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "无法读取保存的密码，请重新输入"))?
+            let Ok(password) = s.auth.vault.read(slot) else {
+                s.auth
+                    .disable_auto_login(Some(slot))
+                    .map_err(|_| INTERNAL)?;
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "无法读取保存的密码，请重新输入",
+                ));
+            };
+            password
         } else {
             input.password.unwrap_or_default()
         };
@@ -2386,7 +2395,118 @@ mod tests {
             let bytes = std::fs::read(file.path()).unwrap();
             assert!(!String::from_utf8_lossy(&bytes).contains(TEST_PASSWORD.trim()));
         }
+        s.post("/api/auth/logout", 200).await;
+        assert_eq!(s.auth.vault.calls(), 0);
     }
+    #[tokio::test]
+    async fn manual_account_switch_and_logout_never_access_the_vault() {
+        let s = school_server("ok").await;
+        let options = "/api/auth/login/options";
+        assert!(s.post(options, 200).await["username"].is_null());
+        s.auth
+            .db
+            .lock()
+            .unwrap()
+            .set_setting(
+                "profile",
+                &json!({
+                    "owner":"previous", "auto_login":false,
+                    "saved_login":{"username":"other","slot":"old"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(s.post(options, 200).await["username"], "other");
+        s.auth
+            .vault
+            .write("old", Some("previous password"))
+            .unwrap();
+        let before = s.auth.vault.calls();
+        s.write_json(
+            Method::POST,
+            DIRECT,
+            json!({
+                "username":"other", "use_saved":true, "remember_password":false
+            }),
+            400,
+        )
+        .await;
+        assert_eq!(s.auth.vault.calls(), before);
+        assert_eq!(direct(&s, &Value::Null, "").await["status"], "ok");
+        s.settle().await;
+        s.post("/api/auth/logout", 200).await;
+        assert_eq!(
+            s.post(options, 200).await,
+            json!({"username":null,"auto_login":false})
+        );
+        let restored = AuthManager::restore_from_store(
+            Store::open(&s.dir.path().join("test.sqlite3")).unwrap(),
+            s.secrets.clone(),
+            s.host.clone(),
+            Arc::new(|| Ok(Box::new(Recording::default()))),
+        );
+        assert_eq!(restored.status()["logged_in"], false);
+        assert_eq!(restored.vault.calls(), 0);
+        assert_eq!(s.auth.vault.calls(), before);
+        let result = s
+            .write_json(
+                Method::POST,
+                DIRECT,
+                json!({
+                    "username":"student", "password":TEST_PASSWORD, "remember_password":true
+                }),
+                200,
+            )
+            .await;
+        assert_eq!(result["status"], "ok");
+        s.settle().await;
+        // Save the new password and remove the previous slot only after opt-in.
+        assert_eq!(s.auth.vault.calls(), before + 2);
+        assert!(s.auth.vault.read("old").is_err());
+    }
+
+    #[tokio::test]
+    async fn vault_failures_disable_automatic_login_and_allow_manual_login() {
+        let s = school_server("ok").await;
+        let options = "/api/auth/login/options";
+        s.auth
+            .db
+            .lock()
+            .unwrap()
+            .set_setting(
+                "profile",
+                &json!({
+                    "owner":"previous", "auto_login":true,
+                    "saved_login":{"username":"student","slot":"missing"}
+                }),
+            )
+            .unwrap();
+        let error = s
+            .write_json(
+                Method::POST,
+                DIRECT,
+                json!({
+                    "username":"student","remember_password":true,"use_saved":true,"auto_login":true
+                }),
+                400,
+            )
+            .await;
+        assert_eq!(error["detail"], "无法读取保存的密码，请重新输入");
+        assert_eq!(s.post(options, 200).await["auto_login"], false);
+        s.auth.vault.deny_writes.store(true, Ordering::SeqCst);
+        s.post("/api/auth/login/forget", 500).await;
+        assert_eq!(s.post(options, 200).await["username"], "student");
+        let result = s.write_json(Method::POST, DIRECT, json!({
+            "username":"student","password":TEST_PASSWORD,"remember_password":true,"auto_login":true
+        }), 200).await;
+        assert_eq!(result["status"], "ok");
+        assert!(result["warning"].is_string());
+        s.settle().await;
+        assert_eq!(
+            s.post(options, 200).await,
+            json!({"username":null,"auto_login":false})
+        );
+    }
+
     #[tokio::test]
     async fn remembered_login_is_account_bound_and_logout_disables_auto_login() {
         let s = school_server("ok").await;
@@ -2426,7 +2546,7 @@ mod tests {
         s.write_json(
             Method::POST,
             DIRECT,
-            json!({"username":"other","use_saved":true}),
+            json!({"username":"other","use_saved":true,"remember_password":true}),
             400,
         )
         .await;

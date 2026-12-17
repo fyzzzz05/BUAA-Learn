@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState, type FormEvent} from 'react'
 import {AlertCircle, Eye, EyeOff, RefreshCw} from 'lucide-react'
 import {Checkbox} from '@/shared/ui/checkbox'
-import {api} from '@/app/api'
+import {api, ApiError} from '@/app/api'
 import {useApp} from '@/app/store'
 import type {DirectLoginPrepareResponse, DirectLoginResponse} from '@/app/types'
 
@@ -105,7 +105,7 @@ export function LoginForm({
 
   const changeRemember = async (checked: boolean) => {
     setAutoPending(false)
-    if (!checked && savedUser) {
+    if (!checked && savedUser && savedUser === username.trim()) {
       setLoadingOptions(true)
       try {
         await api('/auth/login/forget', {method: 'POST'})
@@ -203,6 +203,10 @@ export function LoginForm({
         }
         setError(res.error || '学号或密码错误，请重试')
       } catch (err) {
+        if (useSaved && err instanceof ApiError && err.status === 400) {
+          setUseSaved(false)
+          setAutoLogin(false)
+        }
         setError(err instanceof Error ? err.message : '无法连接学校认证服务，请重试')
       } finally {
         setSubmitting(false)

@@ -4,6 +4,10 @@
 pub(crate) struct Vault {
     #[cfg(test)]
     entries: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    #[cfg(test)]
+    calls: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub deny_writes: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(all(
@@ -55,10 +59,18 @@ impl Vault {
 
 #[cfg(test)]
 impl Vault {
+    pub fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
     pub fn read(&self, slot: &str) -> Result<String, ()> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.entries.lock().unwrap().get(slot).cloned().ok_or(())
     }
     pub fn write(&self, slot: &str, password: Option<&str>) -> Result<(), ()> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.deny_writes.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(());
+        }
         let mut entries = self.entries.lock().unwrap();
         if let Some(p) = password {
             entries.insert(slot.into(), p.into());
