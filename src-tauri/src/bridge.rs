@@ -232,6 +232,10 @@ async fn start_with_refinements(
             post(|State(s): State<Shared>, Path(id): Path<String>| queue(s, Work::Course(id))),
         )
         .route(
+            "/api/lessons/{lesson_id}/open",
+            post(|State(s): State<Shared>, Path(id): Path<String>| queue(s, Work::OpenLesson(id))),
+        )
+        .route(
             "/api/lessons/{lesson_id}/materials",
             post(|State(s): State<Shared>, Path(id): Path<String>| queue(s, Work::Materials(id))),
         )
@@ -487,6 +491,23 @@ fn rows(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
+// Use the same teaching calendar as the existing Python and macOS clients.
+// A rolling schedule can begin mid-semester, so its first row isn't week one.
+fn with_teaching_calendar(mut data: Value, semester: &Value) -> Value {
+    if data["start"].is_string() && data["weeks"].is_number() {
+        return data;
+    }
+    let (start, weeks) = match semester["id"].as_str() {
+        Some("2026-20271") => ("2026-09-07", 19),
+        Some("2026-20272") => ("2027-03-01", 18),
+        Some("2026-20273") => ("2027-07-05", 8),
+        _ => return data,
+    };
+    data["start"] = json!(start);
+    data["weeks"] = json!(weeks);
+    data
+}
+
 fn timetable(
     store: &Store,
     owner: &str,
@@ -665,7 +686,7 @@ async fn app_state(State(state): State<Shared>) -> ApiResult {
         courses.sort_by_key(|c| (std::cmp::Reverse(c["recording_count"].as_u64().unwrap_or(0)),
             c["code"].as_str().unwrap_or_default().to_owned()));
         let schedule = store.get(owner, Kind::Meta, "schedule")?.filter(|v| v["rows"].is_array()).unwrap_or_else(|| json!({"rows":[]}));
-        result["timetable"] = timetable(store, owner, &semester, &schedule)?;
+        result["timetable"] = with_teaching_calendar(timetable(store, owner, &semester, &schedule)?, &semester);
         result["schedule"] = schedule;
         result["semester"] = semester;
         result["courses"] = Value::Array(courses);
@@ -2295,6 +2316,13 @@ mod tests {
                 .into_response()
         };
         match (method, uri.path()) {
+            (Method::GET, "/login") if uri.query() == Some("service=recording") => {
+                assert!(cookies.contains("CASTGC=ok"));
+                redirect(
+                    "https://yjapi.msa.buaa.edu.cn/authorize",
+                    "ticket=ok; Path=/",
+                )
+            }
             (Method::GET, "/login") => {
                 assert!(headers.contains_key(header::USER_AGENT));
                 assert!(headers[header::ACCEPT]
@@ -2387,7 +2415,11 @@ mod tests {
                 let content = match path {
                     "/spocnewht/component/queryXnxq" => json!([{"xnxq":"term"}]),
                     "/spocnewht/jxkj/queryKclb" => {
-                        json!([{"kcid":"a","kcmc":"甲","juese":"3"},{"kcid":"b","kcmc":"乙","juese":"3"}])
+                        if mode == "later_course" {
+                            json!([{"kcid":"a","kcmc":"甲","juese":"3"}])
+                        } else {
+                            json!([{"kcid":"a","kcmc":"甲","juese":"3"},{"kcid":"b","kcmc":"乙","juese":"3"}])
+                        }
                     }
                     "/spocnewht/jxkj/queryRlData" => json!([]),
                     "/spocnewht/kc/queryYhSflx" => json!("2"),
@@ -2409,10 +2441,25 @@ mod tests {
                 if query.contains("bind_id=1") || mode == "no_recording" {
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
+                if matches!(mode, "classroom" | "later_course") {
+                    return redirect("https://classroom.msa.buaa.edu.cn/coursedetail?course_id=r&tenant_code=21&sign=a%2Bb",
+                        "flow=ok; Domain=.msa.buaa.edu.cn; Secure; Path=/");
+                }
                 redirect(
                     "http://yjapi.msa.buaa.edu.cn/authorize",
                     "flow=ok; Domain=.msa.buaa.edu.cn; Secure; Path=/",
                 )
+            }
+            (Method::GET, "/coursedetail") => "<html>classroom</html>".into_response(),
+            (Method::GET, "/casapi/index.php") => {
+                assert!(!cookies.contains("CASTGC"));
+                let params = url::form_urlencoded::parse(uri.query().unwrap().as_bytes())
+                    .collect::<HashMap<_, _>>();
+                assert_eq!(params["r"], "auth/login");
+                assert_eq!(params["auType"], "cmc");
+                assert_eq!(params["tenant_code"], "21");
+                assert_eq!(params["forward"],"https://classroom.msa.buaa.edu.cn/coursedetail?course_id=r&tenant_code=21&sign=a%2Bb");
+                redirect("/login?service=recording", "sid=rec; Path=/")
             }
             (Method::GET, "/authorize") => {
                 assert!(cookies.contains("flow=ok"));
@@ -2424,6 +2471,51 @@ mod tests {
 
     async fn direct(s: &Server, id: &Value, captcha: &str) -> Value {
         s.write_json(Method::POST,DIRECT,json!({"username":" student ","password":TEST_PASSWORD,"challenge_id":id,"captcha":captcha}),200).await
+    }
+
+    #[test]
+    fn teaching_week_uses_calendar_not_first_cached_lesson() {
+        let known = json!({"id":"2026-20271"});
+        let term = with_teaching_calendar(json!({"rows":[]}), &known);
+        assert_eq!(term["start"], "2026-09-07");
+        assert_eq!(term["weeks"], 19);
+        assert!(with_teaching_calendar(json!({}), &json!({"id":"unknown"}))["start"].is_null());
+    }
+
+    #[tokio::test]
+    async fn password_login_follows_classroom_cas_and_recovers_on_course_entry() {
+        for mode in ["classroom", "later_course"] {
+            let s = school_server(mode).await;
+            let result = direct(&s, &Value::Null, "").await;
+            assert_eq!(result["auth"]["recording_authorized"], mode == "classroom");
+            s.settle().await;
+            let owner = derive_owner_id("abc");
+            if mode == "later_course" {
+                s.auth
+                    .db
+                    .lock()
+                    .unwrap()
+                    .put(
+                        &owner,
+                        Kind::Course,
+                        "b",
+                        &json!({"id":"b","name":"乙","semester":"term"}),
+                    )
+                    .unwrap();
+            }
+            let state = s.job("/api/courses/b/sync", "completed").await;
+            assert_eq!(state["auth"]["recording_authorized"], true);
+            assert_eq!(s.get("/api/courses/b").await["lessons"][0]["id"], "1");
+            assert_eq!(
+                s.secrets
+                    .load(&owner)
+                    .unwrap()
+                    .unwrap()
+                    .recording
+                    .as_deref(),
+                Some("rec")
+            );
+        }
     }
 
     #[tokio::test]
@@ -2737,6 +2829,24 @@ mod tests {
             role: "01".into(),
         }
     }
+    #[tokio::test]
+    async fn opening_a_lesson_fetches_once_without_model_refinement() {
+        let s = Server::start(false).await;
+        s.connect("abc").await;
+        s.job("/api/courses/c/sync", "completed").await;
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        *s.auth.material_events.lock().unwrap() = Some(tx);
+        for _ in 0..2 {
+            s.job("/api/lessons/1/open", "completed").await;
+            assert_eq!(
+                s.get("/api/lessons/1").await["lesson"]["has_materials"],
+                true
+            );
+        }
+        assert_eq!(s.school.1.lock().unwrap().as_slice(), ["1"]);
+        assert!(events.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn login_restore_sync_and_materials() {
         let s = Server::start(false).await;
