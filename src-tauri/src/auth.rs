@@ -1,5 +1,5 @@
 use crate::{
-    cas_login::{CookieJar, Endpoints},
+    cas_login::{CookieJar, Endpoints, PendingRecording},
     secrets::{SecretStore, StoredCredentials},
     sso::*,
     transport::SchoolTransport,
@@ -65,12 +65,14 @@ struct State {
     name: String,
     active: Option<Arc<Active>>,
     recording: bool,
+    pending_recording: Option<PendingRecording>,
     pending: Option<String>,
     claimed: bool,
     saved: Option<Value>,
 }
 impl State {
     fn connect(&mut self, s: Session) {
+        self.pending_recording = None;
         self.recording = s.credentials()["recording"].is_string();
         self.saved = Some(s.credentials());
         self.active = Some(Arc::new(Active {
@@ -84,7 +86,7 @@ impl State {
         self.message = if self.recording {
             "已连接教学空间与录播系统"
         } else {
-            "已连接教学空间；录播授权未完成，请重新登录重试"
+            "已连接教学空间，打开课程时将尝试连接录播系统"
         };
     }
     fn fail(&mut self, msg: &'static str) {
@@ -136,6 +138,7 @@ pub enum Work {
     Sync,
     Course(String),
     Materials(String),
+    OpenLesson(String),
 }
 pub struct AuthManager {
     state: Mutex<State>,
@@ -161,6 +164,7 @@ impl AuthManager {
             name: field(&p, "name").into(),
             active: None,
             recording: false,
+            pending_recording: None,
             pending: None,
             claimed: false,
             saved: None,
@@ -218,6 +222,7 @@ impl AuthManager {
             s.phase = AuthState::Waiting;
             s.message = "请在登录窗口完成北航统一身份认证";
             s.active = None;
+            s.pending_recording = None;
             s.saved = None;
             s.recording = false;
         }
@@ -269,6 +274,7 @@ impl AuthManager {
             let mut s = self.state.lock().unwrap();
             s.pending = None;
             s.active = None;
+            s.pending_recording = None;
             s.saved = None;
             s.recording = false;
             s.phase = AuthState::Offline;
@@ -390,8 +396,8 @@ impl AuthManager {
                 let Ok(entry) = build_recording_entry_url(&sig) else {
                     continue;
                 };
-                if let Some(token) = endpoints.recording_token(jar, entry) {
-                    session.set_recording_token(token).map_err(message)?;
+                if let Some(grant) = endpoints.recording_grant(jar, entry) {
+                    session.set_recording_token(grant.token).map_err(message)?;
                     break;
                 }
             }
@@ -400,6 +406,9 @@ impl AuthManager {
             let mut s = self.state.lock().unwrap();
             let pending = s.pending.is_some();
             self.commit_login(&mut s, owner, p.name, session, Some(options))?;
+            if !s.recording {
+                s.pending_recording = Some(PendingRecording::new(endpoints, jar));
+            }
             pending
         };
         if close {
@@ -502,7 +511,7 @@ impl AuthManager {
             if matches!(&work, Work::Batch(_,_,_,owner) if owner!=&a.owner) {
                 return Err("账户已切换，请重试");
             }
-            if !matches!(work, Work::Sync | Work::Timetable) && !s.recording {
+            if !matches!(work, Work::Sync | Work::Timetable | Work::Course(_)) && !s.recording {
                 return Err(if s.message == RECORDING {
                     RECORDING
                 } else {
@@ -517,23 +526,28 @@ impl AuthManager {
             Work::Timetable => ("timetable-sync", ""),
             Work::Batch(c, ..) => ("batch-fetch", c.as_str()),
             Work::Course(c) => ("course-sync", c.as_str()),
-            Work::Materials(l) => ("materials", l.as_str()),
+            Work::Materials(l) | Work::OpenLesson(l) => ("materials", l.as_str()),
         };
         let now = chrono::Utc::now();
         let job = json!({"id":id,"created_at":now,"updated_at":now,"kind":kind,"target":target,"status":"queued","message":"等待同步"});
         let mut db = self.db.lock().unwrap();
-        if kind == "batch-fetch"
-            && db
+        if matches!(kind, "course-sync" | "materials" | "batch-fetch") {
+            if let Some(job) = db
                 .list(&active.owner, Kind::Job)
                 .map_err(|_| "无法读取任务")?
-                .iter()
-                .any(|j| {
+                .into_iter()
+                .find(|j| {
                     j["target"] == target
-                        && j["kind"] == "batch-fetch"
+                        && j["kind"] == kind
                         && matches!(field(j, "status"), "queued" | "running")
                 })
-        {
-            return Err("课程正在获取中");
+            {
+                return if kind == "batch-fetch" {
+                    Err("课程正在获取中")
+                } else {
+                    Ok(job)
+                };
+            }
         }
         db.put(&active.owner, Kind::Job, &id, &job)
             .map_err(|_| "无法保存同步任务")?;
@@ -600,6 +614,7 @@ impl AuthManager {
             match e {
                 Error::LoginRequired => {
                     s.active = None;
+                    s.pending_recording = None;
                     s.saved = None;
                     s.recording = false;
                     if self.secrets.clear(&a.owner).is_err() {
@@ -616,12 +631,13 @@ impl AuthManager {
             s.fail(message(e));
         }
         if s.active.is_some() {
+            s.recording = session.credentials()["recording"].is_string();
             self.persist_rotation(&mut s, a, session)?;
         }
         if failed {
             return Err(s.message);
         }
-        if s.message != RECORDING {
+        if s.recording || s.message != RECORDING {
             s.connected();
         }
         Ok(())
@@ -656,6 +672,7 @@ impl AuthManager {
         let o = &a.owner;
         let invalid = |_| Error::InvalidResponse;
         let now = chrono::Utc::now();
+        let opening_lesson = matches!(w, Work::OpenLesson(_));
         let records = match w {
             Work::Batch(id, b, root, _) => return self.batch(a, s, &id, b, root),
             Work::Timetable => {
@@ -710,9 +727,35 @@ impl AuthManager {
                     .ok_or(Error::InvalidResponse)?;
                 let sig = s.recording_signature(&id, field(&c, "task_id"))?;
                 self.checkpoint(a, s)?;
-                let rid = (self.factory)()?.recording_id(
-                    build_recording_entry_url(&sig).map_err(|_| Error::InvalidResponse)?,
-                )?;
+                let entry = build_recording_entry_url(&sig).map_err(|_| Error::InvalidResponse)?;
+                // The first courses seen at sign-in may have no recording entry.
+                // Retry with the selected course without holding the state lock over I/O.
+                let resolved = if !s.credentials()["recording"].is_string() {
+                    let mut pending = {
+                        let mut state = self.state.lock().unwrap();
+                        if !state.current(a) {
+                            return Err(Error::LoginRequired);
+                        }
+                        state.pending_recording.take().ok_or(Error::RecordingAuth)?
+                    };
+                    let grant = pending.authorize(entry.clone());
+                    let mut state = self.state.lock().unwrap();
+                    if !state.current(a) {
+                        return Err(Error::LoginRequired);
+                    }
+                    let Some(grant) = grant else {
+                        state.pending_recording = Some(pending);
+                        return Err(Error::RecordingAuth);
+                    };
+                    s.set_recording_token(grant.token)?;
+                    grant.course_id
+                } else {
+                    None
+                };
+                let rid = match resolved {
+                    Some(id) => id,
+                    None => (self.factory)()?.recording_id(entry)?,
+                };
                 let lessons = s.catalogue(&rid)?;
                 let mut records = vec![
                     json!({"kind":"course","id":id,"body":{"recording_id":rid,"recording_count":lessons.iter().filter(|l|l.has_recording).count(),"lesson_count":lessons.len(),"synced_at":now}}),
@@ -724,7 +767,9 @@ impl AuthManager {
                     if l.recording_course_id.is_empty() {
                         body["recording_course_id"] = json!(rid);
                     }
-                    if let Some(t) = chrono::DateTime::from_timestamp(l.start_at, 0) {
+                    if let Some(t) =
+                        chrono::DateTime::from_timestamp(l.start_at, 0).filter(|_| l.start_at > 0)
+                    {
                         body["date"] = json!(t
                             .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap())
                             .to_rfc3339())
@@ -733,7 +778,18 @@ impl AuthManager {
                 }
                 records
             }
-            Work::Materials(id) => {
+            Work::Materials(id) | Work::OpenLesson(id) => {
+                if opening_lesson
+                    && self
+                        .db
+                        .lock()
+                        .unwrap()
+                        .get(o, Kind::Material, &id)
+                        .map_err(invalid)?
+                        .is_some()
+                {
+                    return Ok(());
+                }
                 let l = self
                     .db
                     .lock()
@@ -758,6 +814,10 @@ impl AuthManager {
                     .unwrap()
                     .save_materials(o, course, &id, &m)
                     .map_err(invalid)?;
+                // Selecting a lesson must never opt the student into model calls.
+                if opening_lesson {
+                    return Ok(());
+                }
                 // Batch workers use this same path. Never wait for a model or runtime here.
                 if let Ok(events) = self.material_events.lock() {
                     if let Some(sender) = events.as_ref() {
