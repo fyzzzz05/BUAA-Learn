@@ -15,7 +15,7 @@ fn configure_loopback(project: &Path) -> io::Result<()> {
     const CONFIG: &str = r#"<network-security-config>
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">
-        <domain>127.0.0.1</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
     </domain-config>
 </network-security-config>
 "#;
