@@ -174,6 +174,9 @@ async fn start_with_refinements(
             axum::routing::delete(search_service::remove),
         )
         .route("/api/desktop/health", get(health))
+        .route("/api/app/info", get(app_info))
+        .route("/api/app/check-update", post(check_update))
+        .route("/api/app/open-data-dir", post(open_data_dir))
         .route("/api/state", get(app_state))
         .route(
             "/api/timetable/sync",
@@ -365,6 +368,38 @@ async fn static_file(State(state): State<Shared>, uri: Uri) -> Result<Response, 
     };
     let mime = mime_guess::from_path(name).first_or_octet_stream();
     Ok(([(header::CONTENT_TYPE, mime.to_string())], bytes).into_response())
+}
+
+async fn app_info() -> Json<Value> {
+    Json(json!({
+        "version":env!("CARGO_PKG_VERSION"), "runtime":"tauri",
+        "platform":std::env::consts::OS, "arch":crate::updates::arch(),
+        "can_open_data_dir":cfg!(desktop)
+    }))
+}
+
+async fn check_update() -> ApiResult {
+    crate::updates::check()
+        .await
+        .map(Json)
+        .map_err(|msg| ApiError(StatusCode::BAD_GATEWAY, msg))
+}
+
+async fn open_data_dir(State(state): State<Shared>) -> ApiResult {
+    if !cfg!(desktop) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "移动端不支持打开数据目录",
+        ));
+    }
+    // Only the canonical directory captured at startup. Never accept a client path.
+    let root = &state.data_directory;
+    if !root.is_dir() || fs::canonicalize(root).await.map_err(|_| INTERNAL)? != *root {
+        return Err(INTERNAL);
+    }
+    tauri_plugin_opener::open_path(root, None::<&str>)
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "无法打开数据目录"))?;
+    Ok(Json(json!({"ok":true})))
 }
 
 async fn health(State(state): State<Shared>) -> Json<Value> {
@@ -2079,6 +2114,31 @@ mod tests {
         );
         assert!(!md.contains("课程变动：明天停课"));
     }
+    #[tokio::test]
+    async fn app_routes_require_local_auth_and_writes_require_local_header() {
+        let s = Server::start(false).await;
+        for (method, path) in [
+            (Method::GET, "/api/app/info"),
+            (Method::POST, "/api/app/check-update"),
+            (Method::POST, "/api/app/open-data-dir"),
+        ] {
+            let request = s
+                .client
+                .request(method.clone(), s.url(path))
+                .header("x-buaa-local", "1");
+            assert_eq!(request.send().await.unwrap().status(), 403);
+            if method == Method::POST {
+                assert_eq!(s.request(method, path).send().await.unwrap().status(), 403);
+            }
+        }
+        let info = s.get("/api/app/info").await;
+        assert_eq!(
+            info,
+            json!({"version":env!("CARGO_PKG_VERSION"),"runtime":"tauri",
+            "platform":std::env::consts::OS,"arch":crate::updates::arch(),"can_open_data_dir":cfg!(desktop)})
+        );
+    }
+
     #[tokio::test]
     async fn account_state_and_lesson_materials_round_trip() {
         let s = Server::start(true).await;

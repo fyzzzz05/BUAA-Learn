@@ -32,6 +32,9 @@ base64 = "0.22"
 cookie = "0.18"
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 tempfile = "3"
+tauri-plugin-opener = "2"
+quick-xml = { version = "0.42", features = ["serialize"] }
+semver = "1"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

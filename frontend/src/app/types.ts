@@ -1,3 +1,21 @@
+export interface AppInfo {
+  version: string
+  runtime: 'tauri'
+  platform: string
+  arch: string
+  can_open_data_dir: boolean
+}
+
+export interface AppUpdate {
+  current_version: string
+  update_available: boolean
+  latest_version: string | null
+  release_url: string
+  download_url: string | null
+  asset_name: string | null
+  notes: string
+}
+
 export interface AuthProfile {
   owner?: string
   name?: string
