@@ -3,163 +3,128 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="BUAA Learn 是专为北航学生打造的本地优先跨端学习空间（macOS / Windows / Android）：应用内直连统一认证，免 API Key 一键导出 AI 资料包与智学北航概要，搭配三区块今日行动台与带出处核对的学习助手。">
-  <meta name="theme-color" content="#0A1526">
-  <title>BUAA Learn | 面向北航学生的本地课堂学习工作台</title>
+  <meta name="description" content="BUAA Learn 是面向北航学生的本地学习助手：同步课表、沉淀带时间戳的课堂笔记、提供带出处的课程问答，一个应用里完成复习与归档。">
+  <meta name="theme-color" content="#FAF9F6">
+  <title>BUAA Learn｜面向北航学生的本地课堂学习空间</title>
   <link rel="icon" type="image/svg+xml" href="images/icon.svg">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=v040-1">
-  <script type="module" src="demo.js?v=v040-1"></script>
+  <link rel="stylesheet" href="style.css?v=academic-2-040">
+  <script type="module" src="demo.js?v=academic-2-040"></script>
 </head>
 <body>
-  <a class="skip-link" href="#workbench">跳到工作台演示</a>
+  <a class="skip-link" href="#main">跳到主要内容</a>
 
-  <!-- Scroll-revealed minimal corner header (hidden & inert at p = 0) -->
-  <header class="site-header" id="site-header" inert>
-    <div class="header-inner">
-      <a class="brand" href="#top" id="brand-top-link" aria-label="BUAA Learn 返回顶部">
-        <img class="brand-icon" src="images/icon.svg" alt="" width="28" height="28">
-        <span class="brand-wordmark">BUAA Learn</span>
+  <!-- ═══ Header ═══ -->
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="./" aria-label="BUAA Learn 首页">
+        <img class="brand-icon" src="images/icon.svg" alt="" width="30" height="30">
+        <span class="brand-wordmark">
+          <span class="brand-buaa">BUAA</span><span class="brand-learn">Learn</span>
+        </span>
       </a>
+
+      <nav class="site-nav" aria-label="主导航">
+        <a href="#demo">互动演示</a>
+        <a href="#features">核心能力</a>
+        <a href="#screenshots">真实界面</a>
+        <a href="#start">快速上手</a>
+      </nav>
+
       <div class="header-actions">
-        <a class="header-link" href="#workbench">体验工作台</a>
-        <a class="header-cta" href="#download">免费下载</a>
+        <a class="icon-link" href="https://github.com/fyzzzz05/BUAA-Learn" target="_blank" rel="noreferrer" aria-label="访问 GitHub 仓库">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+        <a class="btn btn-primary btn-sm" href="#download">下载应用</a>
       </div>
     </div>
   </header>
 
-  <main id="top">
-    <!-- ═══ Act I: 2.5D Multi-Plane Scroll Parallax Stage ═══ -->
-    <section class="parallax-track" id="parallax-track" aria-label="BUAA Learn 视觉开场">
-      <div class="parallax-stage" id="parallax-stage">
-        <div class="stage-canvas" id="stage-canvas">
-          <!-- Scene 1: Blue-Hour Campus Dusk -->
-          <img
-            class="layer layer-s1-scene"
-            id="layer-s1-scene"
-            src="images/parallax/s1-scene.webp"
-            alt="暮蓝时分的现代高校玻璃自习大厅与远景校园灯火"
-            width="2560"
-            height="1440"
-            fetchpriority="high"
-          >
-
-          <!-- Z-Sandwiched Monumental Title (between z-scene and z-mid) -->
-          <div class="cover-title-layer" id="cover-title-layer">
-            <h1 class="cover-wordmark">BUAA Learn</h1>
+  <main id="main" tabindex="-1">
+    <!-- ═══ Hero ═══ -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-paper-bg" aria-hidden="true"></div>
+      <div class="shell hero-inner">
+        <div class="hero-copy">
+          <p class="hero-badge">
+            <span class="badge-dot" aria-hidden="true"></span>
+            本地优先 · 面向北航学生的学习助手
+          </p>
+          <h1 id="hero-title">把课堂回放，<br>变成跟得上复习节奏的<span class="accent-underline">学习空间</span></h1>
+          <p class="hero-lead">同步学校课表，按讲授顺序沉淀课堂时间轴，用课堂原文与课件出处回答复习问题。一节课的准备、回顾与归档，都在本地完成。</p>
+          <div class="hero-cta">
+            <a class="btn btn-primary btn-lg" href="#download" id="hero-download-btn">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>
+              </svg>
+              <span>下载应用</span>
+              <span class="btn-meta">v0.4.0</span>
+            </a>
+            <a class="btn btn-secondary btn-lg" href="#demo">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="6 4 20 12 6 20 6 4"/>
+              </svg>
+              <span>体验互动工作台</span>
+            </a>
           </div>
-
-          <!-- Scene 1 Midground: Walnut Study Desk, Open Notebook & Architectural Lamp -->
-          <img
-            class="layer layer-s1-mid"
-            id="layer-s1-mid"
-            src="images/parallax/s1-mid.webp"
-            alt=""
-            width="2560"
-            height="1440"
-            aria-hidden="true"
-          >
-
-          <!-- Scene 1 Near-Lens Framing: Left & Right Window Mullions -->
-          <img
-            class="layer layer-s1-near-left"
-            id="layer-s1-near-left"
-            src="images/parallax/s1-near-left.webp"
-            alt=""
-            width="2560"
-            height="1440"
-            aria-hidden="true"
-          >
-          <img
-            class="layer layer-s1-near-right"
-            id="layer-s1-near-right"
-            src="images/parallax/s1-near-right.webp"
-            alt=""
-            width="2560"
-            height="1440"
-            aria-hidden="true"
-          >
-
-          <!-- Scene 1 Foreground Copy & Single Primary Action -->
-          <div class="cover-copy" id="cover-copy">
-            <p class="cover-lead">专为北航学生打造的本地跨端学习空间。免 API Key 导出 AI 资料包、直出智学概要与带出处核对原话，覆盖 macOS、Windows 与 Android。</p>
-            <a class="cover-cta" href="#download">免费下载</a>
-          </div>
-
-          <!-- Scene 2: Architectural Dawn Portal & Product 2.5D Reveal -->
-          <div class="s2-layer" id="s2-layer">
-            <img
-              class="layer layer-s2-scene"
-              id="layer-s2-scene"
-              src="images/parallax/s2-scene.webp"
-              alt="晨光微亮的自习长廊过渡空间"
-              width="2560"
-              height="1440"
-            >
-
-            <div class="s2-showcase" id="s2-showcase">
-              <div class="s2-heading">
-                <h2>一门课的脉络，一屏看清</h2>
-                <p>零费用直出智学北航课堂概要，回放、时间轴笔记与作业都在本机。</p>
-              </div>
-
-              <div class="s2-frame-perspective" id="s2-frame-perspective">
-                <figure class="s2-app-frame">
-                  <div class="s2-screen-stack">
-                    <img
-                      class="s2-screen is-active"
-                      data-s2-shot="0"
-                      src="images/hero-overview.png?v=v040-1"
-                      alt="BUAA Learn 课程表主界面"
-                      width="1272"
-                      height="909"
-                    >
-                    <img
-                      class="s2-screen"
-                      data-s2-shot="1"
-                      src="images/lesson-notes.png?v=v040-1"
-                      alt="BUAA Learn 三栏课次时间轴工作台"
-                      width="1272"
-                      height="909"
-                    >
-                    <img
-                      class="s2-screen"
-                      data-s2-shot="2"
-                      src="images/lesson-assistant.png?v=v040-1"
-                      alt="BUAA Learn 带出处核对抽屉的学习助手"
-                      width="1272"
-                      height="909"
-                    >
-                  </div>
-                  <figcaption class="s2-caption" id="s2-caption">同步周视图课表</figcaption>
-                </figure>
-              </div>
-            </div>
-
-            <div class="s2-paper-bridge" id="s2-paper-bridge" aria-hidden="true"></div>
-          </div>
+          <ul class="hero-facts" aria-label="核心特性概要">
+            <li>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10"/><path d="M7 12h6"/></svg>
+              <span>macOS、Windows 与 Android</span>
+            </li>
+            <li>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
+              <span>笔记与索引全本地存储</span>
+            </li>
+            <li>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+              <span>MIT 协议开源免费</span>
+            </li>
+          </ul>
         </div>
+
+        <figure class="hero-frame">
+          <div class="window-chrome" aria-hidden="true">
+            <div class="window-dots">
+              <span></span><span></span><span></span>
+            </div>
+            <div class="window-title">BUAA Learn — 课程表 · 第 12 周</div>
+            <div class="window-status"><i class="status-dot"></i> 已同步本地课表</div>
+          </div>
+          <div class="window-viewport">
+            <img
+              src="images/hero-overview.png?v=spa-1"
+              alt="BUAA Learn 桌面端课程表界面，按周展示已同步的多门北航课程，支持点击进入任意课次查看回放、笔记与作业"
+              width="1272"
+              height="909"
+              fetchpriority="high"
+            >
+          </div>
+          <figcaption class="sr-only">BUAA Learn 桌面应用主界面：同步的周视图课程表与侧边学习导航</figcaption>
+        </figure>
       </div>
     </section>
 
-    <!-- ═══ Act II: Interactive Local Academic Workbench (#FAF9F6) ═══ -->
-    <section id="workbench" class="paper-section workbench-section" aria-labelledby="workbench-title">
+    <!-- ═══ Interactive Workbench Demo ═══ -->
+    <section id="demo" class="section demo-section" aria-labelledby="demo-title">
       <div class="shell">
         <div class="section-head">
-          <h2 id="workbench-title">在一页工作台里，看概要、查时间轴、核对原话</h2>
-          <p class="section-lead">点选下方课程模块，真实体验智学北航原生概要、本地精编时间轴与带出处问答。</p>
+          <p class="section-eyebrow">交互式演示</p>
+          <h2 id="demo-title">在一页工作台里，查时间轴、核对出处、勾掉作业</h2>
+          <p class="section-sub">点击下方示例工作台中的章节、引用徽章或待办项，体验真实复习动线。</p>
         </div>
 
         <div class="workbench" role="region" aria-label="BUAA Learn 课次工作台互动演示">
-          <aside class="wb-sidebar" aria-label="演示模块切换">
+          <!-- Mini App Sidebar -->
+          <aside class="wb-sidebar" aria-label="演示视图切换">
             <div class="wb-brand">
               <img src="images/icon.svg" alt="" width="22" height="22">
-              <span>BUAA Learn</span>
+              <span><strong>BUAA</strong> <em>Learn</em></span>
             </div>
 
-            <div class="wb-nav-group" role="tablist" aria-label="工作台视图" aria-orientation="vertical">
+            <div class="wb-nav-group" role="tablist" aria-label="工作台模块" aria-orientation="vertical">
               <button
                 type="button"
                 class="wb-nav-item"
@@ -183,7 +148,8 @@
                 data-wb-tab="qa"
               >
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                <span>学习助手</span>
+                <span>课程问答</span>
+                <span class="wb-pill">带出处</span>
               </button>
 
               <button
@@ -201,214 +167,309 @@
               </button>
             </div>
 
-            <div class="wb-course-info">
+            <div class="wb-course-card">
+              <span class="wb-course-label">当前示例课程</span>
               <strong>深度学习与智能视觉感知</strong>
-              <span>第 10 周周二 · 第 6,7 节</span>
-              <span>字幕 2,045 条 · 课件 42 页</span>
+              <span class="wb-course-meta">第 10 周周二 · 第 6,7 节</span>
+              <div class="wb-material-pills">
+                <span>字幕 2,045 条</span>
+                <span>课件 42 页</span>
+              </div>
             </div>
           </aside>
 
+          <!-- Main Interactive Stage -->
           <div class="wb-main">
-            <!-- Panel 1: Dual-Source Timeline -->
+            <!-- Panel 1: Timeline -->
             <div class="wb-panel" id="panel-timeline" role="tabpanel" aria-labelledby="tab-timeline">
               <div class="wb-panel-header">
-                <h3>第 10 周 · 图像理解与视觉 Transformer</h3>
-                <div class="segmented" role="tablist" aria-label="笔记来源切换">
-                  <button type="button" role="tab" aria-selected="true" class="seg-btn is-active" data-note-source="zhixue">智学北航概要</button>
-                  <button type="button" role="tab" aria-selected="false" class="seg-btn" data-note-source="local">本地精编时间轴</button>
+                <div>
+                  <span class="wb-kicker">按讲授顺序整理</span>
+                  <h3>第 10 周 · 图像理解与视觉 Transformer</h3>
+                </div>
+                <div class="wb-player-controls">
+                  <button type="button" class="wb-play-btn" id="tl-play-btn" aria-label="自动播放时间轴演示">
+                    <svg class="icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                    <svg class="icon-pause" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                    <span id="tl-play-label">演播</span>
+                  </button>
+                  <span class="wb-clock" id="tl-clock">00:12:56</span>
                 </div>
               </div>
 
-              <!-- Source A: Zero-cost Zhixue Brief -->
-              <div id="tl-zhixue-view" class="zhixue-view">
-                <div class="trust-bar is-zhixue">
-                  <span>零模型费用 · 打开即看智学北航原生智能摘要与章节</span>
+              <!-- Scrubbable timeline bar -->
+              <div class="tl-scrubber" role="group" aria-label="课堂时间轴进度">
+                <div class="tl-track" id="tl-track">
+                  <div class="tl-progress" id="tl-progress" style="width: 44%"></div>
                 </div>
-                <div class="zhixue-brief-block">
-                  <h4>全文精要</h4>
-                  <p>本讲从图像分类、目标检测与语义分割的空间定位粒度演进讲起，重点展开图文对比学习跨模态语义对齐，以及 Vision Transformer 通过 16x16 Patch 与自注意力直接建立全局依赖的核心思路，最后明确了作业提交平台与期末考察安排。</p>
-                  <p class="zhixue-keywords">关键词: 图像分类, 语义分割, 图文对比学习, Vision Transformer, ASGrid</p>
-                </div>
-                <ol class="zhixue-chapters" id="zhixue-chapters" aria-label="智学北航原生章节"></ol>
+                <div class="tl-markers" id="tl-markers"></div>
               </div>
 
-              <!-- Source B: Local Curated Timeline -->
-              <div id="tl-local-view" class="local-view" hidden>
-                <div class="tl-controls-row">
-                  <div class="tl-player-controls">
-                    <button type="button" class="wb-play-btn" id="tl-play-btn" aria-pressed="false" aria-label="自动演播时间轴">
-                      <svg class="icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-                      <svg class="icon-pause" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
-                      <span id="tl-play-label">演播</span>
-                    </button>
-                    <span class="wb-clock" id="tl-clock">00:07:34</span>
-                  </div>
-                </div>
-
-                <div class="tl-scrubber" role="group" aria-label="课堂时间轴进度">
-                  <div class="tl-track" id="tl-track">
-                    <div class="tl-progress" id="tl-progress" style="width: 42%"></div>
-                  </div>
-                  <div class="tl-markers" id="tl-markers"></div>
-                </div>
-
-                <ol class="tl-list" id="tl-list" aria-label="本地精编课堂时间轴"></ol>
-              </div>
+              <ol class="tl-list" id="tl-list" aria-label="课堂主题段落">
+                <!-- Hydrated by demo.js -->
+              </ol>
             </div>
 
-            <!-- Panel 2: Course Q&A Assistant -->
+            <!-- Panel 2: Course Q&A -->
             <div class="wb-panel" id="panel-qa" role="tabpanel" aria-labelledby="tab-qa" hidden>
               <div class="wb-panel-header">
-                <h3>学习助手 · 专属课堂语义检索</h3>
-                <div class="segmented" role="group" aria-label="检索范围">
-                  <button type="button" class="seg-btn is-active" data-qa-scope="lesson">本讲</button>
-                  <button type="button" class="seg-btn" data-qa-scope="course">整门课 (8 讲)</button>
+                <div>
+                  <span class="wb-kicker">本地索引检索 · 逐条可核对</span>
+                  <h3>学习助手 · 课程问答</h3>
+                </div>
+                <div class="qa-scope-group" role="group" aria-label="检索范围">
+                  <button type="button" class="scope-btn is-active" data-qa-scope="lesson">本讲</button>
+                  <button type="button" class="scope-btn" data-qa-scope="course">整门课 (8 讲)</button>
                 </div>
               </div>
 
-              <div class="trust-bar">
-                <span>依据课堂原话与课件 OCR · 已覆盖本课 8 讲</span>
+              <div class="qa-prompts" id="qa-prompts" aria-label="示例提问">
+                <!-- Hydrated by demo.js -->
               </div>
 
-              <div class="qa-prompts" id="qa-prompts" aria-label="示例提问"></div>
-              <div class="qa-thread" id="qa-thread" aria-live="polite"></div>
+              <div class="qa-thread" id="qa-thread" aria-live="polite">
+                <!-- Hydrated by demo.js -->
+              </div>
             </div>
 
-            <!-- Panel 3: Assignments & Deadlines -->
+            <!-- Panel 3: Assignments & Todos -->
             <div class="wb-panel" id="panel-tasks" role="tabpanel" aria-labelledby="tab-tasks" hidden>
               <div class="wb-panel-header">
-                <h3>本节作业与重要事项</h3>
+                <div>
+                  <span class="wb-kicker">自动从课堂语音中提取</span>
+                  <h3>本节作业与重要事项</h3>
+                </div>
                 <span class="wb-task-summary" id="wb-task-summary">待完成 3 项</span>
               </div>
 
-              <div class="tasks-columns" id="wb-tasks-list" aria-live="polite"></div>
+              <div class="tasks-columns" id="wb-tasks-list" aria-live="polite">
+                <!-- Hydrated by demo.js -->
+              </div>
             </div>
           </div>
 
+          <!-- Right Evidence / Source Inspector -->
           <aside class="wb-inspector" aria-label="课堂原文与出处核对">
             <div class="inspector-head">
-              <span class="inspector-kind" id="insp-kind">课堂原文</span>
-              <span class="inspector-time" id="insp-time">00:07:34-00:10:20</span>
+              <span class="inspector-badge" id="insp-badge">课堂原文</span>
+              <span class="inspector-time" id="insp-time">00:12:56–00:14:15</span>
             </div>
-            <div class="inspector-body" id="insp-body" aria-live="polite"></div>
+            <div class="inspector-body" id="insp-body" aria-live="polite">
+              <!-- Hydrated by demo.js -->
+            </div>
             <div class="inspector-foot">
-              <span class="inspector-hint" id="insp-hint">点选左侧章节或引用，即时核对课堂原话与课件出处</span>
+              <span class="inspector-hint" id="insp-hint">点击左侧任意时间段或引用徽章核对出处</span>
             </div>
           </aside>
         </div>
       </div>
     </section>
 
-    <!-- ═══ Act III: Asymmetric Editorial Product Showcase & Real Gallery ═══ -->
-    <section id="product" class="paper-section product-section" aria-labelledby="product-title">
+    <!-- ═══ Features Bento Grid ═══ -->
+    <section id="features" class="section features-section" aria-labelledby="features-title">
       <div class="shell">
         <div class="section-head">
-          <h2 id="product-title">为北航课堂而生，不靠通用聊天框硬凑</h2>
-          <p class="section-lead">从课表同步到考前复习，每一步基于本地回放索引与原文证据。</p>
+          <p class="section-eyebrow">核心能力</p>
+          <h2 id="features-title">从同步课表到考前复盘，每一步都可追溯</h2>
         </div>
 
-        <div class="product-split">
-          <div class="product-list" role="tablist" aria-label="选择产品功能界面" aria-orientation="vertical">
-            <button type="button" role="tab" aria-selected="true" class="product-item is-active" data-shot="timetable">
-              <strong>今日行动台与课程表</strong>
-              <span>汇总今日课程、待办与待核对线索，按周同步教务课表，点击直达对应回放与时间轴。</span>
-            </button>
-            <button type="button" role="tab" aria-selected="false" class="product-item" data-shot="notes">
-              <strong>免 API Key 资料包与双来源笔记</strong>
-              <span>去重课件 PDF、原始字幕与智学北航摘要一键导出，同时支持课内双来源阅读与原话核对。</span>
-            </button>
-            <button type="button" role="tab" aria-selected="false" class="product-item" data-shot="assistant">
-              <strong>原生 Rust 学习助手与交互卡片</strong>
-              <span>支持直连兼容模型，内置 6 个本地只读工具与 FTS5 检索，输出 7 类可追溯结构化卡片与出处抽屉。</span>
-            </button>
-            <button type="button" role="tab" aria-selected="false" class="product-item" data-shot="findings">
-              <strong>三类课堂线索初筛与可选精修</strong>
-              <span>聚焦作业、考试与课程变动三类线索，零费用本地初筛或按需模型精修，一键转待办或忽略。</span>
-            </button>
-            <button type="button" role="tab" aria-selected="false" class="product-item" data-shot="automations">
-              <strong>自动跟进与原生全屏回放字幕</strong>
-              <span>批量开启课程自动获取与整理，独立回放页支持原生 WebVTT 全屏字幕与无声 PPT 伴音同步。</span>
-            </button>
-          </div>
+        <div class="bento-grid">
+          <article class="bento-card bento-wide reveal">
+            <div class="bento-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            </div>
+            <div class="bento-body">
+              <h3>课表直达每节回放</h3>
+              <p>同步北航课表，按周或按课程切回任意课次。回放状态、课堂字幕、PPT 截图与笔记集中在同一页。</p>
+            </div>
+            <div class="bento-mini-timetable" aria-hidden="true">
+              <span class="tt-chip tt-blue">自动控制原理B · 回放可用</span>
+              <span class="tt-chip tt-purple">深度学习与智能视觉 · 已生成笔记</span>
+              <span class="tt-chip tt-sand">智能车辆运用基础 · 已索引</span>
+            </div>
+          </article>
 
-          <figure class="product-stage reveal">
-            <button type="button" class="gallery-image-btn" id="gallery-zoom-btn" aria-label="放大查看当前应用界面截图">
-              <img
-                id="gallery-img"
-                src="images/hero-overview.png?v=v040-1"
-                alt="BUAA Learn 课程表视图，按周显示已同步的多门北航课程"
-                width="1272"
-                height="909"
-                loading="lazy"
-              >
-            </button>
-            <figcaption class="gallery-caption" id="gallery-caption">
-              按周同步学校课表，支持 Cmd/Ctrl+K 快速跳转，点击课程即可进入课次工作台。
-            </figcaption>
-          </figure>
+          <article class="bento-card reveal">
+            <div class="bento-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1.5" fill="currentColor"/><circle cx="4" cy="12" r="1.5" fill="currentColor"/><circle cx="4" cy="18" r="1.5" fill="currentColor"/></svg>
+            </div>
+            <div class="bento-body">
+              <h3>课堂时间轴笔记</h3>
+              <p>按讲授顺序切分主题段落与起止时间，随时展开知识点、核对原话，或从对应时刻继续看回放。</p>
+            </div>
+          </article>
+
+          <article class="bento-card bento-wide bento-accent reveal">
+            <div class="bento-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/></svg>
+            </div>
+            <div class="bento-body">
+              <h3>带出处的课程问答 <span class="inline-tag">本地索引</span></h3>
+              <p>面向单讲或整门课已索引课次提问。答案直接引用课件页码与字幕时间，点击即可核实原文与对应回放片段。</p>
+            </div>
+            <div class="bento-cite-preview" aria-hidden="true">
+              <span class="mini-cite">课件 P.18</span>
+              <span class="mini-cite">字幕 15:40</span>
+              <span class="mini-cite">第 8 讲 P.24</span>
+            </div>
+          </article>
+
+          <article class="bento-card reveal">
+            <div class="bento-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            </div>
+            <div class="bento-body">
+              <h3>作业与考试汇总</h3>
+              <p>自动识别课上口头布置的作业、平台变更与考核方式，统一收进侧栏按课程勾选跟进。</p>
+            </div>
+          </article>
+
+          <article class="bento-card reveal">
+            <div class="bento-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
+            </div>
+            <div class="bento-body">
+              <h3>多格式离线导出</h3>
+              <p>时间轴笔记导出 Markdown，带时间戳原文导出 TXT，PPT 截图按画面去重后一键导出 PDF。</p>
+            </div>
+            <div class="bento-formats" aria-hidden="true">
+              <code>.md</code>
+              <code>.txt</code>
+              <code>.pdf</code>
+            </div>
+          </article>
+
+          <article class="bento-card bento-wide reveal">
+            <div class="bento-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            </div>
+            <div class="bento-body">
+              <h3>课程自动化整理</h3>
+              <p>为重点课程勾选自动获取与自动笔记，上课次日起每两小时检查新回放，材料就绪自动整理，不必次次手动触发。</p>
+            </div>
+            <div class="bento-auto-preview" aria-hidden="true">
+              <div class="auto-row">
+                <span>自动控制原理B</span>
+                <span class="auto-pill is-on">自动获取 · 自动笔记</span>
+              </div>
+              <div class="auto-row">
+                <span>深度学习与智能视觉感知</span>
+                <span class="auto-pill is-on">自动获取 · 仅留存材料</span>
+              </div>
+            </div>
+          </article>
         </div>
       </div>
     </section>
 
-    <!-- ═══ Act IV: Local-First Architecture & Getting Started ═══ -->
-    <section id="start" class="paper-section start-section" aria-labelledby="start-title">
+    <!-- ═══ Real Screenshots Gallery ═══ -->
+    <section id="screenshots" class="section gallery-section" aria-labelledby="gallery-title">
       <div class="shell">
-        <div class="section-head">
-          <h2 id="start-title">全部跑在本机，几分钟开始用</h2>
+        <div class="section-head section-head-row">
+          <div>
+            <p class="section-eyebrow">真实应用截图</p>
+            <h2 id="gallery-title">所见即所得的清爽界面</h2>
+          </div>
+          <div class="gallery-tabs" role="tablist" aria-label="选择产品界面截图">
+            <button type="button" role="tab" aria-selected="true" class="gallery-tab" data-shot="timetable">课程表</button>
+            <button type="button" role="tab" aria-selected="false" class="gallery-tab" data-shot="notes">分屏时间轴</button>
+            <button type="button" role="tab" aria-selected="false" class="gallery-tab" data-shot="assistant">带出处问答</button>
+            <button type="button" role="tab" aria-selected="false" class="gallery-tab" data-shot="findings">作业与事项</button>
+            <button type="button" role="tab" aria-selected="false" class="gallery-tab" data-shot="automations">课程自动化</button>
+          </div>
         </div>
 
-        <ol class="steps-row">
-          <li class="step-item reveal">
-            <h3>安装原生应用</h3>
-            <p>下载 macOS、Windows 或 Android 原生安装包并启动，Rust 内核轻量化全本机运行。</p>
+        <figure class="gallery-stage reveal">
+          <button type="button" class="gallery-image-btn" id="gallery-zoom-btn" aria-label="放大查看当前界面截图">
+            <img
+              id="gallery-img"
+              src="images/hero-overview.png?v=spa-1"
+              alt="BUAA Learn 课程表视图，显示一周已同步的课程安排"
+              width="1272"
+              height="909"
+              loading="lazy"
+            >
+            <span class="zoom-pill" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+              点击查看大图
+            </span>
+          </button>
+          <figcaption class="gallery-caption" id="gallery-caption">
+            按周同步学校课表，点击任意课程卡片即可查看全部课次回放与材料。
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- ═══ 3-Step Getting Started & Privacy ═══ -->
+    <section id="start" class="section start-section" aria-labelledby="start-title">
+      <div class="shell">
+        <div class="section-head">
+          <p class="section-eyebrow">三步上手</p>
+          <h2 id="start-title">几分钟完成配置，把下一节课留下来</h2>
+        </div>
+
+        <ol class="steps-grid">
+          <li class="step-card reveal">
+            <span class="step-num">01</span>
+            <h3>安装应用</h3>
+            <p>下载对应平台的 macOS、Windows 或 Android 安装包，本地直接启动，无需部署服务器。</p>
           </li>
-          <li class="step-item reveal">
-            <h3>应用内北航统一认证</h3>
-            <p>应用内直接登录北航账号（支持页内图形验证码、原生密码库记住密码与自动登录），自动同步课表与回放。</p>
+          <li class="step-card reveal">
+            <span class="step-num">02</span>
+            <h3>SSO 登录并同步</h3>
+            <p>在学校官方登录页完成北航 SSO 认证，一键同步本学期课表并获取课次回放材料。</p>
           </li>
-          <li class="step-item reveal">
-            <h3>免 API Key 先用，按需接模型</h3>
-            <p>零费用查看智学北航概要、一键导出 AI 资料包与初筛线索；自配 DeepSeek、通义千问、OpenAI 或 Ollama 解锁学习助手与线索精修。</p>
+          <li class="step-card reveal">
+            <span class="step-num">03</span>
+            <h3>填入模型服务</h3>
+            <p>在「模型与设置」填写服务地址、模型名与 API Key，即可生成时间轴笔记与开启问答。</p>
           </li>
         </ol>
 
-        <div class="trust-row reveal" aria-label="隐私与本地优先保障">
-          <div class="trust-cell">
-            <strong>账号直连北航认证</strong>
-            <span>账号密码直连北航官方认证，不经任何第三方服务器；勾选记住密码时仅存入系统原生凭据库。</span>
+        <div class="trust-strip reveal" aria-label="本地优先与使用说明">
+          <div class="trust-item">
+            <strong>密码直连学校页</strong>
+            <span>北航 SSO 密码仅输入学校官方页面，应用不上传任何课表或个人记录。</span>
           </div>
-          <div class="trust-cell">
-            <strong>数据与索引存在本机</strong>
-            <span>笔记、字幕、去重 PPT 截图 PDF 与 SQLite 索引全存本地，支持随时导出备份。</span>
+          <div class="trust-item">
+            <strong>数据存在本机</strong>
+            <span>字幕、笔记、课件截图与检索索引保存在本地 SQLite 与文件夹中，随时可导出备份。</span>
           </div>
-          <div class="trust-cell">
-            <strong>MIT 开源且无遥测</strong>
-            <span>代码完全公开透明，所有 API Key 仅存本机，由你控制每一次模型调用。</span>
+          <div class="trust-item">
+            <strong>模型调用透明</strong>
+            <span>生成笔记或提问时，仅按需向你自配的模型服务发送课堂文本，调用费用由对应服务商计费。</span>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- ═══ Act V: Deep Midnight Aviation Download Finale ═══ -->
-    <section id="download" class="download-section" aria-labelledby="download-title">
+    <!-- ═══ Download CTA ═══ -->
+    <section id="download" class="section download-section" aria-labelledby="download-title">
       <div class="shell">
-        <div class="download-inner reveal">
-          <div class="download-copy">
+        <div class="download-card reveal">
+          <div class="download-head">
+            <p class="download-version">v0.4.0 · MIT 开源</p>
             <h2 id="download-title">把下一节课，也留下来。</h2>
-            <p>支持 macOS、Windows 与 Android 原生安装，MIT 开源免费。v0.4.0 现已发布。</p>
+            <p class="download-sub">选择适合你设备的安装包。</p>
           </div>
 
-          <div class="download-actions">
+          <div class="download-grid">
             <a
               class="dl-card"
               data-platform="mac"
               href="https://github.com/fyzzzz05/BUAA-Learn/releases/download/desktop-v0.4.0/BUAA-Learn-0.4.0-mac-arm64.dmg"
             >
-              <span class="dl-os">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.79-.96 2.84 1.04.08 2.09-.52 2.72-1.3"/></svg>
-                下载 macOS 版
-              </span>
-              <span class="dl-meta">Apple Silicon (M 系列) · .dmg</span>
+              <div class="dl-card-top">
+                <span class="dl-os">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.79-.96 2.84 1.04.08 2.09-.52 2.72-1.3"/></svg>
+                  macOS
+                </span>
+                <span class="dl-rec-tag" hidden>推荐</span>
+              </div>
+              <strong class="dl-arch">Apple Silicon (M 系列)</strong>
+              <span class="dl-file">BUAA-Learn-0.4.0-mac-arm64.dmg</span>
+              <span class="dl-action">立即下载 ↓</span>
             </a>
 
             <a
@@ -416,11 +477,16 @@
               data-platform="win"
               href="https://github.com/fyzzzz05/BUAA-Learn/releases/download/desktop-v0.4.0/BUAA-Learn-0.4.0-win-x64.exe"
             >
-              <span class="dl-os">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.55 10.35 4.5v7.05H3V5.55Zm0 12.9 7.35 1.05v-6.95H3v5.9Zm8.4 1.2L21 21v-8.45h-9.6v7.1Zm0-15.3v7.2H21V3l-9.6 1.35Z"/></svg>
-                下载 Windows 版
-              </span>
-              <span class="dl-meta">Windows 10 / 11 (x64) · .exe</span>
+              <div class="dl-card-top">
+                <span class="dl-os">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.55 10.35 4.5v7.05H3V5.55Zm0 12.9 7.35 1.05v-6.95H3v5.9Zm8.4 1.2L21 21v-8.45h-9.6v7.1Zm0-15.3v7.2H21V3l-9.6 1.35Z"/></svg>
+                  Windows
+                </span>
+                <span class="dl-rec-tag" hidden>推荐</span>
+              </div>
+              <strong class="dl-arch">Windows 10 / 11 (x64)</strong>
+              <span class="dl-file">BUAA-Learn-0.4.0-win-x64.exe</span>
+              <span class="dl-action">立即下载 ↓</span>
             </a>
 
             <a
@@ -428,43 +494,50 @@
               data-platform="android"
               href="https://github.com/fyzzzz05/BUAA-Learn/releases/download/desktop-v0.4.0/BUAA-Learn-0.4.0-android-arm64.apk"
             >
-              <span class="dl-os">
-                <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.6 9.48 19.44 6.3a.56.56 0 0 0-.21-.76.56.56 0 0 0-.76.2l-1.88 3.25a11.43 11.43 0 0 0-9.18 0L5.53 5.74a.56.56 0 0 0-.76-.2.56.56 0 0 0-.21.76L6.4 9.48A10.78 10.78 0 0 0 1 18h22a10.78 10.78 0 0 0-5.4-8.52ZM7 14.5a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Zm10 0a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Z"/></svg>
-                下载 Android 版
-              </span>
-              <span class="dl-meta">Android (arm64) · .apk</span>
+              <div class="dl-card-top">
+                <span class="dl-os">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.6 9.48 19.44 6.3a.56.56 0 0 0-.21-.76.56.56 0 0 0-.76.2l-1.88 3.25a11.43 11.43 0 0 0-9.18 0L5.53 5.74a.56.56 0 0 0-.76-.2.56.56 0 0 0-.21.76L6.4 9.48A10.78 10.78 0 0 0 1 18h22a10.78 10.78 0 0 0-5.4-8.52ZM7 14.5a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Zm10 0a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Z"/></svg>
+                  Android
+                </span>
+                <span class="dl-rec-tag" hidden>推荐</span>
+              </div>
+              <strong class="dl-arch">ARM64</strong>
+              <span class="dl-file">BUAA-Learn-0.4.0-android-arm64.apk</span>
+              <span class="dl-action">立即下载 ↓</span>
             </a>
           </div>
 
-          <div class="download-sublinks">
+          <div class="download-links">
             <a href="https://github.com/fyzzzz05/BUAA-Learn/releases/download/desktop-v0.4.0/BUAA-Learn-0.4.0-mac-x64.dmg">Intel Mac 版本 (.dmg)</a>
-            <span aria-hidden="true">·</span>
-            <a href="https://github.com/fyzzzz05/BUAA-Learn/releases" target="_blank" rel="noreferrer">全部发布版本</a>
-            <span aria-hidden="true">·</span>
-            <a href="https://github.com/fyzzzz05/BUAA-Learn/blob/main/docs/getting-started.md" target="_blank" rel="noreferrer">安装与配置指南</a>
+            <span class="sep" aria-hidden="true">·</span>
+            <a href="https://github.com/fyzzzz05/BUAA-Learn/releases" target="_blank" rel="noreferrer">全部发布版本 ↗</a>
+            <span class="sep" aria-hidden="true">·</span>
+            <a href="https://github.com/fyzzzz05/BUAA-Learn/blob/main/docs/getting-started.md" target="_blank" rel="noreferrer">安装与配置指南 ↗</a>
           </div>
         </div>
       </div>
     </section>
   </main>
 
+  <!-- ═══ Footer ═══ -->
   <footer class="site-footer">
     <div class="shell footer-inner">
       <div class="footer-brand">
-        <img src="images/icon.svg" alt="" width="20" height="20">
-        <span>BUAA Learn · MIT 开源非官方学习工具</span>
+        <img src="images/icon.svg" alt="" width="22" height="22">
+        <span>BUAA Learn · 非北航官方应用 · MIT 开源</span>
       </div>
-      <nav class="footer-links" aria-label="项目文档与源码">
+      <nav class="footer-links" aria-label="文档与仓库链接">
         <a href="https://github.com/fyzzzz05/BUAA-Learn/blob/main/docs/course-workspace.md" target="_blank" rel="noreferrer">课堂学习指南</a>
         <a href="https://github.com/fyzzzz05/BUAA-Learn/blob/main/docs/course-qa.md" target="_blank" rel="noreferrer">课程问答指南</a>
-        <a href="https://github.com/fyzzzz05/BUAA-Learn" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://github.com/fyzzzz05/BUAA-Learn" target="_blank" rel="noreferrer">GitHub ↗</a>
       </nav>
     </div>
   </footer>
 
-  <dialog class="lightbox" id="lightbox" aria-label="桌面端应用界面放大预览">
+  <!-- ═══ Screenshot Lightbox Dialog ═══ -->
+  <dialog class="lightbox" id="lightbox" aria-label="放大查看应用界面截图">
     <div class="lightbox-bar">
-      <span id="lightbox-title">BUAA Learn 界面预览</span>
+      <span id="lightbox-title">界面预览</span>
       <button type="button" class="lightbox-close" id="lightbox-close" aria-label="关闭大图预览">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
