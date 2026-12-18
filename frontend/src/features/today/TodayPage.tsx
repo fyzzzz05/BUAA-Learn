@@ -1,21 +1,20 @@
-import {useCallback, useEffect, useState} from 'react'
+import {useCallback, useEffect, useMemo, useState} from 'react'
 import {
   ArrowUpRight,
-  Bell,
-  BookOpen,
+  BellPlus,
   CalendarDays,
   CheckCheck,
-  Clock,
+  ListPlus,
   LogIn,
-  Package,
   Play,
   Sparkles,
+  X,
 } from 'lucide-react'
 import {api} from '@/app/api'
-import {courseHref, packHref} from '@/app/router'
+import {courseHref} from '@/app/router'
 import {useApp} from '@/app/store'
-import type {NotificationItem, NotificationsResponse, TodayResponse} from '@/app/types'
-import {formatClock, formatShortDate} from '@/shared/lib/format'
+import type {ClueItem, ClueKind, ClueStatus, TodayResponse} from '@/app/types'
+import {formatClock} from '@/shared/lib/format'
 import {Checkbox} from '@/shared/ui/checkbox'
 import {EmptyState, PageHeader, SkeletonBlock, StatusBadge} from '@/shared/ui/workbench'
 
@@ -27,6 +26,14 @@ const CLASS_STATUS_LABEL = {
 
 const WEEKDAY_LABELS = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'] as const
 
+const ALLOWED_CLUE_KINDS = new Set<string>(['homework', 'exam', 'schedule'])
+
+const KIND_TONES: Record<ClueKind, 'blue' | 'amber' | 'danger'> = {
+  homework: 'blue',
+  exam: 'danger',
+  schedule: 'amber',
+}
+
 function formatWeekday(val: string | number | undefined): string {
   if (typeof val === 'number') return WEEKDAY_LABELS[val] || ''
   const num = Number(val)
@@ -34,32 +41,19 @@ function formatWeekday(val: string | number | undefined): string {
   return val || ''
 }
 
-function isNotifUnread(item: NotificationItem): boolean {
-  if (typeof item.unread === 'boolean') return item.unread
-  return item.read !== true
-}
-
 export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
-  const {state, toggleTask, login, notify} = useApp()
+  const {state, toggleTask, login, notify, refresh} = useApp()
   const [data, setData] = useState<TodayResponse | null>(null)
-  const [notifications, setNotifications] = useState<NotificationItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [busyClueId, setBusyClueId] = useState<string | null>(null)
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true)
     setError('')
     try {
-      const [todayRes, notifRes] = await Promise.all([
-        api<TodayResponse>('/today'),
-        api<NotificationsResponse>('/notifications').catch(() => ({
-          notifications: [],
-          unread_count: 0,
-          preferences: null,
-        })),
-      ])
+      const todayRes = await api<TodayResponse>('/today')
       setData(todayRes)
-      setNotifications(notifRes.notifications || [])
     } catch (err) {
       setError(err instanceof Error ? err.message : '无法加载今日概览')
     } finally {
@@ -71,39 +65,48 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
     void load()
   }, [load, state?.auth.logged_in])
 
-  const markRead = useCallback(
-    async (lessonIds?: string[]) => {
+  const handleClueTask = useCallback(
+    async (clue: ClueItem) => {
+      setBusyClueId(clue.id)
       try {
-        await api('/today/read', {
+        await api(`/clues/${encodeURIComponent(clue.id)}/to-task`, {
           method: 'POST',
-          body: JSON.stringify(lessonIds ? {lesson_ids: lessonIds} : {mark_all: true}),
+          body: JSON.stringify({title: clue.title || undefined}),
         })
-        if (!lessonIds) {
-          await api('/notifications/read', {
-            method: 'POST',
-            body: JSON.stringify({mark_all: true}),
-          }).catch(() => undefined)
-          notify('已全部标为已读', 'default')
-        }
-        await load(true)
-      } catch {
-        // Non-blocking
+        await Promise.all([load(true), refresh()])
+      } catch (err) {
+        notify(err instanceof Error ? err.message : '加入待办失败', 'danger')
+      } finally {
+        setBusyClueId(null)
       }
     },
-    [load, notify],
+    [load, refresh, notify],
   )
 
-  const handleOpenNotification = useCallback(
-    async (item: NotificationItem) => {
-      if (isNotifUnread(item)) {
-        await api('/notifications/read', {
-          method: 'POST',
-          body: JSON.stringify({ids: [item.id]}),
-        }).catch(() => undefined)
+  const handleClueStatus = useCallback(
+    async (clue: ClueItem, status: ClueStatus) => {
+      setBusyClueId(clue.id)
+      try {
+        await api(`/clues/${encodeURIComponent(clue.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({status}),
+        })
+        await Promise.all([load(true), refresh()])
+      } catch (err) {
+        notify(err instanceof Error ? err.message : '更新线索状态失败', 'danger')
+      } finally {
+        setBusyClueId(null)
       }
-      onNavigate(item.href || '#/today')
     },
-    [onNavigate],
+    [load, refresh, notify],
+  )
+
+  const pendingClues = useMemo(
+    () =>
+      (data?.pending_clues ?? []).filter(
+        c => ALLOWED_CLUE_KINDS.has(c.kind) && (!c.status || c.status === 'pending'),
+      ),
+    [data?.pending_clues],
   )
 
   if (loading && !data) {
@@ -118,44 +121,24 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
     )
   }
 
-  const unreadReplays = (data?.recent_replays ?? []).filter(r => r.unread).length
-  const unreadNotifs = notifications.filter(isNotifUnread)
-  const hasAnyUnread = unreadReplays > 0 || unreadNotifs.length > 0
-  const courseNameById = new Map((state?.courses ?? []).map(c => [c.id, c.name]))
-  const hasContinueReading = Boolean(data?.continue_reading.length)
-
+  const upcomingTasks = data?.upcoming_tasks ?? []
+  const hasTasks = upcomingTasks.length > 0
   const hasContent =
     Boolean(data?.today_classes.length) ||
     Boolean(data?.next_class) ||
-    Boolean(data?.continue_reading.length) ||
-    Boolean(data?.recent_replays.length) ||
-    Boolean(data?.pending_clues.length) ||
-    Boolean(data?.upcoming_tasks.length) ||
-    Boolean(data?.pack_updates.length) ||
-    Boolean(notifications.length)
+    hasTasks ||
+    pendingClues.length > 0
 
   return (
     <div className="wb-page wb-today-page">
       <PageHeader
         title="今日"
         meta={
-          <div className="wb-today-header-meta">
-            {data && (
-              <span className="wb-today-date">
-                {data.date} · {formatWeekday(data.weekday)}
-              </span>
-            )}
-            {hasAnyUnread && (
-              <button
-                type="button"
-                className="wb-btn wb-btn-ghost wb-btn-sm"
-                onClick={() => void markRead()}
-              >
-                <CheckCheck size={14} aria-hidden="true" />
-                <span>全部已读</span>
-              </button>
-            )}
-          </div>
+          data ? (
+            <span className="wb-today-date">
+              {data.date} · {formatWeekday(data.weekday)}
+            </span>
+          ) : undefined
         }
       />
 
@@ -195,7 +178,7 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
       ) : (
         <div className="wb-today-grid">
           {/* Today's schedule or next class */}
-          <section className={`wb-today-card ${!hasContinueReading ? 'wb-today-span-2' : ''}`}>
+          <section className={`wb-today-card ${!hasTasks ? 'wb-today-span-2' : ''}`}>
             <div className="wb-today-card-head">
               <div className="wb-today-card-title">
                 <CalendarDays size={15} aria-hidden="true" />
@@ -246,7 +229,9 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
                 onClick={() => onNavigate(courseHref(data.next_class!.course_id))}
               >
                 <span className="wb-today-time">
-                  {data.next_class.is_today ? data.next_class.time : `${data.next_class.date.slice(5)} ${data.next_class.time}`}
+                  {data.next_class.is_today
+                    ? data.next_class.time
+                    : `${data.next_class.date.slice(5)} ${data.next_class.time}`}
                 </span>
                 <span className="wb-today-main">
                   <strong>下一节：{data.next_class.name}</strong>
@@ -259,124 +244,13 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
             )}
           </section>
 
-          {/* Continue reading */}
-          {Boolean(data?.continue_reading.length) && (
-            <section className="wb-today-card">
-              <div className="wb-today-card-head">
-                <div className="wb-today-card-title">
-                  <BookOpen size={15} aria-hidden="true" />
-                  <span>继续阅读</span>
-                </div>
-              </div>
-              <div className="wb-today-list">
-                {data!.continue_reading.slice(0, 4).map(item => (
-                  <button
-                    key={`${item.course_id}-${item.lesson_id}`}
-                    type="button"
-                    className="wb-today-row is-clickable"
-                    onClick={() =>
-                      onNavigate(courseHref(item.course_id, item.lesson_id, item.position_seconds))
-                    }
-                  >
-                    <span className="wb-today-main">
-                      <strong>{item.course_name || courseNameById.get(item.course_id) || '课堂'}</strong>
-                      {item.lesson_title && <small>{item.lesson_title}</small>}
-                    </span>
-                    <span className="wb-clue-time-link">
-                      <Play size={10} aria-hidden="true" />
-                      <span>{formatClock(item.position_seconds)}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* Recent replays & summaries */}
-          {Boolean(data?.recent_replays.length) && (
-            <section className="wb-today-card wb-today-span-2">
-              <div className="wb-today-card-head">
-                <div className="wb-today-card-title">
-                  <Clock size={15} aria-hidden="true" />
-                  <span>最新回放与摘要</span>
-                  {unreadReplays > 0 && <StatusBadge tone="blue">{unreadReplays} 未读</StatusBadge>}
-                </div>
-              </div>
-              <div className="wb-today-list">
-                {data!.recent_replays.slice(0, 8).map(item => (
-                  <button
-                    key={item.lesson_id}
-                    type="button"
-                    className="wb-today-row is-clickable"
-                    onClick={() => {
-                      if (item.unread) void markRead([item.lesson_id])
-                      onNavigate(courseHref(item.course_id, item.lesson_id))
-                    }}
-                  >
-                    <span className={`wb-today-dot ${item.unread ? 'is-unread' : ''}`} aria-hidden="true" />
-                    <span className="wb-today-main">
-                      <span className="wb-today-inline">
-                        <strong>{item.course_name}</strong>
-                        <small>{item.title}</small>
-                        {item.date && <small>{item.date.slice(0, 10)}</small>}
-                      </span>
-                      {item.brief && <span className="wb-today-brief">{item.brief}</span>}
-                    </span>
-                    {item.has_summary && <StatusBadge tone="green">智学摘要</StatusBadge>}
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* Pending clues */}
-          {Boolean(data?.pending_clues.length) && (
-            <section className="wb-today-card">
-              <div className="wb-today-card-head">
-                <div className="wb-today-card-title">
-                  <Sparkles size={15} aria-hidden="true" />
-                  <span>待核对线索</span>
-                </div>
-                <button
-                  type="button"
-                  className="wb-today-link"
-                  onClick={() => onNavigate('#/tasks')}
-                >
-                  <span>去处理</span>
-                  <ArrowUpRight size={13} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="wb-today-list">
-                {data!.pending_clues.slice(0, 5).map(clue => (
-                  <button
-                    key={clue.id}
-                    type="button"
-                    className="wb-today-row is-clickable"
-                    onClick={() => onNavigate(courseHref(clue.course_id, clue.lesson_id, clue.start))}
-                  >
-                    <span className="wb-today-main">
-                      <span className="wb-today-inline">
-                        <StatusBadge tone={clue.kind === 'exam' ? 'danger' : 'amber'}>
-                          {clue.kind_label}
-                        </StatusBadge>
-                        <strong>{clue.course_name}</strong>
-                        {clue.due_hint && <small>{clue.due_hint} · 待核对</small>}
-                      </span>
-                      <span className="wb-today-brief">{clue.quote}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* Confirmed upcoming tasks */}
-          {Boolean(data?.upcoming_tasks.length) && (
+          {/* Confirmed upcoming & overdue tasks */}
+          {hasTasks && (
             <section className="wb-today-card">
               <div className="wb-today-card-head">
                 <div className="wb-today-card-title">
                   <CheckCheck size={15} aria-hidden="true" />
-                  <span>已确认待办</span>
+                  <span>待办与临期任务</span>
                 </div>
                 <button
                   type="button"
@@ -388,7 +262,7 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
                 </button>
               </div>
               <div className="wb-today-list">
-                {data!.upcoming_tasks.slice(0, 6).map(task => {
+                {upcomingTasks.slice(0, 6).map(task => {
                   const due = task.deadline || (task as {due_date?: string}).due_date
                   return (
                     <div key={task.id} className="wb-today-row">
@@ -413,85 +287,96 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
             </section>
           )}
 
-          {/* Course Pack incremental updates */}
-          {Boolean(data?.pack_updates.length) && (
-            <section className="wb-today-card">
+          {/* Pending clues action desk */}
+          {pendingClues.length > 0 && (
+            <section className="wb-today-card wb-today-span-2">
               <div className="wb-today-card-head">
                 <div className="wb-today-card-title">
-                  <Package size={15} aria-hidden="true" />
-                  <span>资料包可增量更新</span>
-                </div>
-              </div>
-              <div className="wb-today-list">
-                {data!.pack_updates.map(item => {
-                  const newCount = item.summary?.new_lessons ?? item.new_lessons ?? 0
-                  const updCount = item.summary?.updated_lessons ?? item.updated_lessons ?? 0
-                  return (
-                    <button
-                      key={item.course_id}
-                      type="button"
-                      className="wb-today-row is-clickable"
-                      onClick={() => onNavigate(item.href || packHref(item.course_id))}
-                    >
-                      <span className="wb-today-main">
-                        <strong>{item.course_name}</strong>
-                        <small>
-                          {[
-                            newCount > 0 ? `新增 ${newCount} 讲` : '',
-                            updCount > 0 ? `更新 ${updCount} 讲` : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </small>
-                      </span>
-                      <ArrowUpRight size={14} aria-hidden="true" />
-                    </button>
-                  )
-                })}
-              </div>
-            </section>
-          )}
-
-          {/* In-app merged notifications (always visible even when system notifications are off) */}
-          {notifications.length > 0 && (
-            <section className="wb-today-card">
-              <div className="wb-today-card-head">
-                <div className="wb-today-card-title">
-                  <Bell size={15} aria-hidden="true" />
-                  <span>更新通知</span>
-                  {unreadNotifs.length > 0 && (
-                    <StatusBadge tone="blue">{unreadNotifs.length}</StatusBadge>
-                  )}
+                  <Sparkles size={15} aria-hidden="true" />
+                  <span>待核对线索</span>
                 </div>
                 <button
                   type="button"
                   className="wb-today-link"
-                  onClick={() => onNavigate('#/settings')}
+                  onClick={() => onNavigate('#/tasks')}
                 >
-                  <span>通知设置</span>
+                  <span>全部</span>
+                  <ArrowUpRight size={13} aria-hidden="true" />
                 </button>
               </div>
-              <div className="wb-today-list">
-                {notifications.slice(0, 6).map(item => {
-                  const unread = isNotifUnread(item)
-                  const headline = item.title || item.message || '课堂更新'
-                  const ts = item.updated_at || item.created_at
+              <div className="wb-today-clues-list">
+                {pendingClues.slice(0, 6).map(clue => {
+                  const isBusy = busyClueId === clue.id
+                  const href = courseHref(clue.course_id, clue.lesson_id, clue.start)
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className="wb-today-row is-clickable"
-                      onClick={() => void handleOpenNotification(item)}
-                    >
-                      <span className={`wb-today-dot ${unread ? 'is-unread' : ''}`} aria-hidden="true" />
-                      <span className="wb-today-main">
-                        <strong>{headline}</strong>
-                        <small>
-                          {[item.body, ts ? formatShortDate(ts) : ''].filter(Boolean).join(' · ')}
-                        </small>
-                      </span>
-                      <ArrowUpRight size={13} aria-hidden="true" />
-                    </button>
+                    <article key={clue.id} className="wb-today-clue-card">
+                      <div className="wb-clue-head">
+                        <StatusBadge tone={KIND_TONES[clue.kind] || 'blue'}>
+                          {clue.kind_label}
+                        </StatusBadge>
+                        <span className="wb-search-hit-course">{clue.course_name}</span>
+                        {clue.lesson_title && (
+                          <>
+                            <span className="wb-search-hit-sep">·</span>
+                            <span className="wb-search-hit-lesson">{clue.lesson_title}</span>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          className="wb-clue-time-link"
+                          title={clue.has_recording ? '跳转该时间点回放' : '查看该课次'}
+                          onClick={() => onNavigate(href)}
+                        >
+                          <Play size={10} aria-hidden="true" />
+                          <span>{formatClock(clue.start)}</span>
+                        </button>
+                        {clue.due_hint && (
+                          <span className={`wb-clue-due ${clue.date_ambiguous ? 'is-ambiguous' : ''}`}>
+                            {clue.due_hint}
+                            {clue.date_ambiguous ? ' · 待核对' : ''}
+                          </span>
+                        )}
+                      </div>
+
+                      {clue.title ? (
+                        <>
+                          <p className="wb-clue-title">{clue.title}</p>
+                          <p className="wb-clue-quote is-secondary">{clue.quote}</p>
+                        </>
+                      ) : (
+                        <p className="wb-clue-quote">{clue.quote}</p>
+                      )}
+
+                      <div className="wb-clue-decision">
+                        <button
+                          type="button"
+                          className="wb-clue-btn is-primary"
+                          disabled={isBusy}
+                          onClick={() => void handleClueTask(clue)}
+                        >
+                          <ListPlus size={13} aria-hidden="true" />
+                          <span>加入待办</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="wb-clue-btn"
+                          disabled={isBusy}
+                          onClick={() => void handleClueStatus(clue, 'confirmed')}
+                        >
+                          <BellPlus size={13} aria-hidden="true" />
+                          <span>加入重要事项</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="wb-clue-btn is-quiet"
+                          disabled={isBusy}
+                          onClick={() => void handleClueStatus(clue, 'ignored')}
+                        >
+                          <X size={13} aria-hidden="true" />
+                          <span>忽略</span>
+                        </button>
+                      </div>
+                    </article>
                   )
                 })}
               </div>

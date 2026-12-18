@@ -1,7 +1,13 @@
 import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react'
 import {api} from './api'
-import type {AppStatePayload, JobItem} from './types'
+import type {AppInfo, AppStatePayload, AppUpdate, JobItem} from './types'
 import {readStorage, writeStorage} from '@/shared/lib/format'
+import {
+  UPDATE_CHECK_STORAGE_KEY,
+  readCachedUpdate,
+  shouldRunSilentUpdateCheck,
+  type CachedUpdateCheck,
+} from '@/features/settings/updateCheck'
 
 export interface ToastMessage {
   id: number
@@ -11,19 +17,27 @@ export interface ToastMessage {
 
 interface AppContextValue {
   state: AppStatePayload | null
+  appInfo: AppInfo | null
+  appUpdate: AppUpdate | null
+  checkAppUpdate: () => Promise<AppUpdate>
   loading: boolean
   error: string
   recentCourseIds: string[]
   toasts: ToastMessage[]
   commandOpen: boolean
   setCommandOpen: (open: boolean) => void
+  loginOpen: boolean
+  setLoginOpen: (open: boolean) => void
+  offlineMode: boolean
+  enterOfflineMode: () => void
   refresh: () => Promise<AppStatePayload | null>
   notify: (text: string, tone?: ToastMessage['tone']) => void
   dismissToast: (id: number) => void
   rememberCourse: (courseId: string) => void
   login: () => Promise<void>
+  loginWithWebView: () => Promise<void>
   logout: () => Promise<void>
-  enqueueAction: (path: string, successMessage?: string) => Promise<JobItem | null>
+  enqueueAction: (path: string, successMessage?: string, options?: {silent?: boolean}) => Promise<JobItem | null>
   toggleTask: (taskId: string, done: boolean) => Promise<void>
 }
 
@@ -31,6 +45,8 @@ const AppContext = createContext<AppContextValue | null>(null)
 
 export function AppProvider({children}: {children: ReactNode}) {
   const [state, setState] = useState<AppStatePayload | null>(null)
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
+  const [appUpdate, setAppUpdate] = useState<AppUpdate | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [recentCourseIds, setRecentCourseIds] = useState<string[]>(() =>
@@ -38,8 +54,11 @@ export function AppProvider({children}: {children: ReactNode}) {
   )
   const [toasts, setToasts] = useState<ToastMessage[]>([])
   const [commandOpen, setCommandOpen] = useState(false)
+  const [loginOpen, setLoginOpen] = useState(false)
+  const [offlineMode, setOfflineMode] = useState(false)
   const toastSeq = useRef(0)
   const prevActiveIds = useRef<Set<string>>(new Set())
+  const silentJobIdsRef = useRef<Set<string>>(new Set())
 
   const dismissToast = useCallback((id: number) => {
     setToasts(list => list.filter(t => t.id !== id))
@@ -62,6 +81,9 @@ export function AppProvider({children}: {children: ReactNode}) {
       )
       for (const prevId of prevActiveIds.current) {
         if (!running.has(prevId)) {
+          if (silentJobIdsRef.current.delete(prevId)) {
+            continue
+          }
           const doneJob = next.jobs.find(j => j.id === prevId)
           if (doneJob?.status === 'completed') {
             notify(doneJob.message || '后台任务已完成', 'success')
@@ -71,6 +93,9 @@ export function AppProvider({children}: {children: ReactNode}) {
         }
       }
       prevActiveIds.current = running
+      for (const id of silentJobIdsRef.current) {
+        if (!running.has(id)) silentJobIdsRef.current.delete(id)
+      }
       setState(next)
       setError('')
       setLoading(false)
@@ -83,9 +108,47 @@ export function AppProvider({children}: {children: ReactNode}) {
     }
   }, [notify])
 
+  const checkAppUpdate = useCallback(async () => {
+    const res = await api<AppUpdate>('/app/check-update', {method: 'POST'})
+    setAppUpdate(res)
+    const entry: CachedUpdateCheck = {
+      checkedAt: Date.now(),
+      currentVersion: res.current_version,
+      result: res,
+    }
+    writeStorage(UPDATE_CHECK_STORAGE_KEY, entry)
+    return res
+  }, [])
+
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  // Silent startup update check (24h throttled per installed version) for Tauri builds.
+  useEffect(() => {
+    if ((window as {buaaDesktop?: unknown}).buaaDesktop) return
+    let active = true
+    let timer: number | undefined
+    void api<AppInfo>('/app/info')
+      .then(info => {
+        if (!active || info?.runtime !== 'tauri') return
+        setAppInfo(info)
+        const cached = readStorage<unknown>(UPDATE_CHECK_STORAGE_KEY, null)
+        const cachedResult = readCachedUpdate(cached, info.version)
+        if (cachedResult) setAppUpdate(cachedResult)
+        if (shouldRunSilentUpdateCheck(cached, info.version)) {
+          timer = window.setTimeout(() => {
+            if (!active) return
+            void checkAppUpdate().catch(() => undefined)
+          }, 1500)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [checkAppUpdate])
 
   // Smart polling only while auth is waiting or jobs are active
   const shouldPoll = Boolean(
@@ -121,10 +184,26 @@ export function AppProvider({children}: {children: ReactNode}) {
     })
   }, [])
 
+  useEffect(() => {
+    if (state?.auth.logged_in) {
+      setLoginOpen(false)
+      setOfflineMode(false)
+    }
+  }, [state?.auth.logged_in])
+
+  const enterOfflineMode = useCallback(() => {
+    setOfflineMode(true)
+  }, [])
+
   const login = useCallback(async () => {
+    setLoginOpen(true)
+  }, [])
+
+  const loginWithWebView = useCallback(async () => {
     try {
       await api('/auth/login', {method: 'POST'})
-      notify('请在新打开的浏览器窗口中完成北航 SSO 登录')
+      setLoginOpen(false)
+      notify('请在新打开的登录窗口中完成北航 SSO 登录')
       await refresh()
     } catch (err) {
       notify(err instanceof Error ? err.message : '无法发起登录', 'danger')
@@ -134,6 +213,8 @@ export function AppProvider({children}: {children: ReactNode}) {
   const logout = useCallback(async () => {
     try {
       await api('/auth/logout', {method: 'POST'})
+      setOfflineMode(false)
+      setLoginOpen(false)
       notify('已断开学校连接')
       await refresh()
     } catch (err) {
@@ -141,14 +222,19 @@ export function AppProvider({children}: {children: ReactNode}) {
     }
   }, [notify, refresh])
 
-  const enqueueAction = useCallback(async (path: string, successMessage?: string) => {
+  const enqueueAction = useCallback(async (path: string, successMessage?: string, options?: {silent?: boolean}) => {
     try {
       const job = await api<JobItem>(path, {method: 'POST'})
-      if (successMessage) notify(successMessage)
+      if (options?.silent && job?.id) {
+        silentJobIdsRef.current.add(job.id)
+      }
+      if (!options?.silent && successMessage) notify(successMessage)
       await refresh()
       return job
     } catch (err) {
-      notify(err instanceof Error ? err.message : '操作失败', 'danger')
+      if (!options?.silent) {
+        notify(err instanceof Error ? err.message : '操作失败', 'danger')
+      }
       return null
     }
   }, [notify, refresh])
@@ -174,33 +260,48 @@ export function AppProvider({children}: {children: ReactNode}) {
   const value = useMemo<AppContextValue>(
     () => ({
       state,
+      appInfo,
+      appUpdate,
+      checkAppUpdate,
       loading,
       error,
       recentCourseIds,
       toasts,
       commandOpen,
       setCommandOpen,
+      loginOpen,
+      setLoginOpen,
+      offlineMode,
+      enterOfflineMode,
       refresh,
       notify,
       dismissToast,
       rememberCourse,
       login,
+      loginWithWebView,
       logout,
       enqueueAction,
       toggleTask,
     }),
     [
       state,
+      appInfo,
+      appUpdate,
+      checkAppUpdate,
       loading,
       error,
       recentCourseIds,
       toasts,
       commandOpen,
+      loginOpen,
+      offlineMode,
+      enterOfflineMode,
       refresh,
       notify,
       dismissToast,
       rememberCourse,
       login,
+      loginWithWebView,
       logout,
       enqueueAction,
       toggleTask,

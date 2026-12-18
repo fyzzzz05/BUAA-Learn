@@ -28,8 +28,13 @@ mime_guess = "2"
 percent-encoding = "2"
 sha2 = "0.10"
 regex = "1"
+base64 = "0.22"
+cookie = "0.18"
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 tempfile = "3"
+tauri-plugin-opener = "2"
+quick-xml = { version = "0.42", features = ["serialize"] }
+semver = "1"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
@@ -66,3 +71,10 @@ opt-level = 3
 
 [profile.dev.package.serde_json]
 opt-level = 3
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+keyring = "3"
+android-keyring = "0.2"

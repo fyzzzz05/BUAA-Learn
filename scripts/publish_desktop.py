@@ -1,75 +1,105 @@
-"""Publish only complete, successful builds from this repository's desktop workflow."""
+"""Publish four verified Tauri installers under the legacy desktop update tag."""
 import base64
 import hashlib
 import json
 import os
 import re
 import subprocess
+import tomllib
 from pathlib import Path
+
+WORKFLOW = ".github/workflows/tauri-cross-platform.yml"
+TARGETS = {
+    "mac-arm64": ("macOS arm64 (Apple Silicon)", "dmg"),
+    "mac-x64": ("macOS x64 (Intel)", "dmg"),
+    "win-x64": ("Windows x64", "exe"),
+    "android-arm64": ("Android arm64", "apk"),
+}
 
 
 def api(path):
     return json.loads(subprocess.check_output(["gh", "api", path], text=True))
 
 
+def read_revision(repository, revision, path):
+    item = api(f"repos/{repository}/contents/{path}?ref={revision}")
+    return base64.b64decode(item["content"]).decode("utf-8")
+
+
+def build_version(repository, revision):
+    config = read_revision(repository, revision, "src-tauri/tauri.conf.json")
+    manifest = read_revision(repository, revision, "src-tauri/Cargo.toml")
+    version = json.loads(config)["version"]
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("Invalid Tauri version")
+    if tomllib.loads(manifest)["package"]["version"] != version:
+        raise ValueError("Version mismatch between tauri.conf.json and Cargo.toml")
+    return version
+
+
+def prepare_assets(root, version):
+    installers = []
+    for target, (_, extension) in TARGETS.items():
+        directory = root / f"BUAA-Learn-tauri-{target}"
+        matches = [p for p in directory.rglob(f"*.{extension}") if p.is_file()]
+        if len(matches) != 1:
+            raise ValueError(f"Expected exactly one {extension} installer for {target}")
+        source = matches[0]
+        if source.stat().st_size < 1_000_000:
+            raise ValueError(f"Installer appears incomplete: {target}")
+        installers.append((source, root / f"BUAA-Learn-{version}-{target}.{extension}"))
+
+    lines = []
+    assets = []
+    for source, destination in installers:
+        source.rename(destination)
+        with destination.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        assets.append(destination)
+        lines.append(f"{digest}  {destination.name}\n")
+    checksums = root / "SHA256SUMS.txt"
+    checksums.write_text("".join(lines), encoding="utf-8")
+    return [*assets, checksums]
+
+
+def release_notes(changelog, version, run):
+    match = re.search(
+        rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## |\Z)",
+        changelog, re.MULTILINE | re.DOTALL,
+    )
+    if not match or not match[1].strip():
+        raise ValueError(f"Missing CHANGELOG.md section for {version}")
+    rows = [
+        f"| {label} | `BUAA-Learn-{version}-{target}.{ext}` |"
+        for target, (label, ext) in TARGETS.items()
+    ]
+    return "\n".join([
+        match[1].strip(), "", "### 安装包", "",
+        "| 系统 | 安装包 |", "| --- | --- |", *rows, "",
+        "下载后请将安装包的 SHA-256 与 `SHA256SUMS.txt` 中对应文件的校验值核对。", "",
+        f"[构建记录]({run['html_url']}) · 源码 `{run['head_sha']}`", "",
+    ])
+
+
 def main():
     repository = os.environ["GH_REPO"]
     run_id = int(os.environ["BUILD_RUN_ID"])
     run = api(f"repos/{repository}/actions/runs/{run_id}")
-    assert run["repository"]["full_name"] == repository
-    assert run["path"] == ".github/workflows/desktop.yml"
-    assert run["status"] == "completed" and run["conclusion"] == "success"
+    if (run["repository"]["full_name"] != repository or run["path"] != WORKFLOW
+            or run["status"] != "completed" or run["conclusion"] != "success"
+            or (run.get("head_repository") or {}).get("full_name") != repository):
+        raise ValueError("Expected a successful Tauri cross-platform build from this repository")
     revision = run["head_sha"]
-    package = api(f"repos/{repository}/contents/desktop/package.json?ref={revision}")
-    version = json.loads(base64.b64decode(package["content"]))["version"]
-    assert re.fullmatch(r"\d+\.\d+\.\d+", version)
-    expected = [f"BUAA-Learn-{version}-{target}" for target in (
-        "mac-arm64.dmg", "mac-x64.dmg", "win-x64.exe")]
-    assets = []
-    lines = []
-    for name in expected:
-        found = list(Path("release-assets").rglob(name))
-        assert len(found) == 1, f"Expected exactly one installer: {name}"
-        file = found[0]
-        assert file.stat().st_size > 10_000_000, f"Installer appears incomplete: {name}"
-        with file.open("rb") as source:
-            digest = hashlib.file_digest(source, "sha256").hexdigest()
-        assets.append(str(file))
-        lines.append(f"{digest}  {name}\n")
-    checksums = Path("release-assets/SHA256SUMS.txt")
-    checksums.write_text("".join(lines), encoding="utf-8")
-    notes = Path("release-assets/release-notes.md")
-    notes.write_text(f"""BUAA Learn {version} 桌面版。安装包内置 Python 服务与登录浏览器，无需安装 Python、Node.js 或插件。
-
-| 系统 | 安装包 |
-| --- | --- |
-| Apple Silicon Mac（M 系列） | `BUAA-Learn-{version}-mac-arm64.dmg` |
-| Intel Mac | `BUAA-Learn-{version}-mac-x64.dmg` |
-| Windows x64 | `BUAA-Learn-{version}-win-x64.exe` |
-
-### 本版亮点
-
-- **智学北航原生概要（零模型费用）**：深度解析智学北航智能摘要的全文精要、关键词与章节，在左侧课次目录与主工作台直出，不花模型额度即可一眼看懂每节课讲了什么；同时支持「本地时间轴 / 智学北航摘要」一键切换。
-- **北航专属课堂学习助手**：新增 `get_lesson_brief`、`get_course_digest`、`get_course_deadlines` 课堂语义工具与 4 张高频学习场景卡；每次回答顶部展示绿色「安心来源条」（标明依据来源与已覆盖讲数），按需点开右侧「核对出处」抽屉即可核实原话或跳转课次。
-- **交互与视觉细节打磨**：全站下拉选择器升级为按钮触发 + 弹窗内搜索（无输入光标干扰）；修复 `⌘K` 快速跳转弹窗居中与课程自动化 Switch 滑块对齐问题；精简多余提示文案。
-- **macOS 钥匙串静默访问**：读写模型密钥时不再意外弹出系统钥匙串认证窗。
-- **开源反馈与脱敏诊断**：设置页新增「开源项目与反馈」卡片，支持一键复制不含 API Key 和学号的脱敏诊断信息。
-
----
-
-安装后点击 **SSO 登录** 同步课表；在 **模型与设置** 配置任意 OpenAI 兼容模型即可使用本地精编时间轴与课程问答。课程、笔记及配置均保存在本机，安装包不含任何个人账户、密钥或课堂数据。
-
-三种系统构建均通过后端测试、内置 Chromium 启动、冻结环境 PDF 去重导出和实际桌面窗口启动测试。[构建记录]({run['html_url']}) · 源码 `{revision}` · [完整更新日志](https://github.com/{repository}/blob/main/CHANGELOG.md) · [项目官网与演示](https://fyzzzz05.github.io/BUAA-Learn/)。
-
-当前未配置 Apple Developer ID / 公证或 Windows 代码签名，系统可能显示来源或信誉提示。可在「模型与设置 → 桌面端更新」检查新版并自动校验 SHA-256，本机学习数据完整保留。
-
-非北航官方应用，AI 整理结果请结合课堂原文核对。安装包的 SHA-256 校验值见 `SHA256SUMS.txt`。
-""", encoding="utf-8")
-    # A separate desktop tag avoids triggering the source-tag build a second time.
+    version = build_version(repository, revision)
+    changelog = read_revision(repository, revision, "CHANGELOG.md")
+    root = Path("release-assets")
+    notes = root / "release-notes.md"
+    notes.write_text(release_notes(changelog, version, run), encoding="utf-8")
+    assets = prepare_assets(root, version)
     subprocess.run([
         "gh", "release", "create", f"desktop-v{version}", "--repo", repository,
         "--target", revision, "--title", f"BUAA Learn {version}",
-        "--latest", "--notes-file", str(notes), *assets, str(checksums),
+        "--latest", "--notes-file", str(notes), *map(str, assets),
     ], check=True)
 
 

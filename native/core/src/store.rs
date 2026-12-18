@@ -936,6 +936,16 @@ impl Store {
         Ok(tasks)
     }
 
+    /// Cheap preflight before preparing a potentially large snapshot. The
+    /// import transaction still checks both tables again before writing.
+    pub fn can_import_legacy(&self) -> Result<bool, StoreError> {
+        Ok(self.db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM records) AND NOT EXISTS(SELECT 1 FROM settings)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Copy an old database into an empty native database. The source is opened
     /// read-only; malformed rows or conflicts roll back the entire destination.
     /// The caller is responsible for backing up the old database before calling.

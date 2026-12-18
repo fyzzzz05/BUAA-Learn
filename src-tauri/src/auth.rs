@@ -1,4 +1,5 @@
 use crate::{
+    cas_login::{CookieJar, Endpoints},
     secrets::{SecretStore, StoredCredentials},
     sso::*,
     transport::SchoolTransport,
@@ -139,6 +140,8 @@ pub enum Work {
 pub struct AuthManager {
     state: Mutex<State>,
     pub db: Db,
+    pub(crate) vault: crate::password::Vault,
+    pub(crate) material_events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>>,
     host: Arc<dyn LoginHost>,
     secrets: Arc<dyn SecretStore>,
     factory: Factory,
@@ -165,7 +168,7 @@ impl AuthManager {
         if !state.owner.is_empty() {
             recover_interrupted_state(&mut store, &state.owner);
         }
-        if !state.owner.is_empty() {
+        if !state.owner.is_empty() && p["auto_login"] != false {
             match secrets.load(&state.owner) {
                 Ok(Some(c)) => {
                     let restored = factory().and_then(|t| {
@@ -187,6 +190,8 @@ impl AuthManager {
         Arc::new(Self {
             state: Mutex::new(state),
             db: Arc::new(Mutex::new(store)),
+            vault: Default::default(),
+            material_events: Mutex::new(None),
             host,
             secrets,
             factory,
@@ -244,6 +249,21 @@ impl AuthManager {
             s.message = "登录窗口已关闭，请重试";
         }
     }
+    pub(crate) fn disable_auto_login(
+        &self,
+        expected_slot: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let db = self.db.lock().unwrap();
+        let mut p = db.get_setting("profile").map_err(|_| STORAGE)?;
+        if expected_slot.is_some_and(|slot| p["saved_login"]["slot"] != slot) {
+            return Ok(());
+        }
+        if p["auto_login"] == true {
+            p["auto_login"] = json!(false);
+            db.set_setting("profile", &p).map_err(|_| STORAGE)?;
+        }
+        Ok(())
+    }
     pub fn logout(&self) {
         {
             let mut s = self.state.lock().unwrap();
@@ -252,7 +272,10 @@ impl AuthManager {
             s.saved = None;
             s.recording = false;
             s.phase = AuthState::Offline;
-            s.message = "已断开学校连接；本地课程记录仍可查看";
+            s.message = "已断开学校连接，请重新登录";
+            if self.disable_auto_login(None).is_err() {
+                s.fail(STORAGE);
+            }
             if !s.owner.is_empty() && self.secrets.clear(&s.owner).is_err() {
                 s.fail(STORAGE)
             }
@@ -337,20 +360,111 @@ impl AuthManager {
         if s.pending.as_deref() != Some(n) {
             return Err(EXPIRED);
         }
+        self.commit_login(&mut s, owner, p.name, session, None)
+    }
+    pub(crate) fn transport_client(&self) -> Result<Box<dyn SchoolTransport>, Error> {
+        (self.factory)()
+    }
+    pub(crate) fn complete_direct_login(
+        self: &Arc<Self>,
+        payload: PortalLoginPayload,
+        jar: &mut CookieJar,
+        endpoints: &Endpoints,
+        options: &Value,
+    ) -> Result<(), &'static str> {
+        let p = payload.validate()?;
+        let owner = derive_owner_id(&p.user_id);
+        let mut session = Session::new(
+            Client(self.transport_client().map_err(message)?),
+            p.token,
+            p.refresh_token,
+            p.role,
+        )
+        .map_err(message)?;
+        if let Some(term) = session.semesters().map_err(message)?.first() {
+            let courses = session.courses(term).map_err(message)?;
+            for c in courses.iter().take(3) {
+                let Ok(sig) = session.recording_signature(&c.id, &c.task_id) else {
+                    continue;
+                };
+                let Ok(entry) = build_recording_entry_url(&sig) else {
+                    continue;
+                };
+                if let Some(token) = endpoints.recording_token(jar, entry) {
+                    session.set_recording_token(token).map_err(message)?;
+                    break;
+                }
+            }
+        }
+        let close = {
+            let mut s = self.state.lock().unwrap();
+            let pending = s.pending.is_some();
+            self.commit_login(&mut s, owner, p.name, session, Some(options))?;
+            pending
+        };
+        if close {
+            self.host.close_login();
+        }
+        self.enqueue(Work::Sync)?;
+        Ok(())
+    }
+    fn commit_login(
+        &self,
+        s: &mut State,
+        owner: String,
+        name: String,
+        session: Session,
+        options: Option<&Value>,
+    ) -> Result<(), &'static str> {
+        let mut profile = json!({"owner":owner,"name":name});
+        if let Some(opts) = options {
+            profile["auto_login"] = opts["auto_login"].clone();
+            profile["saved_login"] = opts["saved_login"].clone();
+        }
+        let old_profile = self
+            .db
+            .lock()
+            .unwrap()
+            .get_setting("profile")
+            .map_err(|_| STORAGE)?;
+        // macOS reads a credential even to delete it. Detach it on manual/WebView
+        // login and defer deletion until the next successful password opt-in.
+        let old_slot = old_profile["saved_login"]["slot"]
+            .as_str()
+            .or_else(|| old_profile["retired_login_slot"].as_str());
+        let new_slot = profile["saved_login"]["slot"].as_str();
+        let cleanup = match (old_slot, new_slot) {
+            (Some(old), None) => {
+                profile["retired_login_slot"] = json!(old);
+                None
+            }
+            (Some(old), Some(new)) if old != new => Some(old),
+            _ => None,
+        };
+        // Keep the previous credentials recoverable until the SQLite write succeeds.
+        let previous = self.secrets.load(&owner).map_err(|_| STORAGE)?;
         self.save(&owner, &session)?;
         if self
             .db
             .lock()
             .unwrap()
-            .set_setting("profile", &json!({"owner":owner,"name":p.name}))
+            .set_setting("profile", &profile)
             .is_err()
         {
-            let _ = self.secrets.clear(&owner);
+            match previous {
+                Some(old) => self.secrets.save(&owner, &old),
+                None => self.secrets.clear(&owner),
+            }
+            .map_err(|_| STORAGE)?;
             return Err("无法保存账户信息");
         }
         s.pending = None;
+        s.claimed = false;
+        if let Some(slot) = cleanup {
+            let _ = self.vault.write(slot, None);
+        }
         s.owner = owner;
-        s.name = p.name;
+        s.name = name;
         s.connect(session);
         Ok(())
     }
@@ -639,12 +753,18 @@ impl AuthManager {
                 )?);
                 m["course_id"] = json!(course);
                 m["recording_course_id"] = json!(rid);
-                return self
-                    .db
+                self.db
                     .lock()
                     .unwrap()
                     .save_materials(o, course, &id, &m)
-                    .map_err(invalid);
+                    .map_err(invalid)?;
+                // Batch workers use this same path. Never wait for a model or runtime here.
+                if let Ok(events) = self.material_events.lock() {
+                    if let Some(sender) = events.as_ref() {
+                        let _ = sender.send((o.to_owned(), id));
+                    }
+                }
+                return Ok(());
             }
         };
         self.db

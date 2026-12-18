@@ -1,8 +1,9 @@
 import {Component, useMemo, type ReactNode} from 'react'
-import {AlertTriangle} from 'lucide-react'
+import {AlertTriangle, BookOpen} from 'lucide-react'
 import {AppProvider, useApp} from './store'
 import {useRoute} from './router'
 import {AppShell} from '@/features/navigation/AppShell'
+import {LoginScreen} from '@/features/auth/LoginScreen'
 import {TodayPage} from '@/features/today/TodayPage'
 import {TimetablePage} from '@/features/timetable/TimetablePage'
 import {CoursesPage} from '@/features/courses/CoursesPage'
@@ -69,7 +70,7 @@ const PAGE_TITLES: Record<string, string> = {
 
 function RoutedApp() {
   const {route, navigate} = useRoute()
-  const {state, error, refresh} = useApp()
+  const {state, loading, error, refresh, offlineMode} = useApp()
 
   const breadcrumb = useMemo(() => {
     if (route.page === 'course' && route.courseId) {
@@ -79,23 +80,48 @@ function RoutedApp() {
     return PAGE_TITLES[route.page] || '课程表'
   }, [route.page, route.courseId, state?.courses])
 
+  if (loading && !state) {
+    return (
+      <main className="wb-boot-screen" aria-busy="true" aria-label="正在启动 BUAA Learn">
+        <div className="wb-login-brand">
+          <span className="wb-login-brand-emblem" aria-hidden="true">
+            <BookOpen size={22} />
+          </span>
+          <span className="wb-login-brand-name">
+            BUAA <em>Learn</em>
+          </span>
+        </div>
+      </main>
+    )
+  }
+
+  if (error && !state) {
+    return (
+      <main className="wb-boot-screen">
+        <div className="wb-boot-error">
+          <EmptyState
+            icon={<AlertTriangle size={28} />}
+            title="无法连接本地学习服务"
+            description={error}
+            action={
+              <button type="button" className="wb-btn wb-btn-primary" onClick={() => void refresh()}>
+                重新连接
+              </button>
+            }
+          />
+        </div>
+      </main>
+    )
+  }
+
+  if (state && !state.auth.logged_in && !offlineMode) {
+    return <LoginScreen />
+  }
+
   return (
     <AppShell route={route} breadcrumb={breadcrumb} onNavigate={navigate}>
       <AppErrorBoundary>
-        {error && !state ? (
-          <div className="wb-page">
-            <EmptyState
-              icon={<AlertTriangle size={28} />}
-              title="无法连接本地学习服务"
-              description={error}
-              action={
-                <button type="button" className="wb-btn wb-btn-primary" onClick={() => void refresh()}>
-                  重新连接
-                </button>
-              }
-            />
-          </div>
-        ) : route.page === 'today' ? (
+        {route.page === 'today' ? (
           <TodayPage onNavigate={navigate} />
         ) : route.page === 'timetable' ? (
           <TimetablePage onNavigate={navigate} />

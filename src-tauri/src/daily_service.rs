@@ -29,7 +29,7 @@ fn replays(db: &Store, o: &str) -> Result<Vec<Value>, ApiError> {
     for mut l in db.list(o, Kind::Lesson)? {
         let id = text(&l["id"]).to_owned();
         static READY: clues_service::Cache<bool> = std::sync::LazyLock::new(Default::default);
-        let ready = clues_service::material(db, o, text(&l["course_id"]), &id, &READY, |m| {
+        let (_, ready) = clues_service::material(db, o, text(&l["course_id"]), &id, &READY, |m| {
             let ready = m["platform_summary"]
                 .as_object()
                 .is_some_and(|v| !v.is_empty())

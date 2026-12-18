@@ -10,13 +10,13 @@ import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import sqlite3
 import stat
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 SAFE_MERGE_KINDS = {"course", "lesson", "meta"}
 EXPORT_PATH = re.compile(r"^[0-9a-f]{24}/slides-[0-9a-f]{24}\.pdf$")
@@ -91,7 +91,9 @@ def migrate(legacy: Path, native: Path, account_file: Path, backups: Path, expor
                         if kind == "automation" and isinstance(old, dict) and old.get("enabled"):
                             old["migration_original_enabled"] = True
                             old["migration_original_auto_analyze"] = bool(old.get("auto_analyze"))
-                            old["enabled"] = False; old["auto_analyze"] = False; old["next_run"] = None
+                            old["enabled"] = False
+                            old["auto_analyze"] = False
+                            old["next_run"] = None
                             raw = json.dumps(old, ensure_ascii=False)
                             stats["disabled_automations"] += 1
                         target.execute("INSERT INTO records(owner,kind,id,body,updated) VALUES(?,?,?,?,?)", (account, kind, identifier, raw, updated))

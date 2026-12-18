@@ -9,6 +9,7 @@ pub(crate) mod pack_service;
 #[path = "search_service.rs"]
 mod search_service;
 use crate::auth::{AuthManager, Work};
+use crate::cas_login::CasLoginManager;
 // Authenticated loopback server. No WebView or Tauri runtime is needed to run it.
 use axum::{
     body::Bytes,
@@ -41,7 +42,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::{fs, net::TcpListener, sync::oneshot};
 
-const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://resource.msa.buaa.edu.cn; media-src 'self' https://resource.msa.buaa.edu.cn; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://resource.msa.buaa.edu.cn; media-src 'self' https://resource.msa.buaa.edu.cn; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const SESSION: &str = "buaa_local_session";
 
 pub enum StaticAssets {
@@ -84,8 +85,10 @@ struct Bridge {
     data_directory: PathBuf,
     store: Arc<Mutex<Store>>,
     auth: Arc<AuthManager>,
+    cas: CasLoginManager,
     assets: StaticAssets,
     assistant_runs: assistant_service::Runs,
+    refinements: Arc<clues_service::Refinements>,
     pack_runs: Mutex<HashMap<(String, String), Value>>,
 }
 
@@ -102,6 +105,15 @@ pub(crate) fn token() -> String {
 pub async fn start_bridge(
     config: BridgeConfig,
     auth: Arc<AuthManager>,
+) -> io::Result<BridgeHandle> {
+    start_with_refinements(config, auth, Default::default(), Default::default()).await
+}
+
+async fn start_with_refinements(
+    config: BridgeConfig,
+    auth: Arc<AuthManager>,
+    refinements: Arc<clues_service::Refinements>,
+    cas: CasLoginManager,
 ) -> io::Result<BridgeHandle> {
     let assets = match config.assets {
         StaticAssets::Directory(path) => StaticAssets::Directory(fs::canonicalize(path).await?),
@@ -125,10 +137,13 @@ pub async fn start_bridge(
         data_directory: config.data_directory,
         store: auth.db.clone(),
         auth,
+        cas,
         assets,
         assistant_runs: Default::default(),
+        refinements,
         pack_runs: Mutex::new(HashMap::new()),
     });
+    clues_service::listen(&state);
     daily_service::timer(Arc::downgrade(&state));
     let app = Router::new()
         .route("/api/today", get(daily_service::today))
@@ -159,6 +174,9 @@ pub async fn start_bridge(
             axum::routing::delete(search_service::remove),
         )
         .route("/api/desktop/health", get(health))
+        .route("/api/app/info", get(app_info))
+        .route("/api/app/check-update", post(check_update))
+        .route("/api/app/open-data-dir", post(open_data_dir))
         .route("/api/state", get(app_state))
         .route(
             "/api/timetable/sync",
@@ -169,6 +187,10 @@ pub async fn start_bridge(
             get(pack_service::progress).post(pack_service::batch),
         )
         .route("/api/clues", get(clues_service::list))
+        .route(
+            "/api/clues/refine",
+            get(clues_service::refine_status).post(clues_service::refine_start),
+        )
         .route("/api/clues/{id}", patch(clues_service::edit))
         .route("/api/clues/{id}/to-task", post(clues_service::to_task))
         .route("/api/courses/{course_id}/pack", get(pack_service::preview))
@@ -195,6 +217,11 @@ pub async fn start_bridge(
         .route("/api/courses/{course_id}/automation", put(automation_rule))
         .merge(assistant_service::routes())
         .route("/api/auth/login", post(login))
+        .route("/api/auth/login/prepare", post(login_prepare))
+        .route("/api/auth/login/captcha", post(login_prepare))
+        .route("/api/auth/login/options", post(login_options))
+        .route("/api/auth/login/forget", post(forget_password))
+        .route("/api/auth/login/direct", post(login_direct))
         .route("/api/auth/logout", post(logout))
         .route(
             "/api/sync",
@@ -343,6 +370,38 @@ async fn static_file(State(state): State<Shared>, uri: Uri) -> Result<Response, 
     Ok(([(header::CONTENT_TYPE, mime.to_string())], bytes).into_response())
 }
 
+async fn app_info() -> Json<Value> {
+    Json(json!({
+        "version":env!("CARGO_PKG_VERSION"), "runtime":"tauri",
+        "platform":std::env::consts::OS, "arch":crate::updates::arch(),
+        "can_open_data_dir":cfg!(desktop)
+    }))
+}
+
+async fn check_update() -> ApiResult {
+    crate::updates::check()
+        .await
+        .map(Json)
+        .map_err(|msg| ApiError(StatusCode::BAD_GATEWAY, msg))
+}
+
+async fn open_data_dir(State(state): State<Shared>) -> ApiResult {
+    if !cfg!(desktop) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "移动端不支持打开数据目录",
+        ));
+    }
+    // Only the canonical directory captured at startup. Never accept a client path.
+    let root = &state.data_directory;
+    if !root.is_dir() || fs::canonicalize(root).await.map_err(|_| INTERNAL)? != *root {
+        return Err(INTERNAL);
+    }
+    tauri_plugin_opener::open_path(root, None::<&str>)
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "无法打开数据目录"))?;
+    Ok(Json(json!({"ok":true})))
+}
+
 async fn health(State(state): State<Shared>) -> Json<Value> {
     Json(
         json!({"status":"ready","version":env!("CARGO_PKG_VERSION"),"runtime":"tauri-rust",
@@ -459,6 +518,110 @@ async fn login(State(s): State<Shared>) -> Result<(StatusCode, Json<Value>), Api
     .await
     .map_err(|_| INTERNAL)
 }
+async fn login_prepare(State(s): State<Shared>) -> ApiResult {
+    tokio::task::spawn_blocking(move || {
+        s.cas
+            .prepare()
+            .map(Json)
+            .map_err(|msg| ApiError(StatusCode::BAD_GATEWAY, msg))
+    })
+    .await
+    .map_err(|_| INTERNAL)?
+}
+
+async fn login_options(State(s): State<Shared>) -> ApiResult {
+    database(s, |db, _, _| {
+        let p = db.get_setting("profile")?;
+        Ok(json!({"username": p["saved_login"]["username"], "auto_login":p["auto_login"] == true}))
+    })
+    .await
+}
+
+async fn forget_password(State(s): State<Shared>) -> ApiResult {
+    let auth = s.auth.clone();
+    database(s, move |db, _, _| {
+        let mut p = db.get_setting("profile")?;
+        if let Some(slot) = p["saved_login"]["slot"].as_str() {
+            auth.vault.write(slot, None).map_err(|_| {
+                ApiError(StatusCode::INTERNAL_SERVER_ERROR, "无法删除系统保存的密码")
+            })?;
+            p["saved_login"] = Value::Null;
+            p["auto_login"] = json!(false);
+            db.set_setting("profile", &p)?;
+        }
+        Ok(json!({}))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct DirectLogin {
+    #[serde(default)]
+    use_saved: bool,
+    #[serde(default)]
+    remember_password: bool,
+    #[serde(default)]
+    auto_login: bool,
+    username: Option<String>,
+    password: Option<String>,
+    challenge_id: Option<String>,
+    captcha: Option<String>,
+}
+async fn login_direct(
+    State(s): State<Shared>,
+    body: Result<Json<DirectLogin>, JsonRejection>,
+) -> ApiResult {
+    let Json(input) = body?;
+    let username = input.username.unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        let mut options = json!({"auto_login":input.auto_login && input.remember_password});
+        let password = if input.use_saved {
+            if !input.remember_password {
+                return Err(ApiError(StatusCode::BAD_REQUEST, "请重新输入密码"));
+            }
+            let p = s.store.lock().unwrap().get_setting("profile")?;
+            let saved = &p["saved_login"];
+            let slot = saved["slot"]
+                .as_str()
+                .filter(|_| saved["username"] == username.trim())
+                .ok_or(ApiError(StatusCode::BAD_REQUEST, "请重新输入密码"))?;
+            options["saved_login"] = saved.clone();
+            let Ok(password) = s.auth.vault.read(slot) else {
+                s.auth
+                    .disable_auto_login(Some(slot))
+                    .map_err(|_| INTERNAL)?;
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "无法读取保存的密码，请重新输入",
+                ));
+            };
+            password
+        } else {
+            input.password.unwrap_or_default()
+        };
+        if username.trim().is_empty() || password.is_empty() {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "请输入学号和密码"));
+        }
+        if input.remember_password && !input.use_saved {
+            options["saved_login"] = json!({"username":username.trim(),"slot":token()});
+        }
+        let result = s
+            .cas
+            .submit_direct(
+                &s.auth,
+                &username,
+                &password,
+                input.challenge_id.as_deref().unwrap_or_default(),
+                input.captcha.as_deref().unwrap_or_default(),
+                &options,
+            )
+            .unwrap_or_else(|error| json!({"status":"error","error":error}));
+        Ok(Json(result))
+    })
+    .await
+    .map_err(|_| INTERNAL)?
+}
+
 async fn logout(State(s): State<Shared>) -> ApiResult {
     tokio::task::spawn_blocking(move || {
         s.auth.logout();
@@ -756,7 +919,7 @@ mod tests {
     use crate::secrets::{MemorySecretStore, SecretStore};
     use crate::sso::{derive_owner_id, PortalLoginPayload};
     #[derive(Default)]
-    struct MockHost(Mutex<String>);
+    struct MockHost(Mutex<String>, AtomicBool);
     impl crate::auth::LoginHost for MockHost {
         fn start_login(&self, nonce: String) -> Result<(), String> {
             *self.0.lock().unwrap() = nonce;
@@ -772,7 +935,9 @@ mod tests {
                 r#"s:6:"_token";i:0;s:3:"rec";"#.into(),
             )])
         }
-        fn close_login(&self) {}
+        fn close_login(&self) {
+            self.1.store(true, Ordering::SeqCst)
+        }
     }
     impl crate::transport::SchoolTransport for Recording {
         fn recording_id(&self, _: url::Url) -> Result<String, NetworkError> {
@@ -780,11 +945,26 @@ mod tests {
         }
     }
     #[derive(Default, Clone)]
-    struct Recording(Arc<Mutex<&'static str>>, Arc<Mutex<Vec<String>>>);
+    struct Recording(
+        Arc<Mutex<&'static str>>,
+        Arc<Mutex<Vec<String>>>,
+        Option<String>,
+    );
 
     impl Transport for Recording {
         fn send(&self, request: &network::Request) -> Result<network::Response, NetworkError> {
             let path = url::Url::parse(&request.url).unwrap();
+            if let Some(base) = &self.2 {
+                if path.path().starts_with("/spocnewht/") {
+                    let url = format!("{}{}", base, &path[url::Position::BeforePath..]);
+                    return crate::transport::ReqwestTransport::new()?.send(&network::Request {
+                        url,
+                        method: request.method,
+                        headers: request.headers.clone(),
+                        body: request.body.clone(),
+                    });
+                }
+            }
             let mode = *self.0.lock().unwrap();
             let lid = path
                 .query_pairs()
@@ -841,6 +1021,9 @@ mod tests {
                 "/courseapi/v3/portal-home-setting/get-sub-info" => {
                     json!({"code":0,"data":{"resource_guid":"g","duration":2}})
                 }
+                "/courseapi/v3/web-socket/search-trans-result" if mode == "clues" => {
+                    json!({"code":0,"list":[{"all_content":[{"Text":"下周交作业","BeginSec":0,"EndSec":2}]}]})
+                }
                 "/courseapi/v3/web-socket/search-trans-result" => {
                     json!({"code":0,"list":[{"all_content":[{"Text":"课堂内容","BeginSec":0,"EndSec":2}]}]})
                 }
@@ -877,10 +1060,28 @@ mod tests {
         handle: BridgeHandle,
         client: Client,
         dir: TempDir,
+        refinements: Arc<clues_service::Refinements>,
     }
 
     impl Server {
         async fn start(seed: bool) -> Self {
+            Self::with_model(seed, None).await
+        }
+        async fn with_model(
+            seed: bool,
+            mock: Option<Arc<dyn buaa_core::assistant::ChatCompletionClient>>,
+        ) -> Self {
+            Self::configured(seed, mock, Default::default()).await
+        }
+        async fn configured(
+            seed: bool,
+            mock: Option<Arc<dyn buaa_core::assistant::ChatCompletionClient>>,
+            school_base: Option<String>,
+        ) -> Self {
+            let cas = school_base
+                .clone()
+                .map(CasLoginManager::local)
+                .unwrap_or_default();
             let dir = tempfile::tempdir().unwrap();
             let mut store = Store::open(&dir.path().join("test.sqlite3")).unwrap();
             if seed {
@@ -957,7 +1158,7 @@ mod tests {
             let config = BridgeConfig::new(dir.path().to_owned());
             let secrets = Arc::new(MemorySecretStore::default());
             let host = Arc::new(MockHost::default());
-            let school = Recording::default();
+            let school = Recording(Default::default(), Default::default(), school_base);
             let transport = school.clone();
             let auth = AuthManager::restore_from_store(
                 store,
@@ -965,13 +1166,19 @@ mod tests {
                 host.clone(),
                 Arc::new(move || Ok(Box::new(transport.clone()))),
             );
-            let handle = start_bridge(config, auth.clone()).await.unwrap();
+            let mut refinements = clues_service::Refinements::default();
+            refinements.mock = mock;
+            let refinements = Arc::new(refinements);
+            let handle = start_with_refinements(config, auth.clone(), refinements.clone(), cas)
+                .await
+                .unwrap();
             let client = Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
                 .build()
                 .unwrap();
             Self {
+                refinements,
                 handle,
                 auth,
                 host,
@@ -1400,6 +1607,8 @@ mod tests {
             s.request(Method::POST, "/api/bookmarks"),
             s.request(Method::DELETE, "/api/bookmarks/x"),
             s.request(Method::GET, "/api/clues"),
+            s.request(Method::GET, "/api/clues/refine"),
+            s.request(Method::POST, "/api/clues/refine"),
             s.request(Method::PATCH, "/api/clues/x"),
             s.request(Method::POST, "/api/clues/x/to-task"),
             s.request(Method::GET, "/api/today"),
@@ -1481,6 +1690,328 @@ mod tests {
             "private, max-age=300"
         );
         assert_eq!(response.text().await.unwrap(),"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n字幕\n\n01:00:01.125 --> 01:00:04.125\na b c\n\n");
+    }
+
+    mod refinement {
+        use super::*;
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Duration;
+
+        const PATH: &str = "/api/clues/refine";
+
+        #[derive(Default)]
+        struct Model {
+            calls: AtomicUsize,
+            blocked: AtomicBool,
+        }
+        impl buaa_core::assistant::ChatCompletionClient for Model {
+            fn complete(&self, body: Value) -> Result<Value, &'static str> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                for _ in 0..1000 {
+                    if !self.blocked.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(!self.blocked.load(Ordering::SeqCst), "model blocked");
+                assert_eq!(body["stream"], false);
+                let user = body["messages"][1]["content"].as_str().unwrap();
+                let input: Value = serde_json::from_str(user.split_once('\n').unwrap().1).unwrap();
+                let content = match input["lesson_title"].as_str().unwrap() {
+                    "误报" => json!({"clues":[]}).to_string(),
+                    "无效" => "bad JSON".into(),
+                    "超时" => return Err("请求超时"),
+                    _ => {
+                        let items: Vec<_>=rows(&input["candidates"]).iter().map(|c|json!({
+                            "kind":c["kind"],"title":"核对事项","date_ambiguous":false,"due_hint":"2026-05-08",
+                            "source_candidate_ids":[c["id"]],"quote":"模型伪造","start":10000
+                        })).collect();
+                        json!({"clues":items}).to_string()
+                    }
+                };
+                Ok(json!({"choices":[{"message":{"content":content}}]}))
+            }
+        }
+        impl Model {
+            async fn wait_calls(&self, n: usize) {
+                for _ in 0..500 {
+                    if self.calls.load(Ordering::SeqCst) >= n {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                panic!("model not called {n} times");
+            }
+        }
+        impl Server {
+            async fn configure(&self, model: &str) {
+                self.write_json(
+                    Method::PUT,
+                    "/api/model",
+                    json!({"base_url":"https://test.invalid/v1","model":model,"api_key":"test"}),
+                    200,
+                )
+                .await;
+            }
+            fn candidate(&self, id: &str, cid: &str, title: &str) {
+                let mut db = self.auth.db.lock().unwrap();
+                db.put(
+                    "a",
+                    Kind::Lesson,
+                    id,
+                    &json!({"course_id":cid,"id":id,"title":title,"date":"2026-05-01"}),
+                )
+                .unwrap();
+                db.put(
+                    "a",
+                    Kind::Material,
+                    id,
+                    &json!({"segments":[
+                        {"id":"s0","text":"下周五前交作业","start":4,"end":6},
+                        {"id":"s1","text":"期末闭卷","start":25,"end":27},
+                        {"id":"s2","text":"明天停课","start":50,"end":51},
+                        {"id":"s3","text":"重点掌握，签到算平时分","start":300,"end":301}
+                    ]}),
+                )
+                .unwrap();
+            }
+            async fn refined(&self) -> Value {
+                for _ in 0..300 {
+                    let status = self.get(PATH).await;
+                    if status["status"] != "running" {
+                        return status;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("refinement still running")
+            }
+        }
+
+        #[tokio::test]
+        async fn today_uses_anchored_clues_and_preserves_decisions() {
+            let model = Arc::new(Model::default());
+            let s = Server::with_model(true, Some(model.clone())).await;
+            assert_eq!(s.get(PATH).await["status"], "idle");
+            assert_eq!(
+                s.request(Method::POST, PATH)
+                    .json(&json!({}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                403
+            );
+            assert_eq!(
+                s.write_json(Method::POST, PATH, json!({}), 400).await["detail"],
+                "请先在「模型与设置」中配置模型与 API Key"
+            );
+            s.configure("m").await;
+            s.candidate("valid", "c", "正常");
+            s.candidate("empty", "c", "误报");
+            s.candidate("outside", "other", "误报");
+            let list = "/api/clues?course_id=c";
+            let first = s.get(list).await;
+            assert_eq!(
+                first["refinement"],
+                json!({"model_ready":true,"running":false,"unrefined_candidate_lessons":2,"refined_lessons":0})
+            );
+            assert_eq!(
+                first["counts"]["by_kind"],
+                json!({"homework":2,"exam":2,"schedule":2})
+            );
+            let hw = rows(&first["clues"])
+                .iter()
+                .find(|c| c["lesson_id"] == "valid" && c["kind"] == "homework")
+                .unwrap();
+            let path = format!("/api/clues/{}", hw["id"].as_str().unwrap());
+            model.blocked.store(true, Ordering::SeqCst);
+            let running = s
+                .write_json(Method::POST, PATH, json!({"course_id":"c"}), 200)
+                .await;
+            model.wait_calls(2).await;
+            assert_eq!(s.get(list).await["refinement"]["running"], true);
+            assert_eq!(
+                s.write_json(Method::POST, PATH, json!({"force":true}), 200)
+                    .await,
+                running
+            );
+            s.write_json(Method::PATCH, &path, json!({"bookmarked":true}), 200)
+                .await;
+            model.blocked.store(false, Ordering::SeqCst);
+            assert_eq!(s.refined().await["refined_lessons"], 2);
+            assert_eq!(s.get(list).await["refinement"]["refined_lessons"], 2);
+            let today = s.get("/api/today").await;
+            let visible: Vec<_> = rows(&today["pending_clues"])
+                .iter()
+                .filter(|v| v["course_id"] == "c")
+                .collect();
+            assert_eq!(visible.len(), 3);
+            for c in visible {
+                assert_eq!(c["refined"], true);
+                assert_eq!(c["title"], "核对事项");
+                assert_eq!(c["due_hint"], "2026-05-08");
+                let anchor = rows(&first["clues"])
+                    .iter()
+                    .find(|v| v["id"] == c["id"])
+                    .unwrap();
+                for k in ["quote", "start", "kind"] {
+                    assert_eq!(c[k], anchor[k]);
+                }
+            }
+            let task = s
+                .write_json(
+                    Method::POST,
+                    &format!("{path}/to-task"),
+                    json!({"title":"  "}),
+                    200,
+                )
+                .await;
+            assert_eq!(task["task"]["text"], "核对事项");
+            assert_eq!(task["clue"]["bookmarked"], true);
+            assert_eq!(
+                s.write_json(Method::POST, PATH, json!({}), 200).await["skipped_cached"],
+                2
+            );
+            assert_eq!(s.refined().await["status"], "completed");
+            assert_eq!(model.calls.load(Ordering::SeqCst), 3);
+            assert_eq!(rows(&s.get("/api/today").await["pending_clues"]).len(), 2);
+            s.write_json(
+                Method::POST,
+                PATH,
+                json!({"force":true,"course_id":"c"}),
+                200,
+            )
+            .await;
+            assert_eq!(s.refined().await["processed"], 2);
+            assert_eq!(
+                s.get("/api/clues?status=confirmed").await["clues"][0]["task_id"],
+                task["task"]["id"]
+            );
+            s.configure("changed").await;
+            assert_eq!(s.get(list).await["refinement"]["refined_lessons"], 0);
+            s.auth
+                .db
+                .lock()
+                .unwrap()
+                .put("a", Kind::Meta, "assistant_model", &json!({}))
+                .unwrap();
+            let offline = s.get(list).await;
+            assert_eq!(offline["refinement"]["model_ready"], false);
+            assert_eq!(offline["refinement"]["refined_lessons"], 2);
+            {
+                let mut db = s.auth.db.lock().unwrap();
+                let mut cache = db
+                    .get("a", Kind::Meta, "clue_refinements")
+                    .unwrap()
+                    .unwrap();
+                cache["empty"]["prompt_version"] = json!("old");
+                db.put("a", Kind::Meta, "clue_refinements", &cache).unwrap();
+                db.put(
+                    "a",
+                    Kind::Material,
+                    "valid",
+                    &json!({"segments":[{"id":"s0","text":"明天调课","start":3,"end":4}]}),
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                s.get(list).await["refinement"]["unrefined_candidate_lessons"],
+                2
+            );
+        }
+
+        #[tokio::test]
+        async fn bounded_requests_and_failures_do_not_hide_local_results() {
+            let model = Arc::new(Model::default());
+            let s = Server::with_model(true, Some(model.clone())).await;
+            s.configure("m").await;
+            for title in ["误报", "无效", "超时", "正常"] {
+                s.candidate(title, "c", title);
+            }
+            model.blocked.store(true, Ordering::SeqCst);
+            assert_eq!(
+                s.write_json(Method::POST, PATH, json!({}), 200).await["total"],
+                4
+            );
+            model.wait_calls(3).await;
+            assert_eq!(model.calls.load(Ordering::SeqCst), 3);
+            model.blocked.store(false, Ordering::SeqCst);
+            let done = s.refined().await;
+            assert_eq!(done["status"], "failed");
+            assert_eq!(done["processed"], 4);
+            assert_eq!(done["failed_lessons"], 2);
+            assert_eq!(done["refined_lessons"], 2);
+            let list = s.get("/api/clues").await;
+            assert_eq!(list["refinement"]["unrefined_candidate_lessons"], 2);
+            assert_eq!(
+                rows(&list["clues"])
+                    .iter()
+                    .filter(|c| c["refined"] == false)
+                    .count(),
+                6
+            );
+            let db = s.auth.db.lock().unwrap();
+            let cache = db
+                .get("a", Kind::Meta, "clue_refinements")
+                .unwrap()
+                .unwrap();
+            assert_eq!(cache["误报"]["clues"], json!([]));
+            assert!(cache.get("无效").is_none() && cache.get("超时").is_none());
+        }
+
+        #[tokio::test]
+        async fn single_and_batch_saves_trigger_refinement_without_blocking() {
+            let model = Arc::new(Model::default());
+            let s = Server::with_model(false, Some(model.clone())).await;
+            s.connect("abc").await;
+            s.configure("m").await;
+            let owner = derive_owner_id("abc");
+            s.seed_lessons(&owner, &["1", "3"]);
+            *s.school.0.lock().unwrap() = "clues";
+            model.blocked.store(true, Ordering::SeqCst);
+            s.job("/api/lessons/1/materials", "completed").await;
+            model.wait_calls(1).await;
+            s.run_batch(json!({"scope":"selected","lesson_ids":["3"]}))
+                .await;
+            model.wait_calls(2).await;
+            assert_eq!(s.get(PATH).await["status"], "running");
+            model.blocked.store(false, Ordering::SeqCst);
+            assert_eq!(s.refined().await["refined_lessons"], 2);
+        }
+
+        #[tokio::test]
+        async fn switching_accounts_discards_in_flight_results() {
+            let model = Arc::new(Model::default());
+            let s = Server::with_model(true, Some(model.clone())).await;
+            s.configure("m").await;
+            s.candidate("private", "c", "正常");
+            model.blocked.store(true, Ordering::SeqCst);
+            s.write_json(Method::POST, PATH, json!({}), 200).await;
+            model.wait_calls(1).await;
+            s.auth
+                .db
+                .lock()
+                .unwrap()
+                .set_setting("profile", &json!({"owner":"b"}))
+                .unwrap();
+            assert_eq!(s.get(PATH).await["status"], "idle");
+            model.blocked.store(false, Ordering::SeqCst);
+            // Observe the first account's worker without changing the active profile back.
+            for _ in 0..300 {
+                if s.refinements.finished("a") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(s.refinements.finished("a"));
+            let db = s.auth.db.lock().unwrap();
+            for owner in ["a", "b"] {
+                assert!(db
+                    .get(owner, Kind::Meta, "clue_refinements")
+                    .unwrap()
+                    .is_none());
+            }
+        }
     }
 
     #[tokio::test]
@@ -1583,6 +2114,31 @@ mod tests {
         );
         assert!(!md.contains("课程变动：明天停课"));
     }
+    #[tokio::test]
+    async fn app_routes_require_local_auth_and_writes_require_local_header() {
+        let s = Server::start(false).await;
+        for (method, path) in [
+            (Method::GET, "/api/app/info"),
+            (Method::POST, "/api/app/check-update"),
+            (Method::POST, "/api/app/open-data-dir"),
+        ] {
+            let request = s
+                .client
+                .request(method.clone(), s.url(path))
+                .header("x-buaa-local", "1");
+            assert_eq!(request.send().await.unwrap().status(), 403);
+            if method == Method::POST {
+                assert_eq!(s.request(method, path).send().await.unwrap().status(), 403);
+            }
+        }
+        let info = s.get("/api/app/info").await;
+        assert_eq!(
+            info,
+            json!({"version":env!("CARGO_PKG_VERSION"),"runtime":"tauri",
+            "platform":std::env::consts::OS,"arch":crate::updates::arch(),"can_open_data_dir":cfg!(desktop)})
+        );
+    }
+
     #[tokio::test]
     async fn account_state_and_lesson_materials_round_trip() {
         let s = Server::start(true).await;
@@ -1705,6 +2261,471 @@ mod tests {
             persisted.get("a", Kind::Automation, "c").unwrap().unwrap()["auto_analyze"],
             true
         );
+    }
+
+    const DIRECT: &str = "/api/auth/login/direct";
+    const PREPARE: &str = "/api/auth/login/prepare";
+    const CAPTCHA_ROUTE: &str = "/api/auth/login/captcha";
+    const TEST_PASSWORD: &str = " test-only+secret&= ";
+
+    async fn school_server(mode: &'static str) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().fallback(mock_school).with_state(mode);
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Server::configured(false, None, Some(base)).await
+    }
+
+    async fn mock_school(
+        State(mode): State<&'static str>,
+        method: Method,
+        uri: Uri,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> Response {
+        let cookies = headers
+            .get(header::COOKIE)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or_default();
+        let redirect = |location: &'static str, cookie: &'static str| {
+            (
+                StatusCode::FOUND,
+                [(header::LOCATION, location), (header::SET_COOKIE, cookie)],
+            )
+                .into_response()
+        };
+        match (method, uri.path()) {
+            (Method::GET, "/login") => {
+                assert!(headers.contains_key(header::USER_AGENT));
+                assert!(headers[header::ACCEPT]
+                    .to_str()
+                    .unwrap()
+                    .contains("text/html"));
+                assert!(cookies.is_empty());
+                let captcha = if mode == "captcha" {
+                    r#"<script>config.captcha="one"</script>"#
+                } else {
+                    ""
+                };
+                (
+                    [(header::SET_COOKIE, "sid=initial; Path=/; HttpOnly")],
+                    format!(r#"<input value="e+1" name="execution">{captcha}"#),
+                )
+                    .into_response()
+            }
+            (Method::GET, "/captcha") => {
+                assert!(cookies.contains("sid="));
+                let index = match uri.query().unwrap() {
+                    "captchaId=one" if !cookies.contains("seen=1") => 0,
+                    "captchaId=one" => 1,
+                    "captchaId=two" => 2,
+                    _ => panic!("unexpected captcha id"),
+                };
+                (
+                    [
+                        (header::SET_COOKIE, "seen=1; Path=/"),
+                        (header::CONTENT_TYPE, "image/jpeg"),
+                    ],
+                    vec![0xff, 0, index],
+                )
+                    .into_response()
+            }
+            (Method::POST, "/login") => {
+                assert!(headers[header::CONTENT_TYPE] == "application/x-www-form-urlencoded");
+                let form = url::form_urlencoded::parse(&body).collect::<HashMap<_, _>>();
+                assert_eq!(form["username"], "student");
+                assert_eq!(form["_eventId"], "submit");
+                assert_eq!(form["submit"], "登录");
+                assert_eq!(form["type"], "username_password");
+                assert!(form["password"] == TEST_PASSWORD);
+                if mode == "captcha" {
+                    assert!(cookies.contains("seen=1"));
+                    assert_eq!(form["captcha"], form["captchaResponse"]);
+                    if form["captcha"] != "correct" {
+                        assert!(cookies.contains("sid=initial"));
+                        assert_eq!(form["execution"], "e+1");
+                        return (StatusCode::UNAUTHORIZED,[(header::SET_COOKIE,"sid=retry; Path=/")],
+                            r#"<input name="execution" value="e2"><div id="errorDiv">验证码错误</div><img src="/captcha?captchaId=two">"#).into_response();
+                    }
+                    assert_eq!(form["execution"], "e2");
+                    assert!(cookies.contains("sid=retry"));
+                } else {
+                    assert!(cookies.contains("sid=initial"));
+                    assert_eq!(form["execution"], "e+1");
+                    assert!(!form.contains_key("captcha"));
+                }
+                match mode {
+                    "wrong"=>r#"<div id="errorDiv"><strong>密码不正确</strong></div><input name='execution' value='e2'>"#.into_response(),
+                    "mfa"=>"需要短信验证".into_response(),
+                    "external"=>redirect("https://buaa.edu.cn.evil.example/","CASTGC=ok; Path=/"),
+                    _=>redirect("/uc/","CASTGC=ok; Path=/")
+                }
+            }
+            (Method::GET, "/spocnewht/cas") => {
+                assert!(cookies.contains("CASTGC=ok"));
+                redirect(
+                    "/spocnew/cas?token=t%2B1&refreshToken=r%2B1",
+                    "ticket=ok; Path=/",
+                )
+            }
+            (Method::POST, "/spocnewht/sys/casLogin") => {
+                assert!(cookies.contains("ticket=ok"));
+                assert_eq!(headers["token"], "Inco-t+1");
+                assert_eq!(headers["x-requested-with"], "XMLHttpRequest");
+                assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"token":"t+1"})
+                );
+                let role = if mode == "teacher" { "02" } else { "01" };
+                Json(json!({"code":200,"content":{"jsdm":role,"yhdm":"abc","xm":"同学"}}))
+                    .into_response()
+            }
+            (_, path) if path.starts_with("/spocnewht/") => {
+                assert_eq!(headers["token"], "Inco-t+1");
+                assert_eq!(headers["rolecode"], "01");
+                let content = match path {
+                    "/spocnewht/component/queryXnxq" => json!([{"xnxq":"term"}]),
+                    "/spocnewht/jxkj/queryKclb" => {
+                        json!([{"kcid":"a","kcmc":"甲","juese":"3"},{"kcid":"b","kcmc":"乙","juese":"3"}])
+                    }
+                    "/spocnewht/jxkj/queryRlData" => json!([]),
+                    "/spocnewht/kc/queryYhSflx" => json!("2"),
+                    "/spocnewht/yun/getHxyTimestampAndSignature2" => {
+                        let id = if uri.query().unwrap().contains("kcid=a") {
+                            1
+                        } else {
+                            2
+                        };
+                        json!({"ktsl_url":"https://msa.buaa.edu.cn/entry","bind_id":id,"signature":"sig"})
+                    }
+                    _ => panic!("unexpected SPOC request"),
+                };
+                Json(json!({"code":200,"content":content})).into_response()
+            }
+            (Method::GET, "/entry") => {
+                let query = uri.query().unwrap();
+                assert!(query.contains("signature=sig"));
+                if query.contains("bind_id=1") || mode == "no_recording" {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                redirect(
+                    "http://yjapi.msa.buaa.edu.cn/authorize",
+                    "flow=ok; Domain=.msa.buaa.edu.cn; Secure; Path=/",
+                )
+            }
+            (Method::GET, "/authorize") => {
+                assert!(cookies.contains("flow=ok"));
+                ([(header::SET_COOKIE,"_token=s%3A6%3A%22_token%22%3Bi%3A0%3Bs%3A3%3A%22rec%22%3B; Path=/; Secure")],"ok").into_response()
+            }
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    async fn direct(s: &Server, id: &Value, captcha: &str) -> Value {
+        s.write_json(Method::POST,DIRECT,json!({"username":" student ","password":TEST_PASSWORD,"challenge_id":id,"captcha":captcha}),200).await
+    }
+
+    #[tokio::test]
+    async fn direct_login_sync_recording_and_no_password_persistence() {
+        let s = school_server("ok").await;
+        s.post("/api/auth/login", 202).await;
+        let nonce = s.host.0.lock().unwrap().clone();
+        let prep = s.post(PREPARE, 200).await;
+        assert_eq!(prep["captcha_required"], false);
+        let result = direct(&s, &prep["challenge_id"], "").await;
+        assert_eq!(result["status"], "ok", "{result}");
+        assert_eq!(result["auth"]["state"], "connected");
+        assert_eq!(result["auth"]["recording_authorized"], true);
+        assert_eq!(result["auth"]["profile"]["name"], "同学");
+        assert!(s.host.1.load(Ordering::SeqCst));
+        assert!(!s.auth.waiting(&nonce));
+        let state = s.settle().await;
+        assert_eq!(state["jobs"][0]["kind"], "sync");
+        assert_eq!(state["jobs"][0]["status"], "completed");
+        let credentials = s.secrets.load(&derive_owner_id("abc")).unwrap().unwrap();
+        assert_eq!(credentials.token, "t+1");
+        assert_eq!(credentials.refresh, "r+1");
+        assert_eq!(credentials.recording.as_deref(), Some("rec"));
+        assert!(!serde_json::to_string(&credentials)
+            .unwrap()
+            .contains(TEST_PASSWORD));
+        assert!(!result.to_string().contains(TEST_PASSWORD));
+        for file in std::fs::read_dir(s.dir.path()).unwrap().flatten() {
+            let bytes = std::fs::read(file.path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains(TEST_PASSWORD.trim()));
+        }
+        s.post("/api/auth/logout", 200).await;
+        assert_eq!(s.auth.vault.calls(), 0);
+    }
+    #[tokio::test]
+    async fn manual_account_switch_and_logout_never_access_the_vault() {
+        let s = school_server("ok").await;
+        let options = "/api/auth/login/options";
+        assert!(s.post(options, 200).await["username"].is_null());
+        s.auth
+            .db
+            .lock()
+            .unwrap()
+            .set_setting(
+                "profile",
+                &json!({
+                    "owner":"previous", "auto_login":false,
+                    "saved_login":{"username":"other","slot":"old"}
+                }),
+            )
+            .unwrap();
+        assert_eq!(s.post(options, 200).await["username"], "other");
+        s.auth
+            .vault
+            .write("old", Some("previous password"))
+            .unwrap();
+        let before = s.auth.vault.calls();
+        s.write_json(
+            Method::POST,
+            DIRECT,
+            json!({
+                "username":"other", "use_saved":true, "remember_password":false
+            }),
+            400,
+        )
+        .await;
+        assert_eq!(s.auth.vault.calls(), before);
+        assert_eq!(direct(&s, &Value::Null, "").await["status"], "ok");
+        s.settle().await;
+        s.post("/api/auth/logout", 200).await;
+        assert_eq!(
+            s.post(options, 200).await,
+            json!({"username":null,"auto_login":false})
+        );
+        let restored = AuthManager::restore_from_store(
+            Store::open(&s.dir.path().join("test.sqlite3")).unwrap(),
+            s.secrets.clone(),
+            s.host.clone(),
+            Arc::new(|| Ok(Box::new(Recording::default()))),
+        );
+        assert_eq!(restored.status()["logged_in"], false);
+        assert_eq!(restored.vault.calls(), 0);
+        assert_eq!(s.auth.vault.calls(), before);
+        let result = s
+            .write_json(
+                Method::POST,
+                DIRECT,
+                json!({
+                    "username":"student", "password":TEST_PASSWORD, "remember_password":true
+                }),
+                200,
+            )
+            .await;
+        assert_eq!(result["status"], "ok");
+        s.settle().await;
+        // Save the new password and remove the previous slot only after opt-in.
+        assert_eq!(s.auth.vault.calls(), before + 2);
+        assert!(s.auth.vault.read("old").is_err());
+    }
+
+    #[tokio::test]
+    async fn vault_failures_disable_automatic_login_and_allow_manual_login() {
+        let s = school_server("ok").await;
+        let options = "/api/auth/login/options";
+        s.auth
+            .db
+            .lock()
+            .unwrap()
+            .set_setting(
+                "profile",
+                &json!({
+                    "owner":"previous", "auto_login":true,
+                    "saved_login":{"username":"student","slot":"missing"}
+                }),
+            )
+            .unwrap();
+        let error = s
+            .write_json(
+                Method::POST,
+                DIRECT,
+                json!({
+                    "username":"student","remember_password":true,"use_saved":true,"auto_login":true
+                }),
+                400,
+            )
+            .await;
+        assert_eq!(error["detail"], "无法读取保存的密码，请重新输入");
+        assert_eq!(s.post(options, 200).await["auto_login"], false);
+        s.auth.vault.deny_writes.store(true, Ordering::SeqCst);
+        s.post("/api/auth/login/forget", 500).await;
+        assert_eq!(s.post(options, 200).await["username"], "student");
+        let result = s.write_json(Method::POST, DIRECT, json!({
+            "username":"student","password":TEST_PASSWORD,"remember_password":true,"auto_login":true
+        }), 200).await;
+        assert_eq!(result["status"], "ok");
+        assert!(result["warning"].is_string());
+        s.settle().await;
+        assert_eq!(
+            s.post(options, 200).await,
+            json!({"username":null,"auto_login":false})
+        );
+    }
+
+    #[tokio::test]
+    async fn remembered_login_is_account_bound_and_logout_disables_auto_login() {
+        let s = school_server("ok").await;
+        let options = "/api/auth/login/options";
+        let restore = || {
+            AuthManager::restore_from_store(
+                Store::open(&s.dir.path().join("test.sqlite3")).unwrap(),
+                s.secrets.clone(),
+                s.host.clone(),
+                Arc::new(|| Ok(Box::new(Recording::default()))),
+            )
+            .status()["logged_in"]
+                .clone()
+        };
+        let first = s
+            .write_json(
+                Method::POST,
+                DIRECT,
+                json!({
+                    "username":"student","password":TEST_PASSWORD,"remember_password":true
+                }),
+                200,
+            )
+            .await;
+        assert_eq!(first["status"], "ok");
+        s.settle().await;
+        assert_eq!(restore(), false);
+        assert_eq!(
+            s.post(options, 200).await,
+            json!({"username":"student","auto_login":false})
+        );
+        let profile = s.auth.db.lock().unwrap().get_setting("profile").unwrap();
+        assert!(!profile.to_string().contains(TEST_PASSWORD.trim()));
+        let slot = profile["saved_login"]["slot"].as_str().unwrap();
+        assert!(s.auth.vault.read(slot).unwrap() == TEST_PASSWORD);
+        s.post("/api/auth/logout", 200).await;
+        s.write_json(
+            Method::POST,
+            DIRECT,
+            json!({"username":"other","use_saved":true,"remember_password":true}),
+            400,
+        )
+        .await;
+        let next = s
+            .write_json(
+                Method::POST,
+                DIRECT,
+                json!({
+                    "username":"student","use_saved":true,"remember_password":true,"auto_login":true
+                }),
+                200,
+            )
+            .await;
+        assert_eq!(next["status"], "ok");
+        assert!(!next.to_string().contains(TEST_PASSWORD.trim()));
+        s.settle().await;
+        assert_eq!(restore(), true);
+        s.post("/api/auth/logout", 200).await;
+        assert_eq!(restore(), false);
+        assert_eq!(
+            s.post(options, 200).await,
+            json!({"username":"student","auto_login":false})
+        );
+        s.post("/api/auth/login/forget", 200).await;
+        assert!(s.auth.vault.read(slot).is_err());
+        assert!(s.post(options, 200).await["username"].is_null());
+    }
+
+    #[tokio::test]
+    async fn direct_login_manual_captcha_retry() {
+        let s = school_server("captcha").await;
+        let prep = s.post(PREPARE, 200).await;
+        assert_eq!(prep["captcha_required"], true);
+        assert_eq!(prep["captcha_image"], "data:image/jpeg;base64,/wAA");
+        assert_ne!(
+            s.post(CAPTCHA_ROUTE, 200).await["challenge_id"],
+            prep["challenge_id"]
+        );
+        let missing = direct(&s, &prep["challenge_id"], "").await;
+        assert_eq!(missing["status"], "captcha_required");
+        assert_eq!(missing["captcha_image"], "data:image/jpeg;base64,/wAB");
+        assert_ne!(missing["challenge_id"], prep["challenge_id"]);
+        let wrong = direct(&s, &missing["challenge_id"], "wrong").await;
+        assert_eq!(wrong["status"], "captcha_required");
+        assert_eq!(wrong["captcha_image"], "data:image/jpeg;base64,/wAC");
+        assert_eq!(wrong["error"], "验证码错误");
+        assert_eq!(
+            direct(&s, &wrong["challenge_id"], " correct ").await["status"],
+            "ok"
+        );
+        s.settle().await;
+    }
+    #[tokio::test]
+    async fn direct_login_rejections_and_recording_failure() {
+        for (mode, msg) in [
+            ("wrong", "密码不正确"),
+            ("external", "跳转地址不安全"),
+            ("teacher", "请在教学空间切换为学生角色后重试"),
+            ("mfa", "额外安全验证"),
+        ] {
+            let s = school_server(mode).await;
+            let response = direct(&s, &Value::Null, "").await;
+            assert_eq!(
+                response["status"],
+                if mode == "mfa" {
+                    "fallback_required"
+                } else {
+                    "error"
+                }
+            );
+            assert!(
+                response["error"].as_str().unwrap().contains(msg),
+                "{response}"
+            );
+            if mode == "wrong" {
+                assert!(response["challenge_id"].is_string())
+            }
+            assert_eq!(s.auth.status()["logged_in"], false);
+        }
+        let s = school_server("no_recording").await;
+        let response = direct(&s, &Value::Null, "").await;
+        assert_eq!(response["auth"]["logged_in"], true);
+        assert_eq!(response["auth"]["recording_authorized"], false);
+        s.settle().await;
+    }
+    #[tokio::test]
+    async fn direct_login_requires_session_csrf_and_credentials() {
+        let s = Server::start(false).await;
+        for path in [
+            DIRECT,
+            PREPARE,
+            CAPTCHA_ROUTE,
+            "/api/auth/login/options",
+            "/api/auth/login/forget",
+        ] {
+            assert_eq!(
+                s.request(Method::POST, path).send().await.unwrap().status(),
+                403
+            );
+            assert_eq!(
+                s.client
+                    .post(s.url(path))
+                    .header("X-BUAA-Local", "1")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                403
+            );
+        }
+        for body in [
+            json!({"username":" ","password":"x"}),
+            json!({"username":"student","password":""}),
+        ] {
+            assert_eq!(
+                s.write_json(Method::POST, DIRECT, body, 400).await["detail"],
+                "请输入学号和密码"
+            );
+        }
     }
 
     fn payload(id: &str) -> PortalLoginPayload {

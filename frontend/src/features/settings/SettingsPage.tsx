@@ -2,7 +2,7 @@ import {useCallback, useEffect, useState} from 'react'
 import {AlertTriangle, Bell, Bug, Check, Copy, Download, ExternalLink, FileText, FolderOpen, RefreshCw} from 'lucide-react'
 import {api} from '@/app/api'
 import {useApp} from '@/app/store'
-import type {DailyPreferences, NotificationCategories} from '@/app/types'
+import type {AppInfo, DailyPreferences, NotificationCategories} from '@/app/types'
 import {Switch} from '@/shared/ui/switch'
 import {PageHeader, SkeletonBlock, StatusBadge} from '@/shared/ui/workbench'
 
@@ -210,8 +210,99 @@ function DesktopPanel({desktop}: {desktop: DesktopBridge}) {
   )
 }
 
+function updateSummary(notes: string) {
+  const lines = notes.split(/\r?\n/).filter(line => /^[-*] /.test(line))
+  if (!lines.length) return notes.trim()
+  return lines.slice(0, 3).map(line => line.replace(/^[-*] /, '• ').replace(/\*\*|`/g, '')).join('\n')
+}
+
+function TauriPanel({info}: {info: AppInfo}) {
+  const {appUpdate, checkAppUpdate} = useApp()
+  const [checking, setChecking] = useState(false)
+  const [checkedManually, setCheckedManually] = useState(false)
+  const [checkError, setCheckError] = useState('')
+  const [opening, setOpening] = useState(false)
+  const [openError, setOpenError] = useState('')
+
+  async function checkUpdate() {
+    setChecking(true)
+    setCheckError('')
+    try {
+      await checkAppUpdate()
+      setCheckedManually(true)
+    } catch (error) {
+      setCheckError(error instanceof Error ? error.message : '检查更新失败，请稍后重试。')
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  async function openData() {
+    setOpening(true)
+    setOpenError('')
+    try {
+      const result = await api<{ok: boolean; message?: string}>('/app/open-data-dir', {method: 'POST'})
+      if (!result.ok) setOpenError(result.message || '无法打开数据目录。')
+    } catch (error) {
+      setOpenError(error instanceof Error ? error.message : '无法打开数据目录。')
+    } finally {
+      setOpening(false)
+    }
+  }
+
+  return (
+    <div id="desktop-settings" className="wb-settings-stack">
+      <section className="wb-settings-card" aria-labelledby="app-updates-heading">
+        <div className="wb-settings-card-head">
+          <h2 id="app-updates-heading">应用版本与更新</h2>
+          <StatusBadge tone="neutral">v{info.version}</StatusBadge>
+        </div>
+        <div className="wb-settings-card-body" aria-live="polite">
+          <div className="wb-inline-actions">
+            <button type="button" className="wb-btn wb-btn-secondary" disabled={checking} onClick={checkUpdate}>
+              <RefreshCw size={14} className={checking ? 'wb-spin' : undefined} aria-hidden="true" />
+              {checking ? '正在检查…' : '检查更新'}
+            </button>
+            {checkedManually && appUpdate && !appUpdate.update_available && (
+              <span>{appUpdate.latest_version ? '已是最新版本' : '暂无正式版本'}</span>
+            )}
+          </div>
+          {checkError && <div className="wb-alert wb-alert-danger">{checkError}</div>}
+          {appUpdate?.update_available && (
+            <div className="wb-release-box">
+              <strong>发现新版本 v{appUpdate.latest_version}</strong>
+              {appUpdate.notes && <pre>{updateSummary(appUpdate.notes)}</pre>}
+              <div className="wb-inline-actions">
+                {appUpdate.download_url && (
+                  <a className="wb-btn wb-btn-primary" href={appUpdate.download_url} title={appUpdate.asset_name ?? undefined}>
+                    <Download size={14} aria-hidden="true" />下载安装包
+                  </a>
+                )}
+                <a className="wb-btn wb-btn-secondary" href={appUpdate.release_url}>
+                  <ExternalLink size={14} aria-hidden="true" />查看发布页
+                </a>
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+      {info.can_open_data_dir && (
+        <section className="wb-settings-card" aria-labelledby="local-data-heading">
+          <div className="wb-settings-card-head">
+            <h2 id="local-data-heading">本地数据</h2>
+            <button type="button" className="wb-btn wb-btn-secondary" disabled={opening} onClick={openData}>
+              <FolderOpen size={14} aria-hidden="true" />打开数据目录
+            </button>
+          </div>
+          {openError && <div role="alert" className="wb-alert wb-alert-danger">{openError}</div>}
+        </section>
+      )}
+    </div>
+  )
+}
+
 export function SettingsPage() {
-  const {state, loading, refresh, notify} = useApp()
+  const {state, appInfo, loading, refresh, notify} = useApp()
   const [baseUrl, setBaseUrl] = useState('')
   const [modelName, setModelName] = useState('')
   const [apiKey, setApiKey] = useState('')
@@ -293,12 +384,20 @@ export function SettingsPage() {
   async function copyDiagnostics() {
     const coursesCount = state?.courses.length ?? 0
     const automationsOn = (state?.automations ?? []).filter(a => a.enabled).length
-    const desktopVer = desktop ? await desktop.settings().then(s => s.version).catch(() => 'unknown') : 'web'
+    const info = desktop
+      ? null
+      : appInfo ??
+        (await api<AppInfo>('/app/info')
+          .then(res => (res?.runtime === 'tauri' ? res : null))
+          .catch(() => null))
+    const runtime = desktop
+      ? `Desktop v${await desktop.settings().then(s => s.version).catch(() => 'unknown')}`
+      : info ? `Tauri v${info.version}` : 'Web / Source'
     const lines = [
       'BUAA Learn Diagnostics (Sanitized)',
-      `- Runtime: ${desktop ? `Desktop v${desktopVer}` : 'Web / Source'}`,
-      `- Platform: ${navigator.platform || 'unknown'}`,
-      `- Semester: ${state?.semester || 'unset'}`,
+      `- Runtime: ${runtime}`,
+      `- Platform: ${info ? `${info.platform} ${info.arch}` : navigator.platform || 'unknown'}`,
+      `- Semester: ${state?.semester?.id || 'unset'}`,
       `- Courses: ${coursesCount} (Automations enabled: ${automationsOn})`,
       `- Model configured: ${state?.model.ready ? 'yes' : 'no'} (${state?.model.model || 'none'})`,
       `- Logged in: ${state?.auth?.logged_in ? 'yes' : 'no'}`,
@@ -454,8 +553,7 @@ export function SettingsPage() {
               <div className="wb-pref-quiet-controls">
                 <input
                   type="time"
-                  className="wb-search-date-input"
-                  style={{width: 96}}
+                  className="wb-search-date-input wb-pref-time-input"
                   value={prefs.quiet_hours.start}
                   disabled={!prefs.quiet_hours.enabled || savingPrefs}
                   onChange={e =>
@@ -469,8 +567,7 @@ export function SettingsPage() {
                 <span>–</span>
                 <input
                   type="time"
-                  className="wb-search-date-input"
-                  style={{width: 96}}
+                  className="wb-search-date-input wb-pref-time-input"
                   value={prefs.quiet_hours.end}
                   disabled={!prefs.quiet_hours.enabled || savingPrefs}
                   onChange={e =>
@@ -526,7 +623,7 @@ export function SettingsPage() {
           </div>
         </section>
 
-        {desktop && <DesktopPanel desktop={desktop} />}
+        {desktop ? <DesktopPanel desktop={desktop} /> : appInfo && <TauriPanel info={appInfo} />}
 
         <section className="wb-settings-card" aria-labelledby="about-oss-heading">
           <div className="wb-settings-card-head">

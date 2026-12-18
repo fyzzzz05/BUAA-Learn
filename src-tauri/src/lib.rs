@@ -1,14 +1,20 @@
 pub mod auth;
 pub mod bridge;
+pub mod cas_login;
+#[cfg(any(desktop, test))]
+mod migration;
+mod password;
 pub mod secrets;
 pub mod sso;
 pub mod transport;
+mod updates;
 
 use std::sync::Arc;
 
 use bridge::{BridgeConfig, StaticAssets};
 use buaa_core::store::Store;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
 fn app_context() -> tauri::Context<tauri::Wry> {
@@ -37,12 +43,25 @@ pub fn run() {
     let context = app_context();
     let assets = bundled_assets(&context);
     tauri::Builder::default()
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .setup(move |app| {
             let data_directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_directory)?;
             let store = Store::open(&data_directory.join("buaa.sqlite3"))?;
+            #[cfg(desktop)]
+            let store = {
+                let mut store = store;
+                if let Some(parent) = data_directory.parent() {
+                    migration::import_electron(&mut store, parent);
+                }
+                store
+            };
             let config = BridgeConfig {
-                data_directory: data_directory.clone(),
+                data_directory: data_directory.canonicalize()?,
                 assets,
             };
             #[cfg(target_os = "windows")]
@@ -62,8 +81,20 @@ pub fn run() {
                 .append_pair("token", &handle.bootstrap_token);
             let origin = url.origin();
             app.manage(handle.shutdown);
+            let handle = app.handle().clone();
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .on_navigation(move |target| target.origin() == origin);
+                .on_navigation(move |target| {
+                    if updates::external_link(target) {
+                        let app = handle.clone();
+                        let link = target.to_string();
+                        std::thread::spawn(move || {
+                            if app.opener().open_url(link, None::<&str>).is_err() {
+                                eprintln!("[updates] 无法打开系统浏览器");
+                            }
+                        });
+                    }
+                    target.origin() == origin
+                });
             #[cfg(desktop)]
             let window = window.title("BUAA Learn").inner_size(1200.0, 800.0);
             let _main = window.build()?;

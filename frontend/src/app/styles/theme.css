@@ -435,6 +435,37 @@ a {
   animation: wb-pulse 1.5s ease-in-out infinite;
 }
 
+.wb-update-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #d97706;
+  flex-shrink: 0;
+}
+
+.wb-update-dot-collapsed {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  pointer-events: none;
+}
+
+.wb-trigger-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.wb-trigger-wrap > .wb-update-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  pointer-events: none;
+}
+
 .wb-spinner {
   width: 12px;
   height: 12px;
@@ -553,7 +584,16 @@ a {
   border-radius: 8px;
   background: transparent;
   color: var(--wb-ink-2);
+  -webkit-tap-highlight-color: transparent;
   transition: background-color 0.14s ease, color 0.14s ease;
+}
+.wb-icon-btn:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-icon-btn:focus-visible {
+  background: rgba(23, 32, 42, 0.08);
+  color: var(--wb-ink);
 }
 .wb-icon-btn:hover:not(:disabled) {
   background: rgba(23, 32, 42, 0.06);
@@ -1130,6 +1170,152 @@ a {
   color: var(--wb-muted);
 }
 
+/* Mobile Day Agenda View */
+.wb-tt-mobile-agenda {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.wb-tt-mobile-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  padding: 5px;
+  border-radius: 13px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+  box-shadow: var(--wb-shadow-xs);
+}
+.wb-tt-mobile-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 7px 2px 6px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--wb-ink-2);
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.wb-tt-mobile-day:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-tt-mobile-day:focus-visible {
+  background: var(--wb-brand-soft);
+}
+.wb-tt-mobile-weekday {
+  font-size: 11px;
+  color: var(--wb-muted);
+  line-height: 1.2;
+}
+.wb-tt-mobile-date {
+  font-size: 14.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+.wb-tt-mobile-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: transparent;
+  margin-top: 1px;
+}
+.wb-tt-mobile-day.has-classes .wb-tt-mobile-dot {
+  background: var(--wb-brand);
+}
+.wb-tt-mobile-day.is-today:not(.is-selected) {
+  background: var(--wb-brand-soft);
+  color: var(--wb-brand);
+}
+.wb-tt-mobile-day.is-today:not(.is-selected) .wb-tt-mobile-weekday {
+  color: var(--wb-brand);
+}
+.wb-tt-mobile-day.is-selected {
+  background: var(--wb-brand);
+  color: #ffffff;
+}
+.wb-tt-mobile-day.is-selected .wb-tt-mobile-weekday {
+  color: rgba(255, 255, 255, 0.85);
+}
+.wb-tt-mobile-day.is-selected.has-classes .wb-tt-mobile-dot {
+  background: #ffffff;
+}
+.wb-tt-mobile-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wb-tt-mobile-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--course-color) 20%, var(--wb-border));
+  border-left: 4px solid var(--course-color);
+  background: var(--wb-surface);
+  text-align: left;
+  box-shadow: var(--wb-shadow-xs);
+  -webkit-tap-highlight-color: transparent;
+}
+.wb-tt-mobile-card:focus {
+  outline: none;
+  box-shadow: var(--wb-shadow-xs);
+}
+.wb-tt-mobile-card:focus-visible {
+  background: var(--wb-brand-soft);
+}
+.wb-tt-mobile-card.is-unlinked {
+  border-left-style: dashed;
+}
+.wb-tt-mobile-card-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.wb-tt-mobile-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.wb-tt-mobile-time {
+  font-family: var(--wb-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--course-color);
+}
+.wb-tt-mobile-room {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--wb-muted);
+}
+.wb-tt-mobile-name {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--wb-ink);
+  line-height: 1.38;
+}
+.wb-tt-mobile-teacher {
+  font-size: 12px;
+  color: var(--wb-ink-2);
+}
+.wb-tt-mobile-arrow {
+  color: var(--wb-muted);
+  flex-shrink: 0;
+}
+
 /* ═══ Courses Grid ═══ */
 .wb-filter-bar {
   display: flex;
@@ -1160,7 +1346,16 @@ a {
   border: 1px solid var(--wb-border);
   background: var(--wb-surface);
   box-shadow: var(--wb-shadow-xs);
+  -webkit-tap-highlight-color: transparent;
   transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.wb-course-card:focus {
+  outline: none;
+  box-shadow: var(--wb-shadow-xs);
+}
+.wb-course-card:focus-visible {
+  background: var(--wb-brand-soft);
+  border-color: var(--wb-brand-border);
 }
 .wb-course-card:hover {
   transform: translateY(-2px);
@@ -1199,14 +1394,13 @@ a {
   line-height: 1.38;
 }
 .wb-course-teacher {
-  margin: 0;
+  margin: 0 0 12px;
   font-size: 13px;
   color: var(--wb-ink-2);
 }
 .wb-course-card-foot {
   margin-top: auto;
   padding-top: 14px;
-  margin-top: 14px;
   border-top: 1px solid var(--wb-border-soft);
   display: flex;
   align-items: center;
@@ -1399,6 +1593,9 @@ a {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+.wb-stage-exports:empty {
+  display: none;
 }
 .wb-stage-scroll {
   position: relative;
@@ -2626,7 +2823,17 @@ details[open] > summary .wb-tl-chevron {
   flex-direction: column;
   gap: 10px;
 }
+#desktop-settings .wb-btn-secondary:hover {
+  border-color: var(--wb-border-strong);
+}
+#desktop-settings .wb-btn:focus-visible {
+  outline: 2px solid var(--wb-brand);
+  outline-offset: 2px;
+}
 .wb-release-box pre {
+  max-height: 16rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
   margin: 0;
   font-family: inherit;
   font-size: 12.5px;
@@ -2834,6 +3041,349 @@ details[open] > summary .wb-tl-chevron {
   text-align: center;
   color: var(--wb-muted);
   font-size: 13px;
+}
+
+/* Full-Screen Auth Gate & Boot Screen */
+.wb-boot-screen,
+.wb-login-screen {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) 20px calc(24px + env(safe-area-inset-bottom, 0px));
+  background:
+    radial-gradient(ellipse 80% 48% at 50% 0%, rgba(38, 96, 148, 0.065), transparent 72%),
+    var(--wb-bg);
+}
+.wb-boot-error {
+  width: min(460px, 100%);
+}
+.wb-login-shell {
+  width: min(400px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 20px;
+}
+.wb-login-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.wb-login-brand-emblem {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--wb-brand-soft);
+  border: 1px solid var(--wb-brand-border);
+  color: var(--wb-brand);
+  box-shadow: var(--wb-shadow-xs);
+}
+.wb-login-brand-name {
+  margin: 0;
+  font-family: var(--wb-font-serif);
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--wb-ink);
+}
+.wb-login-brand-name em {
+  font-style: italic;
+  font-weight: 500;
+}
+.wb-login-card {
+  padding: 26px 24px;
+  border-radius: 18px;
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  box-shadow: var(--wb-shadow-md);
+}
+.wb-login-form-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.wb-login-offline-btn {
+  align-self: center;
+  border: 0;
+  background: transparent;
+  color: var(--wb-muted);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.wb-login-offline-btn:hover {
+  background: var(--wb-subtle);
+  color: var(--wb-ink);
+}
+.wb-login-offline-btn:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-login-offline-btn:focus-visible {
+  background: var(--wb-brand-soft);
+  color: var(--wb-brand);
+}
+
+/* In-app Native Login Modal */
+.wb-login-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 88;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(23, 32, 42, 0.34);
+  backdrop-filter: blur(2px);
+}
+.wb-login-dialog {
+  width: min(400px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  padding: 20px;
+  border-radius: 16px;
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border-strong);
+  box-shadow: var(--wb-shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.wb-login-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.wb-login-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.wb-login-mark {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--wb-brand-soft);
+  border: 1px solid var(--wb-brand-border);
+  color: var(--wb-brand);
+}
+.wb-login-head h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--wb-ink);
+}
+.wb-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.wb-login-options,
+.wb-login-options label {
+  display: flex;
+  align-items: center;
+}
+.wb-login-options {
+  justify-content: space-between;
+  gap: 12px;
+  margin: -3px 0;
+}
+.wb-login-options label {
+  gap: 8px;
+  min-height: 36px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.wb-login-options [data-slot="checkbox"]:focus-visible {
+  outline: 2px solid var(--wb-brand);
+  outline-offset: 3px;
+}
+.wb-login-eye-btn[hidden] {
+  display: none;
+}
+.wb-login-error {
+  margin-bottom: 2px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.wb-login-error-action {
+  margin-left: auto;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+.wb-login-error-action:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-login-error-action:focus-visible {
+  background: var(--wb-bg-hover);
+}
+.wb-login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wb-login-field label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--wb-ink);
+}
+.wb-login-field input {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--wb-border-strong);
+  background: var(--wb-bg);
+  color: var(--wb-ink);
+  font-size: 14px;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.wb-login-field input:focus {
+  outline: none;
+  box-shadow: none;
+  border-color: var(--wb-brand);
+  background: var(--wb-surface);
+}
+.wb-login-field input:focus-visible {
+  background: var(--wb-surface);
+}
+.wb-login-password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.wb-login-password-wrap input {
+  padding-right: 38px;
+}
+.wb-login-eye-btn {
+  position: absolute;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--wb-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.wb-login-eye-btn:hover,
+.wb-login-eye-btn:focus-visible {
+  background: var(--wb-surface-2);
+  color: var(--wb-ink);
+}
+.wb-login-eye-btn:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-login-captcha-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 118px;
+  gap: 8px;
+  align-items: stretch;
+}
+.wb-login-captcha-btn {
+  position: relative;
+  padding: 0;
+  border-radius: 9px;
+  border: 1px solid var(--wb-border-strong);
+  background: #faf9f6;
+  overflow: hidden;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  -webkit-tap-highlight-color: transparent;
+}
+.wb-login-captcha-btn:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-login-captcha-btn:focus-visible {
+  background: var(--wb-brand-soft);
+}
+.wb-login-captcha-btn img {
+  width: 100%;
+  height: 42px;
+  object-fit: contain;
+  display: block;
+}
+.wb-login-captcha-refresh {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.85);
+  color: var(--wb-ink-2);
+  display: grid;
+  place-items: center;
+}
+.wb-login-submit,
+.wb-login-fallback {
+  width: 100%;
+  justify-content: center;
+}
+.wb-login-submit {
+  min-height: 44px;
+  border-radius: 10px;
+}
+.wb-login-fallback {
+  min-height: 42px;
+  border-radius: 10px;
+}
+.wb-login-submit:focus,
+.wb-login-fallback:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-login-divider {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--wb-muted);
+}
+.wb-login-divider::before,
+.wb-login-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--wb-border-soft);
+}
+.wb-login-divider span {
+  padding: 0 10px;
+}
+.wb-login-note {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--wb-muted);
+  text-align: center;
 }
 
 .wb-slide-lightbox {
@@ -4610,6 +5160,21 @@ details[open] > summary .wb-tl-chevron {
   justify-content: space-between;
   gap: 10px;
 }
+.wb-clues-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.wb-clues-refine-btn:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-clues-refine-btn:focus-visible {
+  background: var(--wb-brand-soft);
+  color: var(--wb-brand);
+}
 .wb-clues-kind-pills {
   display: flex;
   flex-wrap: wrap;
@@ -4756,11 +5321,27 @@ details[open] > summary .wb-tl-chevron {
   cursor: not-allowed;
 }
 
+.wb-clue-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--wb-ink);
+}
 .wb-clue-quote {
   margin: 0;
   font-size: 14px;
   line-height: 1.7;
   color: var(--wb-ink);
+}
+.wb-clue-quote.is-secondary {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--wb-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .wb-clue-context {
   padding: 8px 11px;
@@ -5036,6 +5617,20 @@ details[open] > summary .wb-tl-chevron {
   color: var(--wb-muted);
   padding: 6px 2px;
 }
+.wb-today-clues-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wb-today-clue-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--wb-border-soft);
+  background: var(--wb-surface-2);
+}
 
 .wb-pref-row {
   display: flex;
@@ -5080,6 +5675,9 @@ details[open] > summary .wb-tl-chevron {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+.wb-search-date-input.wb-pref-time-input {
+  width: 96px;
 }
 
 @media (max-width: 900px) {
@@ -5152,14 +5750,144 @@ details[open] > summary .wb-tl-chevron {
     padding-bottom: calc(var(--wb-mobile-tabbar-h) + env(safe-area-inset-bottom, 0px));
   }
   .wb-page {
-    padding: 16px 14px 32px;
+    padding: 14px 12px 26px;
+  }
+  .wb-page-header {
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .wb-page-title-row {
+    gap: 4px 8px;
+  }
+  .wb-page-header h1 {
+    font-size: 21px;
+  }
+  .wb-alert {
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .wb-alert > span {
+    flex: 1 1 200px;
+    min-width: 0;
+  }
+  .wb-empty {
+    padding: 36px 16px;
+  }
+  .wb-tt-toolbar {
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .wb-tt-nav {
+    width: 100%;
+    gap: 6px;
+  }
+  .wb-tt-week-select {
+    flex: 1;
+    min-width: 112px;
+    max-width: 160px;
+  }
+  .wb-tt-range {
+    font-size: 12px;
+    margin-left: 0;
+  }
+  .wb-tt-toolbar-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .wb-tt-card {
+    max-height: calc(100dvh - 280px);
+  }
+  .wb-filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .wb-filter-bar .wb-search-input {
+    width: 100%;
+  }
+  .wb-courses-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .wb-course-grid,
+  .wb-cards-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .wb-course-card {
+    min-height: 138px;
+    padding: 12px;
+    border-radius: 13px;
+  }
+  .wb-course-card-top {
+    margin-bottom: 8px;
+  }
+  .wb-course-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+  .wb-course-icon svg {
+    width: 15px;
+    height: 15px;
+  }
+  .wb-course-title {
+    font-size: 14px;
+    line-height: 1.35;
+    margin-bottom: 3px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .wb-course-teacher {
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-bottom: 10px;
+  }
+  .wb-course-card-foot {
+    margin-top: auto;
+    padding-top: 9px;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .wb-course-card-foot .wb-badge {
+    padding: 2px 6px;
+    font-size: 10.5px;
+  }
+  .wb-course-card-foot .wb-course-pack-link {
+    padding: 2px 6px;
+    font-size: 11px;
+    gap: 3px;
+    white-space: nowrap;
+  }
+  .wb-today-header-meta {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .wb-today-card {
+    padding: 13px 14px;
+  }
+  .wb-today-row {
+    padding: 9px 6px;
+    gap: 8px;
+  }
+  .wb-today-row .wb-badge {
+    flex-shrink: 0;
   }
   .wb-topbar {
     padding: env(safe-area-inset-top, 0px) 12px 0;
     min-height: calc(52px + env(safe-area-inset-top, 0px));
+    height: auto;
     gap: 8px;
   }
   .wb-topbar-left {
+    flex: 1;
     min-width: 0;
     gap: 6px;
   }
@@ -5168,7 +5896,9 @@ details[open] > summary .wb-tl-chevron {
   }
   .wb-breadcrumb {
     font-size: 14.5px;
-    max-width: 44vw;
+    flex: 1;
+    min-width: 0;
+    max-width: none;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -5177,14 +5907,22 @@ details[open] > summary .wb-tl-chevron {
     gap: 6px;
     flex-shrink: 0;
   }
+  .wb-topbar-right .wb-btn-sm {
+    min-height: 30px;
+    padding: 0 9px;
+    font-size: 12px;
+    gap: 5px;
+  }
+  .wb-job-pill {
+    max-width: 34px;
+    padding: 0 9px;
+  }
   .wb-job-pill-text {
     display: none;
   }
-  .wb-cmd-trigger {
-    display: none;
-  }
+  .wb-cmd-trigger,
   .wb-mobile-search-btn {
-    display: inline-flex;
+    display: none;
   }
   .wb-search-hit {
     flex-direction: column;
@@ -5214,31 +5952,149 @@ details[open] > summary .wb-tl-chevron {
     z-index: 45;
     box-shadow: var(--wb-shadow-lg);
   }
+  .wb-lesson-shell.is-catalog-collapsed .wb-lesson-catalog {
+    box-shadow: none;
+    pointer-events: none;
+  }
   .wb-lesson-inspector,
   .wb-assistant-inspector {
-    top: env(safe-area-inset-top, 0px);
+    top: 0;
     left: 0;
     right: 0;
     bottom: 0;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    border-left: 0;
+    z-index: 86;
+  }
+  .wb-inspector-inner,
+  .wb-assistant-inspector .wb-inspector-inner {
     width: 100%;
+  }
+  .wb-inspector-head {
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 14px 12px;
+  }
+  .wb-inspector-body {
+    padding: 14px 14px calc(18px + env(safe-area-inset-bottom, 0px));
+  }
+  .wb-drawer {
+    width: 100vw;
     max-width: 100vw;
     border-left: 0;
-    z-index: 70;
+  }
+  .wb-drawer-head {
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 16px 14px;
+  }
+  .wb-drawer-body {
+    padding: 16px;
+  }
+  .wb-drawer-footer {
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  .wb-toast-viewport {
+    left: 12px;
+    right: 12px;
+    bottom: calc(var(--wb-mobile-tabbar-h) + env(safe-area-inset-bottom, 0px) + 12px);
+    align-items: center;
+  }
+  .wb-floating-savebar {
+    bottom: calc(var(--wb-mobile-tabbar-h) + env(safe-area-inset-bottom, 0px) + 10px);
+    width: calc(100vw - 20px);
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 12px 14px;
+  }
+  .wb-floating-save-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .wb-floating-save-actions .wb-btn {
+    width: 100%;
+  }
+  .wb-stage-reopen {
+    padding: 6px 14px 0;
   }
   .wb-stage-header,
   .wb-stage-scroll {
     padding-inline: 14px;
   }
   .wb-stage-header {
-    padding-block: 12px;
+    padding-block: 10px;
+  }
+  .wb-stage-scroll {
+    padding-block: 14px 28px;
+  }
+  .wb-stage-scroll.is-transcript-mode {
+    padding: 10px 14px 0;
+  }
+  .wb-stage-title-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .wb-stage-title-row h2 {
+    font-size: 17px;
+    margin-bottom: 4px;
+  }
+  .wb-stage-primary-actions {
+    width: 100%;
+    gap: 8px;
+  }
+  .wb-stage-primary-actions .wb-btn {
+    flex: 1;
+    min-height: 32px;
+    padding: 0 10px;
+    font-size: 12.5px;
+  }
+  .wb-stage-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .wb-stage-exports {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .wb-tl-card {
+    grid-template-columns: 16px minmax(0, 1fr);
     gap: 10px;
   }
-  .wb-stage-top,
-  .wb-stage-bar,
-  .wb-stage-exports,
-  .wb-assistant-bar {
-    flex-wrap: wrap;
+  .wb-tl-body {
+    padding: 13px 14px;
+    margin-bottom: 10px;
+  }
+  .wb-transcript-bar {
     gap: 8px;
+    margin-bottom: 10px;
+  }
+  .wb-transcript-bar .wb-search-input {
+    width: 100%;
+  }
+  .wb-transcript-row {
+    gap: 10px;
+    padding: 9px 8px;
+  }
+  .wb-transcript-row time {
+    width: 56px;
+    font-size: 11.5px;
+  }
+  .wb-transcript-row p {
+    font-size: 13.5px;
+    line-height: 22px;
+  }
+  .wb-slides-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .wb-slide-card span {
+    padding: 6px 8px;
+    font-size: 11px;
+  }
+  .wb-findings-col {
+    padding: 14px;
   }
   .wb-segmented {
     max-width: 100%;
@@ -5255,16 +6111,159 @@ details[open] > summary .wb-tl-chevron {
     border-radius: 10px;
     background: #0f172a;
   }
+  .wb-pack-course-bar {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+  .wb-pack-course-bar-main {
+    flex: 1 1 100%;
+  }
+  .wb-pack-course-select-wrap {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+  }
+  .wb-pack-course-bar-meta {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .wb-pack-section {
+    padding: 14px;
+    gap: 12px;
+  }
+  .wb-pack-checks {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .wb-pack-check-item {
+    min-height: 40px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--wb-subtle);
+  }
+  .wb-pack-custom-lessons {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .wb-pack-actions-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .wb-pack-actions-bar .wb-btn {
+    width: 100%;
+    min-height: 40px;
+    justify-content: center;
+  }
+  .wb-pack-lesson-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .wb-assistant-bar {
+    padding: 8px 12px;
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+  .wb-assistant-bar-left {
+    flex: 1;
+    min-width: 0;
+  }
+  .wb-assistant-bar-right {
+    flex-shrink: 0;
+  }
   .wb-assistant-scroll,
   .wb-composer-dock {
     padding-inline: 12px;
   }
-  .wb-composer-dock {
-    padding-bottom: 10px;
+  .wb-assistant-scroll {
+    padding-block: 14px;
   }
-  .wb-course-grid,
-  .wb-cards-grid {
-    grid-template-columns: 1fr;
+  .wb-assistant-welcome {
+    padding: 18px 4px 14px;
+  }
+  .wb-assistant-welcome h2 {
+    font-size: 19px;
+  }
+  .wb-assistant-welcome p {
+    font-size: 13px;
+    margin-bottom: 16px;
+  }
+  .wb-user-bubble {
+    max-width: 90%;
+  }
+  .wb-answer-footer {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .wb-composer-dock {
+    padding-bottom: 8px;
+  }
+  .wb-composer-shell {
+    padding: 10px 12px 8px;
+  }
+  .wb-composer-toolbar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .wb-composer-scope {
+    flex: 1 1 130px;
+    min-width: 0;
+    max-width: none;
+  }
+  .wb-composer-right {
+    margin-left: auto;
+    max-width: 100%;
+    gap: 6px;
+  }
+  .wb-composer-model {
+    min-width: 0;
+    max-width: 44vw;
+  }
+  .wb-usage-strip {
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 11px;
+  }
+  .wb-slide-lightbox {
+    width: calc(100vw - 16px);
+    max-height: 88dvh;
+    border-radius: 12px;
+  }
+  .wb-tasks-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .wb-tasks-course-filter {
+    width: 100%;
+  }
+  .wb-clues-filters {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .wb-clues-actions {
+    justify-content: flex-start;
+  }
+  .wb-today-clue-card {
+    padding: 11px 12px;
+  }
+  .wb-task-row {
+    flex-wrap: wrap;
+    padding: 13px 14px;
+    gap: 10px;
+  }
+  .wb-task-row .wb-amber-pill {
+    margin-left: 33px;
+  }
+  .wb-clue-card {
+    padding: 13px 14px;
+  }
+  .wb-clue-btn {
+    min-height: 34px;
+    padding: 6px 11px;
   }
   .wb-cmd-dialog {
     width: calc(100vw - 24px);
@@ -5274,6 +6273,17 @@ details[open] > summary .wb-tl-chevron {
     transform: none;
     top: calc(14px + env(safe-area-inset-top, 0px));
   }
+  .wb-auto-toolbar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .wb-auto-toolbar .wb-search-input {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+  .wb-auto-head-row {
+    font-size: 11px;
+  }
   .wb-auto-head-row,
   .wb-auto-row {
     grid-template-columns: 44px minmax(0, 1fr) 76px;
@@ -5282,6 +6292,43 @@ details[open] > summary .wb-tl-chevron {
   .wb-job-row {
     grid-template-columns: 1fr;
     gap: 8px;
+    padding: 13px 14px;
+  }
+  .wb-diag-row summary {
+    padding: 12px 14px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .wb-diag-body {
+    padding: 0 14px 12px 16px;
+  }
+  .wb-settings-card-head {
+    padding: 12px 14px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .wb-settings-form,
+  .wb-settings-card-body {
+    padding: 14px;
+    gap: 12px;
+  }
+  .wb-pref-row {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .wb-pref-info {
+    flex: 1 1 200px;
+    min-width: 0;
+  }
+  .wb-pref-quiet-controls {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .wb-search-date-input.wb-pref-time-input {
+    flex: 1;
+    min-width: 92px;
+    max-width: 120px;
+    width: auto;
   }
   .wb-app-footer {
     padding: 14px 14px 20px;
@@ -5289,16 +6336,15 @@ details[open] > summary .wb-tl-chevron {
   }
   .wb-mobile-tabbar {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
     z-index: 42;
     height: calc(var(--wb-mobile-tabbar-h) + env(safe-area-inset-bottom, 0px));
-    padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
-    background: rgba(250, 249, 246, 0.96);
-    backdrop-filter: blur(12px);
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px));
+    background: var(--wb-bg);
     border-top: 1px solid var(--wb-border);
   }
   .wb-mobile-tab {
@@ -5346,6 +6392,25 @@ details[open] > summary .wb-tl-chevron {
   .wb-mobile-tab-label {
     font-size: 11px;
     line-height: 1.2;
+  }
+  .wb-login-screen {
+    justify-content: center;
+    padding: calc(20px + env(safe-area-inset-top, 0px)) 16px calc(20px + env(safe-area-inset-bottom, 0px));
+  }
+  .wb-login-card {
+    padding: 22px 18px;
+    border-radius: 16px;
+  }
+  .wb-login-backdrop {
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  .wb-login-dialog {
+    padding: 18px 16px;
+    border-radius: 15px;
+    gap: 12px;
+  }
+  .wb-login-captcha-row {
+    grid-template-columns: minmax(0, 1fr) 108px;
   }
 }
 

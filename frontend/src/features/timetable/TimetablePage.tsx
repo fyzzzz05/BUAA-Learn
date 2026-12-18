@@ -1,8 +1,7 @@
-import {useMemo, useState, type CSSProperties} from 'react'
+import {useEffect, useMemo, useRef, useState, type CSSProperties} from 'react'
 import {
   ArrowRight,
   CalendarDays,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -35,12 +34,34 @@ import {
 import {timetableView} from './web-model'
 
 const HOUR_HEIGHT = 64
+const SHORT_DAY_NAMES = ['一', '二', '三', '四', '五', '六', '日'] as const
+const AUTO_TIMETABLE_SYNC_COOLDOWN_MS = 15_000
+let lastAutoTimetableSyncAt = 0
+let lastAutoTimetableSyncOwner = ''
 
 export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}) {
   const {state, loading, login, enqueueAction} = useApp()
   const [selectedWeek, setSelectedWeek] = useState<number | null>(null)
   const [viewMode, setViewMode] = useState<'weekdays' | 'full'>('weekdays')
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 768px)').matches
+      : typeof window !== 'undefined'
+        ? window.innerWidth <= 768
+        : false,
+  )
+  const [mobileLayout, setMobileLayout] = useState<'day' | 'week'>('day')
+  const [selectedDayIdx, setSelectedDayIdx] = useState(0)
   const [selectedEntry, setSelectedEntry] = useState<CourseEntry | null>(null)
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia('(max-width: 768px)')
+    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches)
+    setIsMobile(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
 
   const courses = state?.courses ?? []
   const timetable = state?.timetable ?? {rows: []}
@@ -51,6 +72,27 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
         (j.status === 'queued' || j.status === 'running'),
     ),
   )
+
+  const loggedIn = Boolean(state?.auth.logged_in)
+  const ownerKey = state?.auth.profile?.owner || (loggedIn ? '__logged_in__' : '')
+  const autoSyncedOwnerRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!loggedIn) return
+    if (autoSyncedOwnerRef.current === ownerKey) return
+    if (syncing) {
+      autoSyncedOwnerRef.current = ownerKey
+      return
+    }
+    const now = Date.now()
+    const ownerChanged = ownerKey !== lastAutoTimetableSyncOwner
+    const cooledDown = now - lastAutoTimetableSyncAt >= AUTO_TIMETABLE_SYNC_COOLDOWN_MS
+    autoSyncedOwnerRef.current = ownerKey
+    if (!ownerChanged && !cooledDown) return
+    lastAutoTimetableSyncAt = now
+    lastAutoTimetableSyncOwner = ownerKey
+    void enqueueAction('/timetable/sync', undefined, {silent: true})
+  }, [loggedIn, ownerKey, syncing, enqueueAction])
 
   const view = useMemo(
     () => timetableView(timetable, courses, selectedWeek),
@@ -68,6 +110,27 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
   )
   const timedEntries = view.entries.filter(e => e.start !== null && e.end !== null)
   const unknownEntries = view.entries.filter(e => e.start === null || e.end === null)
+
+  const weekStartDate = view.dates[0] ?? ''
+  const hasWeekEntries = view.entries.length > 0
+  const todayInWeekIdx = view.dates.indexOf(clock.date)
+  const weekResetKey = `${view.week}:${weekStartDate}:${hasWeekEntries ? '1' : '0'}:${todayInWeekIdx}`
+  useEffect(() => {
+    if (todayInWeekIdx >= 0) {
+      setSelectedDayIdx(todayInWeekIdx)
+      return
+    }
+    const firstClassIdx = view.dates.findIndex(d => view.entries.some(e => e.date === d))
+    setSelectedDayIdx(firstClassIdx >= 0 ? firstClassIdx : 0)
+    // Only reset default day when switching week or when schedule entries first load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [weekResetKey])
+
+  const selectedDate = view.dates[selectedDayIdx] ?? view.dates[0]
+  const selectedDayEntries = useMemo(
+    () => view.entries.filter(e => e.date === selectedDate),
+    [view.entries, selectedDate],
+  )
 
   const semesterText = state?.semester?.id ? termLabel(state.semester.id) : ''
 
@@ -97,23 +160,22 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
         title="课程表"
         meta={semesterText ? <span className="wb-subtitle">{semesterText}</span> : undefined}
         actions={
-          <>
-            {timetable.rows.length > 0 && (
-              <StatusBadge tone={view.fullSemester ? 'green' : 'amber'}>
-                <CheckCircle2 size={13} aria-hidden="true" />
-                {view.fullSemester ? '整学期已同步' : '已同步本周'}
-              </StatusBadge>
-            )}
+          loggedIn ? (
             <button
               type="button"
-              className="wb-btn wb-btn-primary"
-              disabled={!state?.auth.logged_in || syncing}
-              onClick={() => void enqueueAction('/timetable/sync', '正在同步最新课表…')}
+              className="wb-icon-btn wb-tt-refresh-btn"
+              disabled={syncing}
+              title={syncing ? '正在同步课表…' : '刷新课表'}
+              aria-label={syncing ? '正在同步课表' : '刷新课表'}
+              onClick={() => {
+                lastAutoTimetableSyncAt = Date.now()
+                lastAutoTimetableSyncOwner = ownerKey
+                void enqueueAction('/timetable/sync', '正在同步最新课表…')
+              }}
             >
-              <RefreshCw size={14} className={syncing ? 'wb-spin' : undefined} aria-hidden="true" />
-              <span>{syncing ? '同步中…' : '同步课表'}</span>
+              <RefreshCw size={15} className={syncing ? 'wb-spin' : undefined} aria-hidden="true" />
             </button>
-          </>
+          ) : undefined
         }
       />
 
@@ -202,7 +264,7 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
             </div>
 
             <div className="wb-tt-toolbar-right">
-              {viewMode === 'weekdays' && weekendCount > 0 && (
+              {(!isMobile || mobileLayout === 'week') && viewMode === 'weekdays' && weekendCount > 0 && (
                 <button
                   type="button"
                   className="wb-btn wb-btn-ghost wb-btn-sm"
@@ -211,127 +273,209 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
                   周末有 {weekendCount} 节课
                 </button>
               )}
-              <SegmentedTabs
-                id="tt-view"
-                value={viewMode}
-                onChange={setViewMode}
-                ariaLabel="课表视图切换"
-                options={[
-                  {value: 'weekdays', label: '工作日'},
-                  {value: 'full', label: '完整周'},
-                ]}
-              />
+              {isMobile ? (
+                <SegmentedTabs<'day' | 'week'>
+                  id="tt-mobile-layout"
+                  value={mobileLayout}
+                  onChange={setMobileLayout}
+                  ariaLabel="课表视图切换"
+                  options={[
+                    {value: 'day', label: '日视图'},
+                    {value: 'week', label: '周视图'},
+                  ]}
+                />
+              ) : (
+                <SegmentedTabs
+                  id="tt-view"
+                  value={viewMode}
+                  onChange={setViewMode}
+                  ariaLabel="课表视图切换"
+                  options={[
+                    {value: 'weekdays', label: '工作日'},
+                    {value: 'full', label: '完整周'},
+                  ]}
+                />
+              )}
             </div>
           </div>
 
-          <div className={`wb-tt-card ${viewMode === 'full' ? 'is-full-week' : ''}`}>
-            <div
-              className="wb-tt-board"
-              style={
-                {
-                  '--days': visibleDays,
-                  '--hour-height': `${HOUR_HEIGHT}px`,
-                } as CSSProperties
-              }
-            >
-              <div className="wb-tt-days">
-                <div className="wb-tt-time-head">时间</div>
-                {visibleDates.map((dateStr, idx) => {
+          {isMobile && mobileLayout === 'day' ? (
+            <div className="wb-tt-mobile-agenda">
+              <div className="wb-tt-mobile-days" role="tablist" aria-label="选择星期">
+                {view.dates.map((dateStr, idx) => {
+                  const hasClasses = view.entries.some(e => e.date === dateStr)
                   const isToday = dateStr === clock.date
+                  const isSelected = idx === selectedDayIdx
                   return (
-                    <div key={dateStr} className={`wb-tt-day ${isToday ? 'is-today' : ''}`}>
-                      <span>{dayNames[idx]}</span>
-                      <strong>{Number(dateStr.slice(8, 10))}</strong>
-                    </div>
+                    <button
+                      key={dateStr}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      aria-label={`${dayNames[idx]} ${shortDate(dateStr)}`}
+                      className={`wb-tt-mobile-day ${isToday ? 'is-today' : ''} ${isSelected ? 'is-selected' : ''} ${hasClasses ? 'has-classes' : ''}`}
+                      onClick={() => setSelectedDayIdx(idx)}
+                    >
+                      <span className="wb-tt-mobile-weekday">{SHORT_DAY_NAMES[idx]}</span>
+                      <strong className="wb-tt-mobile-date">{Number(dateStr.slice(8, 10))}</strong>
+                      <i className="wb-tt-mobile-dot" aria-hidden="true" />
+                    </button>
                   )
                 })}
               </div>
 
-              <div
-                className="wb-tt-grid"
-                style={{height: `${hours.length * HOUR_HEIGHT}px`}}
-              >
-                <div className="wb-tt-time-rail" aria-hidden="true">
-                  {hours.map((hour, i) => (
-                    <time key={hour} style={{top: `${i * HOUR_HEIGHT}px`}}>
-                      {String(hour).padStart(2, '0')}:00
-                    </time>
+              {selectedDayEntries.length === 0 ? (
+                <EmptyState
+                  compact
+                  icon={<CalendarDays size={22} />}
+                  title={`${dayNames[selectedDayIdx]}暂无已排课程`}
+                />
+              ) : (
+                <div className="wb-tt-mobile-cards">
+                  {selectedDayEntries.map(entry => {
+                    const color = colorMap[entry.code || entry.courseID || entry.name] || '#266094'
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        className={`wb-tt-mobile-card ${!entry.courseID ? 'is-unlinked' : ''}`}
+                        style={{'--course-color': color} as CSSProperties}
+                        onClick={() => setSelectedEntry(entry)}
+                      >
+                        <div className="wb-tt-mobile-card-body">
+                          <div className="wb-tt-mobile-card-meta">
+                            <time className="wb-tt-mobile-time">{entry.time}</time>
+                            {entry.room && (
+                              <span className="wb-tt-mobile-room">
+                                <MapPin size={12} aria-hidden="true" />
+                                <span>{entry.room}</span>
+                              </span>
+                            )}
+                          </div>
+                          <strong className="wb-tt-mobile-name">{entry.name}</strong>
+                          {entry.teachers && (
+                            <span className="wb-tt-mobile-teacher">{entry.teachers}</span>
+                          )}
+                        </div>
+                        <ChevronRight size={16} className="wb-tt-mobile-arrow" aria-hidden="true" />
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className={`wb-tt-card ${viewMode === 'full' ? 'is-full-week' : ''}`}>
+                <div
+                  className="wb-tt-board"
+                  style={
+                    {
+                      '--days': visibleDays,
+                      '--hour-height': `${HOUR_HEIGHT}px`,
+                    } as CSSProperties
+                  }
+                >
+                  <div className="wb-tt-days">
+                    <div className="wb-tt-time-head">时间</div>
+                    {visibleDates.map((dateStr, idx) => {
+                      const isToday = dateStr === clock.date
+                      return (
+                        <div key={dateStr} className={`wb-tt-day ${isToday ? 'is-today' : ''}`}>
+                          <span>{dayNames[idx]}</span>
+                          <strong>{Number(dateStr.slice(8, 10))}</strong>
+                        </div>
+                      )
+                    })}
+                  </div>
+
+                  <div
+                    className="wb-tt-grid"
+                    style={{height: `${hours.length * HOUR_HEIGHT}px`}}
+                  >
+                    <div className="wb-tt-time-rail" aria-hidden="true">
+                      {hours.map((hour, i) => (
+                        <time key={hour} style={{top: `${i * HOUR_HEIGHT}px`}}>
+                          {String(hour).padStart(2, '0')}:00
+                        </time>
+                      ))}
+                    </div>
+
+                    {visibleDates.map(dateStr => {
+                      const isToday = dateStr === clock.date
+                      const dayEntries = timedEntries.filter(e => e.date === dateStr)
+                      const showNow =
+                        isToday &&
+                        clock.minutes >= view.firstHour * 60 &&
+                        clock.minutes <= view.lastHour * 60
+                      const nowTop = ((clock.minutes - view.firstHour * 60) * HOUR_HEIGHT) / 60
+
+                      return (
+                        <div
+                          key={dateStr}
+                          className={`wb-tt-col ${isToday ? 'is-today' : ''}`}
+                        >
+                          {showNow && (
+                            <div className="wb-tt-now" style={{top: `${nowTop}px`}} aria-hidden="true">
+                              <span />
+                              <i />
+                            </div>
+                          )}
+                          {dayEntries.map(entry => {
+                            const rect = position(entry, view.firstHour, HOUR_HEIGHT)
+                            const color = colorMap[entry.code || entry.courseID || entry.name] || '#266094'
+                            const widthPct = 100 / Math.max(1, entry.lanes)
+                            const leftPct = entry.lane * widthPct
+                            const compact = rect.height < 64
+                            return (
+                              <button
+                                key={entry.id}
+                                type="button"
+                                className={`wb-tt-course ${compact ? 'is-compact' : ''} ${!entry.courseID ? 'is-unlinked' : ''}`}
+                                style={
+                                  {
+                                    '--course-color': color,
+                                    top: `${rect.top}px`,
+                                    height: `${rect.height}px`,
+                                    left: `calc(${leftPct}% + 4px)`,
+                                    width: `calc(${widthPct}% - 8px)`,
+                                  } as CSSProperties
+                                }
+                                onClick={() => setSelectedEntry(entry)}
+                              >
+                                <strong>{entry.name}</strong>
+                                <span className="wb-tt-course-time">{entry.time}</span>
+                                {entry.room && <span className="wb-tt-course-room">{entry.room}</span>}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )
+                    })}
+
+                    {timedEntries.filter(e => visibleDates.includes(e.date)).length === 0 && (
+                      <div className="wb-tt-week-empty">第 {view.week} 周暂无已排课程</div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {unknownEntries.length > 0 && (
+                <div className="wb-tt-unknown">
+                  <span>未标明节次的课程</span>
+                  {unknownEntries.map(item => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="wb-btn wb-btn-secondary wb-btn-sm"
+                      onClick={() => setSelectedEntry(item)}
+                    >
+                      {item.name}
+                    </button>
                   ))}
                 </div>
-
-                {visibleDates.map(dateStr => {
-                  const isToday = dateStr === clock.date
-                  const dayEntries = timedEntries.filter(e => e.date === dateStr)
-                  const showNow =
-                    isToday &&
-                    clock.minutes >= view.firstHour * 60 &&
-                    clock.minutes <= view.lastHour * 60
-                  const nowTop = ((clock.minutes - view.firstHour * 60) * HOUR_HEIGHT) / 60
-
-                  return (
-                    <div
-                      key={dateStr}
-                      className={`wb-tt-col ${isToday ? 'is-today' : ''}`}
-                    >
-                      {showNow && (
-                        <div className="wb-tt-now" style={{top: `${nowTop}px`}} aria-hidden="true">
-                          <span />
-                          <i />
-                        </div>
-                      )}
-                      {dayEntries.map(entry => {
-                        const rect = position(entry, view.firstHour, HOUR_HEIGHT)
-                        const color = colorMap[entry.code || entry.courseID || entry.name] || '#266094'
-                        const widthPct = 100 / Math.max(1, entry.lanes)
-                        const leftPct = entry.lane * widthPct
-                        const compact = rect.height < 64
-                        return (
-                          <button
-                            key={entry.id}
-                            type="button"
-                            className={`wb-tt-course ${compact ? 'is-compact' : ''} ${!entry.courseID ? 'is-unlinked' : ''}`}
-                            style={
-                              {
-                                '--course-color': color,
-                                top: `${rect.top}px`,
-                                height: `${rect.height}px`,
-                                left: `calc(${leftPct}% + 4px)`,
-                                width: `calc(${widthPct}% - 8px)`,
-                              } as CSSProperties
-                            }
-                            onClick={() => setSelectedEntry(entry)}
-                          >
-                            <strong>{entry.name}</strong>
-                            <span className="wb-tt-course-time">{entry.time}</span>
-                            {entry.room && <span className="wb-tt-course-room">{entry.room}</span>}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )
-                })}
-
-                {timedEntries.filter(e => visibleDates.includes(e.date)).length === 0 && (
-                  <div className="wb-tt-week-empty">第 {view.week} 周暂无已排课程</div>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {unknownEntries.length > 0 && (
-            <div className="wb-tt-unknown">
-              <span>未标明节次的课程</span>
-              {unknownEntries.map(item => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="wb-btn wb-btn-secondary wb-btn-sm"
-                  onClick={() => setSelectedEntry(item)}
-                >
-                  {item.name}
-                </button>
-              ))}
-            </div>
+              )}
+            </>
           )}
         </>
       )}

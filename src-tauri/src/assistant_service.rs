@@ -49,10 +49,46 @@ fn base(m: &Value) -> &str {
         b
     }
 }
-pub(super) fn config(root: &FsPath, m: &Value, o: &str) -> Value {
-    let has = !key(root, o).is_empty();
+fn valid_url(url: &str) -> bool {
+    (url.starts_with("http://") || url.starts_with("https://"))
+        && url::Url::parse(url).is_ok_and(|parsed| {
+            parsed.has_host()
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.query().is_none()
+                && parsed.fragment().is_none()
+        })
+}
+
+pub(super) struct ClientConfig {
+    pub model: String,
+    pub client: Client,
+}
+
+pub(super) fn client_config(
+    root: &FsPath,
+    db: &Store,
+    o: &str,
+) -> Result<Option<ClientConfig>, ApiError> {
+    let m = settings(db, o)?;
     let model = s(&m["model"]).trim();
-    json!({"ready":has&&!model.is_empty(),"base_url":base(m),"model":model,"assistant_models":rows(&m["assistant_models"]).iter().filter_map(Value::as_str).collect::<Vec<_>>(),"has_key":has,"has_api_key":has})
+    let url = base(&m);
+    let key = key(root, o);
+    if model.is_empty() || key.trim().is_empty() || !valid_url(url) {
+        return Ok(None);
+    }
+    Ok(Some(ClientConfig {
+        model: model.into(),
+        client: Client {
+            url: url.into(),
+            key,
+        },
+    }))
+}
+pub(super) fn config(root: &FsPath, m: &Value, o: &str) -> Value {
+    let has = !key(root, o).trim().is_empty();
+    let model = s(&m["model"]).trim();
+    json!({"ready":has&&!model.is_empty()&&valid_url(base(m)),"base_url":base(m),"model":model,"assistant_models":rows(&m["assistant_models"]).iter().filter_map(Value::as_str).collect::<Vec<_>>(),"has_key":has,"has_api_key":has})
 }
 #[derive(Deserialize)]
 struct Settings {
@@ -70,8 +106,7 @@ async fn save(
         let Json(input) = body?;
         let model = input.model.trim();
         let url = if input.base_url.trim().is_empty() { DEFAULT } else { input.base_url.trim().trim_end_matches('/') };
-        let parsed = url::Url::parse(url).map_err(|_| INVALID)?;
-        if model.is_empty() || !matches!(parsed.scheme(), "http" | "https") || !(url.starts_with("http://") || url.starts_with("https://")) || !parsed.username().is_empty() || parsed.password().is_some() || parsed.query().is_some() || parsed.fragment().is_some() {
+        if model.is_empty() || !valid_url(url) {
             return Err(INVALID);
         }
         let m = json!({"base_url":url,"model":model,"assistant_models":input.assistant_models.unwrap_or_default()});
@@ -167,7 +202,7 @@ fn history(db: &Store, o: &str) -> Result<Vec<Value>, ApiError> {
 async fn context(State(state): State<Shared>) -> ApiResult {
     account(state, |db, o| Ok(json!({"scopes":scopes(db,o)?,"models":models(&settings(db,o)?),"history":history(db,o)?}))).await
 }
-struct Client {
+pub(super) struct Client {
     url: String,
     key: String,
 }
@@ -227,12 +262,10 @@ async fn launch(state: Shared, o: String, request: Value) -> ApiResult {
         if current != o {
             return Err(MISSING);
         }
+        let ClientConfig { client, model: default_model } = client_config(&service.data_directory,db,&o)?
+            .ok_or(ApiError(StatusCode::BAD_REQUEST, "请先在设置中配置模型和 API Key"))?;
         let m = settings(db, &o)?;
-        let key = key(&service.data_directory, &o);
-        if key.is_empty() || s(&m["model"]).trim().is_empty() {
-            return Err(ApiError(StatusCode::BAD_REQUEST, "请先在设置中配置模型和 API Key"));
-        }
-        let model = request["model"].as_str().filter(|v| !v.is_empty()).unwrap_or(s(&m["model"]));
+        let model = request["model"].as_str().filter(|v| !v.is_empty()).unwrap_or(&default_model);
         if !models(&m).iter().any(|v| v["id"] == model) || s(&request["question"]).trim().is_empty() {
             return Err(INVALID);
         }
@@ -259,7 +292,6 @@ async fn launch(state: Shared, o: String, request: Value) -> ApiResult {
         }
         runs.insert((o.clone(), id), run.clone());
         drop(runs);
-        let client = Client { key, url: base(&m).into() };
         tokio::task::spawn_blocking(move || {
             if let Err(e) = execute(&service, &o, &run, &client, input) {
                 run.tx.send_modify(|v| {

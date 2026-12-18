@@ -38,6 +38,7 @@ import {useApp} from '@/app/store'
 import {courseHref, searchHref, type ParsedRoute} from '@/app/router'
 import type {SearchHit, SearchResponse} from '@/app/types'
 import {formatClock} from '@/shared/lib/format'
+import {LoginModal} from '@/features/auth/LoginModal'
 import {ToastViewport} from '@/shared/ui/workbench'
 
 const MAIN_NAV = [
@@ -53,6 +54,7 @@ const MAIN_NAV = [
 const MOBILE_TAB_NAV = [
   {id: 'today', href: '#/today', label: '今日', icon: Sun},
   {id: 'timetable', href: '#/timetable', label: '课表', icon: CalendarDays},
+  {id: 'courses', href: '#/courses', label: '课程', icon: Library},
   {id: 'pack', href: '#/pack', label: '资料包', icon: Package},
   {id: 'tasks', href: '#/tasks', label: '事项', icon: NotebookPen},
 ] as const
@@ -271,8 +273,21 @@ function ShellInner({
   onNavigate: (href: string) => void
   children: ReactNode
 }) {
-  const {state, recentCourseIds, toasts, dismissToast, commandOpen, setCommandOpen, login, logout} = useApp()
+  const {
+    state,
+    appUpdate,
+    recentCourseIds,
+    toasts,
+    dismissToast,
+    commandOpen,
+    setCommandOpen,
+    loginOpen,
+    setLoginOpen,
+    login,
+    logout,
+  } = useApp()
   const {state: sidebarState, isMobile, setOpenMobile} = useSidebar()
+  const hasAppUpdate = Boolean(appUpdate?.update_available && appUpdate.latest_version)
 
   useEffect(() => {
     setCommandOpen(false)
@@ -393,11 +408,15 @@ function ShellInner({
               {BOTTOM_NAV.map(link => {
                 const Icon = link.icon
                 const isActive = activeNav === link.id
+                const showUpdateDot = link.id === 'settings' && hasAppUpdate
+                const tooltipText = showUpdateDot
+                  ? `${link.label} · 新版本 v${appUpdate?.latest_version}`
+                  : link.label
                 return (
                   <SidebarMenuItem key={link.id}>
                     <SidebarMenuButton
                       isActive={isActive}
-                      tooltip={link.label}
+                      tooltip={tooltipText}
                       render={
                         <a
                           href={link.href}
@@ -413,6 +432,21 @@ function ShellInner({
                       <SidebarMenuBadge>
                         <span className="wb-live-dot" aria-label="有运行中的任务" />
                       </SidebarMenuBadge>
+                    )}
+                    {showUpdateDot && (
+                      sidebarState === 'collapsed' && !isMobile ? (
+                        <span
+                          className="wb-update-dot wb-update-dot-collapsed"
+                          aria-label={`发现新版本 v${appUpdate?.latest_version}`}
+                        />
+                      ) : (
+                        <SidebarMenuBadge>
+                          <span
+                            className="wb-update-dot"
+                            aria-label={`发现新版本 v${appUpdate?.latest_version}`}
+                          />
+                        </SidebarMenuBadge>
+                      )
                     )}
                   </SidebarMenuItem>
                 )
@@ -431,11 +465,14 @@ function ShellInner({
       <div className="wb-workspace">
         <header className="wb-topbar">
           <div className="wb-topbar-left">
-            <div className="buaa-navigation">
+            <div className="buaa-navigation wb-trigger-wrap">
               <SidebarTrigger
                 aria-label={isMobile ? '打开导航' : sidebarState === 'expanded' ? '收起侧栏' : '展开侧栏'}
                 title="切换侧栏（⌘/Ctrl+B）"
               />
+              {isMobile && hasAppUpdate && (
+                <span className="wb-update-dot" aria-hidden="true" />
+              )}
             </div>
             <span className="wb-topbar-sep" aria-hidden="true" />
             <div className="wb-breadcrumb" title={breadcrumb}>
@@ -448,20 +485,11 @@ function ShellInner({
               type="button"
               className="wb-cmd-trigger"
               onClick={() => setCommandOpen(true)}
-              aria-label="打开全学期搜索与快速跳转"
+              aria-label="打开快速跳转"
             >
               <Search size={14} aria-hidden="true" />
               <span>搜索…</span>
               <kbd className="wb-kbd">⌘K</kbd>
-            </button>
-
-            <button
-              type="button"
-              className="wb-mobile-search-btn"
-              onClick={() => onNavigate('#/search')}
-              aria-label="全学期搜索"
-            >
-              <Search size={17} aria-hidden="true" />
             </button>
 
             {topbarExtra}
@@ -481,7 +509,7 @@ function ShellInner({
                   onClick={() => void login()}
                 >
                   <LogIn size={14} aria-hidden="true" />
-                  <span>{auth.state === 'waiting' ? '等待登录…' : 'SSO 登录'}</span>
+                  <span>{auth.state === 'waiting' ? '等待登录…' : '登录'}</span>
                 </button>
               )
             )}
@@ -512,6 +540,11 @@ function ShellInner({
               >
                 <span className="wb-mobile-tab-icon">
                   <Icon size={19} aria-hidden="true" />
+                  {link.id === 'tasks' && pendingTaskCount > 0 && (
+                    <span className="wb-mobile-tab-badge">
+                      {pendingTaskCount > 99 ? '99+' : pendingTaskCount}
+                    </span>
+                  )}
                 </span>
                 <span className="wb-mobile-tab-label">{link.label}</span>
               </a>
@@ -521,6 +554,7 @@ function ShellInner({
       </div>
 
       <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} onNavigate={onNavigate} />
+      <LoginModal open={loginOpen} onClose={() => setLoginOpen(false)} />
       <ToastViewport toasts={toasts} onDismiss={dismissToast} />
     </div>
   )
