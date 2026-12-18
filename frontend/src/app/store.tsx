@@ -23,7 +23,7 @@ interface AppContextValue {
   rememberCourse: (courseId: string) => void
   login: () => Promise<void>
   logout: () => Promise<void>
-  enqueueAction: (path: string, successMessage?: string) => Promise<JobItem | null>
+  enqueueAction: (path: string, successMessage?: string, options?: {silent?: boolean}) => Promise<JobItem | null>
   toggleTask: (taskId: string, done: boolean) => Promise<void>
 }
 
@@ -40,6 +40,7 @@ export function AppProvider({children}: {children: ReactNode}) {
   const [commandOpen, setCommandOpen] = useState(false)
   const toastSeq = useRef(0)
   const prevActiveIds = useRef<Set<string>>(new Set())
+  const silentJobIdsRef = useRef<Set<string>>(new Set())
 
   const dismissToast = useCallback((id: number) => {
     setToasts(list => list.filter(t => t.id !== id))
@@ -62,6 +63,9 @@ export function AppProvider({children}: {children: ReactNode}) {
       )
       for (const prevId of prevActiveIds.current) {
         if (!running.has(prevId)) {
+          if (silentJobIdsRef.current.delete(prevId)) {
+            continue
+          }
           const doneJob = next.jobs.find(j => j.id === prevId)
           if (doneJob?.status === 'completed') {
             notify(doneJob.message || '后台任务已完成', 'success')
@@ -71,6 +75,9 @@ export function AppProvider({children}: {children: ReactNode}) {
         }
       }
       prevActiveIds.current = running
+      for (const id of silentJobIdsRef.current) {
+        if (!running.has(id)) silentJobIdsRef.current.delete(id)
+      }
       setState(next)
       setError('')
       setLoading(false)
@@ -124,7 +131,7 @@ export function AppProvider({children}: {children: ReactNode}) {
   const login = useCallback(async () => {
     try {
       await api('/auth/login', {method: 'POST'})
-      notify('请在新打开的浏览器窗口中完成北航 SSO 登录')
+      notify('请在新打开的登录窗口中完成北航 SSO 登录')
       await refresh()
     } catch (err) {
       notify(err instanceof Error ? err.message : '无法发起登录', 'danger')
@@ -141,14 +148,19 @@ export function AppProvider({children}: {children: ReactNode}) {
     }
   }, [notify, refresh])
 
-  const enqueueAction = useCallback(async (path: string, successMessage?: string) => {
+  const enqueueAction = useCallback(async (path: string, successMessage?: string, options?: {silent?: boolean}) => {
     try {
       const job = await api<JobItem>(path, {method: 'POST'})
-      if (successMessage) notify(successMessage)
+      if (options?.silent && job?.id) {
+        silentJobIdsRef.current.add(job.id)
+      }
+      if (!options?.silent && successMessage) notify(successMessage)
       await refresh()
       return job
     } catch (err) {
-      notify(err instanceof Error ? err.message : '操作失败', 'danger')
+      if (!options?.silent) {
+        notify(err instanceof Error ? err.message : '操作失败', 'danger')
+      }
       return null
     }
   }, [notify, refresh])

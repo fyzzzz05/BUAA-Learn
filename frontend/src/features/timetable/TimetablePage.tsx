@@ -1,8 +1,7 @@
-import {useEffect, useMemo, useState, type CSSProperties} from 'react'
+import {useEffect, useMemo, useRef, useState, type CSSProperties} from 'react'
 import {
   ArrowRight,
   CalendarDays,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -36,6 +35,9 @@ import {timetableView} from './web-model'
 
 const HOUR_HEIGHT = 64
 const SHORT_DAY_NAMES = ['一', '二', '三', '四', '五', '六', '日'] as const
+const AUTO_TIMETABLE_SYNC_COOLDOWN_MS = 15_000
+let lastAutoTimetableSyncAt = 0
+let lastAutoTimetableSyncOwner = ''
 
 export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}) {
   const {state, loading, login, enqueueAction} = useApp()
@@ -70,6 +72,27 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
         (j.status === 'queued' || j.status === 'running'),
     ),
   )
+
+  const loggedIn = Boolean(state?.auth.logged_in)
+  const ownerKey = state?.auth.profile?.owner || (loggedIn ? '__logged_in__' : '')
+  const autoSyncedOwnerRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!loggedIn) return
+    if (autoSyncedOwnerRef.current === ownerKey) return
+    if (syncing) {
+      autoSyncedOwnerRef.current = ownerKey
+      return
+    }
+    const now = Date.now()
+    const ownerChanged = ownerKey !== lastAutoTimetableSyncOwner
+    const cooledDown = now - lastAutoTimetableSyncAt >= AUTO_TIMETABLE_SYNC_COOLDOWN_MS
+    autoSyncedOwnerRef.current = ownerKey
+    if (!ownerChanged && !cooledDown) return
+    lastAutoTimetableSyncAt = now
+    lastAutoTimetableSyncOwner = ownerKey
+    void enqueueAction('/timetable/sync', undefined, {silent: true})
+  }, [loggedIn, ownerKey, syncing, enqueueAction])
 
   const view = useMemo(
     () => timetableView(timetable, courses, selectedWeek),
@@ -137,23 +160,22 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
         title="课程表"
         meta={semesterText ? <span className="wb-subtitle">{semesterText}</span> : undefined}
         actions={
-          <>
-            {timetable.rows.length > 0 && (
-              <StatusBadge tone={view.fullSemester ? 'green' : 'amber'}>
-                <CheckCircle2 size={13} aria-hidden="true" />
-                {view.fullSemester ? '整学期已同步' : '已同步本周'}
-              </StatusBadge>
-            )}
+          loggedIn ? (
             <button
               type="button"
-              className="wb-btn wb-btn-primary"
-              disabled={!state?.auth.logged_in || syncing}
-              onClick={() => void enqueueAction('/timetable/sync', '正在同步最新课表…')}
+              className="wb-icon-btn wb-tt-refresh-btn"
+              disabled={syncing}
+              title={syncing ? '正在同步课表…' : '刷新课表'}
+              aria-label={syncing ? '正在同步课表' : '刷新课表'}
+              onClick={() => {
+                lastAutoTimetableSyncAt = Date.now()
+                lastAutoTimetableSyncOwner = ownerKey
+                void enqueueAction('/timetable/sync', '正在同步最新课表…')
+              }}
             >
-              <RefreshCw size={14} className={syncing ? 'wb-spin' : undefined} aria-hidden="true" />
-              <span>{syncing ? '同步中…' : '同步课表'}</span>
+              <RefreshCw size={15} className={syncing ? 'wb-spin' : undefined} aria-hidden="true" />
             </button>
-          </>
+          ) : undefined
         }
       />
 

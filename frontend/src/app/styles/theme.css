@@ -553,7 +553,16 @@ a {
   border-radius: 8px;
   background: transparent;
   color: var(--wb-ink-2);
+  -webkit-tap-highlight-color: transparent;
   transition: background-color 0.14s ease, color 0.14s ease;
+}
+.wb-icon-btn:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-icon-btn:focus-visible {
+  background: rgba(23, 32, 42, 0.08);
+  color: var(--wb-ink);
 }
 .wb-icon-btn:hover:not(:disabled) {
   background: rgba(23, 32, 42, 0.06);
@@ -1306,7 +1315,16 @@ a {
   border: 1px solid var(--wb-border);
   background: var(--wb-surface);
   box-shadow: var(--wb-shadow-xs);
+  -webkit-tap-highlight-color: transparent;
   transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.wb-course-card:focus {
+  outline: none;
+  box-shadow: var(--wb-shadow-xs);
+}
+.wb-course-card:focus-visible {
+  background: var(--wb-brand-soft);
+  border-color: var(--wb-brand-border);
 }
 .wb-course-card:hover {
   transform: translateY(-2px);
@@ -1345,14 +1363,13 @@ a {
   line-height: 1.38;
 }
 .wb-course-teacher {
-  margin: 0;
+  margin: 0 0 12px;
   font-size: 13px;
   color: var(--wb-ink-2);
 }
 .wb-course-card-foot {
   margin-top: auto;
   padding-top: 14px;
-  margin-top: 14px;
   border-top: 1px solid var(--wb-border-soft);
   display: flex;
   align-items: center;
@@ -5310,6 +5327,9 @@ details[open] > summary .wb-tl-chevron {
     gap: 10px;
     margin-bottom: 14px;
   }
+  .wb-page-title-row {
+    gap: 4px 8px;
+  }
   .wb-page-header h1 {
     font-size: 21px;
   }
@@ -5359,15 +5379,63 @@ details[open] > summary .wb-tl-chevron {
   .wb-filter-bar .wb-search-input {
     width: 100%;
   }
-  .wb-courses-grid,
+  .wb-courses-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
   .wb-course-grid,
   .wb-cards-grid {
     grid-template-columns: 1fr;
     gap: 12px;
   }
   .wb-course-card {
-    min-height: 120px;
-    padding: 14px 16px;
+    min-height: 138px;
+    padding: 12px;
+    border-radius: 13px;
+  }
+  .wb-course-card-top {
+    margin-bottom: 8px;
+  }
+  .wb-course-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+  .wb-course-icon svg {
+    width: 15px;
+    height: 15px;
+  }
+  .wb-course-title {
+    font-size: 14px;
+    line-height: 1.35;
+    margin-bottom: 3px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .wb-course-teacher {
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-bottom: 10px;
+  }
+  .wb-course-card-foot {
+    margin-top: auto;
+    padding-top: 9px;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .wb-course-card-foot .wb-badge {
+    padding: 2px 6px;
+    font-size: 10.5px;
+  }
+  .wb-course-card-foot .wb-course-pack-link {
+    padding: 2px 6px;
+    font-size: 11px;
+    gap: 3px;
+    white-space: nowrap;
   }
   .wb-today-header-meta {
     flex-wrap: wrap;
