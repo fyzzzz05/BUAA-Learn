@@ -86,6 +86,7 @@ struct Bridge {
     auth: Arc<AuthManager>,
     assets: StaticAssets,
     assistant_runs: assistant_service::Runs,
+    refinements: Arc<clues_service::Refinements>,
     pack_runs: Mutex<HashMap<(String, String), Value>>,
 }
 
@@ -102,6 +103,14 @@ pub(crate) fn token() -> String {
 pub async fn start_bridge(
     config: BridgeConfig,
     auth: Arc<AuthManager>,
+) -> io::Result<BridgeHandle> {
+    start_with_refinements(config, auth, Default::default()).await
+}
+
+async fn start_with_refinements(
+    config: BridgeConfig,
+    auth: Arc<AuthManager>,
+    refinements: Arc<clues_service::Refinements>,
 ) -> io::Result<BridgeHandle> {
     let assets = match config.assets {
         StaticAssets::Directory(path) => StaticAssets::Directory(fs::canonicalize(path).await?),
@@ -127,8 +136,10 @@ pub async fn start_bridge(
         auth,
         assets,
         assistant_runs: Default::default(),
+        refinements,
         pack_runs: Mutex::new(HashMap::new()),
     });
+    clues_service::listen(&state);
     daily_service::timer(Arc::downgrade(&state));
     let app = Router::new()
         .route("/api/today", get(daily_service::today))
@@ -169,6 +180,10 @@ pub async fn start_bridge(
             get(pack_service::progress).post(pack_service::batch),
         )
         .route("/api/clues", get(clues_service::list))
+        .route(
+            "/api/clues/refine",
+            get(clues_service::refine_status).post(clues_service::refine_start),
+        )
         .route("/api/clues/{id}", patch(clues_service::edit))
         .route("/api/clues/{id}/to-task", post(clues_service::to_task))
         .route("/api/courses/{course_id}/pack", get(pack_service::preview))
@@ -841,6 +856,9 @@ mod tests {
                 "/courseapi/v3/portal-home-setting/get-sub-info" => {
                     json!({"code":0,"data":{"resource_guid":"g","duration":2}})
                 }
+                "/courseapi/v3/web-socket/search-trans-result" if mode == "clues" => {
+                    json!({"code":0,"list":[{"all_content":[{"Text":"下周交作业","BeginSec":0,"EndSec":2}]}]})
+                }
                 "/courseapi/v3/web-socket/search-trans-result" => {
                     json!({"code":0,"list":[{"all_content":[{"Text":"课堂内容","BeginSec":0,"EndSec":2}]}]})
                 }
@@ -877,10 +895,17 @@ mod tests {
         handle: BridgeHandle,
         client: Client,
         dir: TempDir,
+        refinements: Arc<clues_service::Refinements>,
     }
 
     impl Server {
         async fn start(seed: bool) -> Self {
+            Self::with_model(seed, None).await
+        }
+        async fn with_model(
+            seed: bool,
+            mock: Option<Arc<dyn buaa_core::assistant::ChatCompletionClient>>,
+        ) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let mut store = Store::open(&dir.path().join("test.sqlite3")).unwrap();
             if seed {
@@ -965,13 +990,19 @@ mod tests {
                 host.clone(),
                 Arc::new(move || Ok(Box::new(transport.clone()))),
             );
-            let handle = start_bridge(config, auth.clone()).await.unwrap();
+            let mut refinements = clues_service::Refinements::default();
+            refinements.mock = mock;
+            let refinements = Arc::new(refinements);
+            let handle = start_with_refinements(config, auth.clone(), refinements.clone())
+                .await
+                .unwrap();
             let client = Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
                 .build()
                 .unwrap();
             Self {
+                refinements,
                 handle,
                 auth,
                 host,
@@ -1400,6 +1431,8 @@ mod tests {
             s.request(Method::POST, "/api/bookmarks"),
             s.request(Method::DELETE, "/api/bookmarks/x"),
             s.request(Method::GET, "/api/clues"),
+            s.request(Method::GET, "/api/clues/refine"),
+            s.request(Method::POST, "/api/clues/refine"),
             s.request(Method::PATCH, "/api/clues/x"),
             s.request(Method::POST, "/api/clues/x/to-task"),
             s.request(Method::GET, "/api/today"),
@@ -1481,6 +1514,328 @@ mod tests {
             "private, max-age=300"
         );
         assert_eq!(response.text().await.unwrap(),"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n字幕\n\n01:00:01.125 --> 01:00:04.125\na b c\n\n");
+    }
+
+    mod refinement {
+        use super::*;
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Duration;
+
+        const PATH: &str = "/api/clues/refine";
+
+        #[derive(Default)]
+        struct Model {
+            calls: AtomicUsize,
+            blocked: AtomicBool,
+        }
+        impl buaa_core::assistant::ChatCompletionClient for Model {
+            fn complete(&self, body: Value) -> Result<Value, &'static str> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                for _ in 0..1000 {
+                    if !self.blocked.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(!self.blocked.load(Ordering::SeqCst), "model blocked");
+                assert_eq!(body["stream"], false);
+                let user = body["messages"][1]["content"].as_str().unwrap();
+                let input: Value = serde_json::from_str(user.split_once('\n').unwrap().1).unwrap();
+                let content = match input["lesson_title"].as_str().unwrap() {
+                    "误报" => json!({"clues":[]}).to_string(),
+                    "无效" => "bad JSON".into(),
+                    "超时" => return Err("请求超时"),
+                    _ => {
+                        let items: Vec<_>=rows(&input["candidates"]).iter().map(|c|json!({
+                            "kind":c["kind"],"title":"核对事项","date_ambiguous":false,"due_hint":"2026-05-08",
+                            "source_candidate_ids":[c["id"]],"quote":"模型伪造","start":10000
+                        })).collect();
+                        json!({"clues":items}).to_string()
+                    }
+                };
+                Ok(json!({"choices":[{"message":{"content":content}}]}))
+            }
+        }
+        impl Model {
+            async fn wait_calls(&self, n: usize) {
+                for _ in 0..500 {
+                    if self.calls.load(Ordering::SeqCst) >= n {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                panic!("model not called {n} times");
+            }
+        }
+        impl Server {
+            async fn configure(&self, model: &str) {
+                self.write_json(
+                    Method::PUT,
+                    "/api/model",
+                    json!({"base_url":"https://test.invalid/v1","model":model,"api_key":"test"}),
+                    200,
+                )
+                .await;
+            }
+            fn candidate(&self, id: &str, cid: &str, title: &str) {
+                let mut db = self.auth.db.lock().unwrap();
+                db.put(
+                    "a",
+                    Kind::Lesson,
+                    id,
+                    &json!({"course_id":cid,"id":id,"title":title,"date":"2026-05-01"}),
+                )
+                .unwrap();
+                db.put(
+                    "a",
+                    Kind::Material,
+                    id,
+                    &json!({"segments":[
+                        {"id":"s0","text":"下周五前交作业","start":4,"end":6},
+                        {"id":"s1","text":"期末闭卷","start":25,"end":27},
+                        {"id":"s2","text":"明天停课","start":50,"end":51},
+                        {"id":"s3","text":"重点掌握，签到算平时分","start":300,"end":301}
+                    ]}),
+                )
+                .unwrap();
+            }
+            async fn refined(&self) -> Value {
+                for _ in 0..300 {
+                    let status = self.get(PATH).await;
+                    if status["status"] != "running" {
+                        return status;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("refinement still running")
+            }
+        }
+
+        #[tokio::test]
+        async fn today_uses_anchored_clues_and_preserves_decisions() {
+            let model = Arc::new(Model::default());
+            let s = Server::with_model(true, Some(model.clone())).await;
+            assert_eq!(s.get(PATH).await["status"], "idle");
+            assert_eq!(
+                s.request(Method::POST, PATH)
+                    .json(&json!({}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                403
+            );
+            assert_eq!(
+                s.write_json(Method::POST, PATH, json!({}), 400).await["detail"],
+                "请先在「模型与设置」中配置模型与 API Key"
+            );
+            s.configure("m").await;
+            s.candidate("valid", "c", "正常");
+            s.candidate("empty", "c", "误报");
+            s.candidate("outside", "other", "误报");
+            let list = "/api/clues?course_id=c";
+            let first = s.get(list).await;
+            assert_eq!(
+                first["refinement"],
+                json!({"model_ready":true,"running":false,"unrefined_candidate_lessons":2,"refined_lessons":0})
+            );
+            assert_eq!(
+                first["counts"]["by_kind"],
+                json!({"homework":2,"exam":2,"schedule":2})
+            );
+            let hw = rows(&first["clues"])
+                .iter()
+                .find(|c| c["lesson_id"] == "valid" && c["kind"] == "homework")
+                .unwrap();
+            let path = format!("/api/clues/{}", hw["id"].as_str().unwrap());
+            model.blocked.store(true, Ordering::SeqCst);
+            let running = s
+                .write_json(Method::POST, PATH, json!({"course_id":"c"}), 200)
+                .await;
+            model.wait_calls(2).await;
+            assert_eq!(s.get(list).await["refinement"]["running"], true);
+            assert_eq!(
+                s.write_json(Method::POST, PATH, json!({"force":true}), 200)
+                    .await,
+                running
+            );
+            s.write_json(Method::PATCH, &path, json!({"bookmarked":true}), 200)
+                .await;
+            model.blocked.store(false, Ordering::SeqCst);
+            assert_eq!(s.refined().await["refined_lessons"], 2);
+            assert_eq!(s.get(list).await["refinement"]["refined_lessons"], 2);
+            let today = s.get("/api/today").await;
+            let visible: Vec<_> = rows(&today["pending_clues"])
+                .iter()
+                .filter(|v| v["course_id"] == "c")
+                .collect();
+            assert_eq!(visible.len(), 3);
+            for c in visible {
+                assert_eq!(c["refined"], true);
+                assert_eq!(c["title"], "核对事项");
+                assert_eq!(c["due_hint"], "2026-05-08");
+                let anchor = rows(&first["clues"])
+                    .iter()
+                    .find(|v| v["id"] == c["id"])
+                    .unwrap();
+                for k in ["quote", "start", "kind"] {
+                    assert_eq!(c[k], anchor[k]);
+                }
+            }
+            let task = s
+                .write_json(
+                    Method::POST,
+                    &format!("{path}/to-task"),
+                    json!({"title":"  "}),
+                    200,
+                )
+                .await;
+            assert_eq!(task["task"]["text"], "核对事项");
+            assert_eq!(task["clue"]["bookmarked"], true);
+            assert_eq!(
+                s.write_json(Method::POST, PATH, json!({}), 200).await["skipped_cached"],
+                2
+            );
+            assert_eq!(s.refined().await["status"], "completed");
+            assert_eq!(model.calls.load(Ordering::SeqCst), 3);
+            assert_eq!(rows(&s.get("/api/today").await["pending_clues"]).len(), 2);
+            s.write_json(
+                Method::POST,
+                PATH,
+                json!({"force":true,"course_id":"c"}),
+                200,
+            )
+            .await;
+            assert_eq!(s.refined().await["processed"], 2);
+            assert_eq!(
+                s.get("/api/clues?status=confirmed").await["clues"][0]["task_id"],
+                task["task"]["id"]
+            );
+            s.configure("changed").await;
+            assert_eq!(s.get(list).await["refinement"]["refined_lessons"], 0);
+            s.auth
+                .db
+                .lock()
+                .unwrap()
+                .put("a", Kind::Meta, "assistant_model", &json!({}))
+                .unwrap();
+            let offline = s.get(list).await;
+            assert_eq!(offline["refinement"]["model_ready"], false);
+            assert_eq!(offline["refinement"]["refined_lessons"], 2);
+            {
+                let mut db = s.auth.db.lock().unwrap();
+                let mut cache = db
+                    .get("a", Kind::Meta, "clue_refinements")
+                    .unwrap()
+                    .unwrap();
+                cache["empty"]["prompt_version"] = json!("old");
+                db.put("a", Kind::Meta, "clue_refinements", &cache).unwrap();
+                db.put(
+                    "a",
+                    Kind::Material,
+                    "valid",
+                    &json!({"segments":[{"id":"s0","text":"明天调课","start":3,"end":4}]}),
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                s.get(list).await["refinement"]["unrefined_candidate_lessons"],
+                2
+            );
+        }
+
+        #[tokio::test]
+        async fn bounded_requests_and_failures_do_not_hide_local_results() {
+            let model = Arc::new(Model::default());
+            let s = Server::with_model(true, Some(model.clone())).await;
+            s.configure("m").await;
+            for title in ["误报", "无效", "超时", "正常"] {
+                s.candidate(title, "c", title);
+            }
+            model.blocked.store(true, Ordering::SeqCst);
+            assert_eq!(
+                s.write_json(Method::POST, PATH, json!({}), 200).await["total"],
+                4
+            );
+            model.wait_calls(3).await;
+            assert_eq!(model.calls.load(Ordering::SeqCst), 3);
+            model.blocked.store(false, Ordering::SeqCst);
+            let done = s.refined().await;
+            assert_eq!(done["status"], "failed");
+            assert_eq!(done["processed"], 4);
+            assert_eq!(done["failed_lessons"], 2);
+            assert_eq!(done["refined_lessons"], 2);
+            let list = s.get("/api/clues").await;
+            assert_eq!(list["refinement"]["unrefined_candidate_lessons"], 2);
+            assert_eq!(
+                rows(&list["clues"])
+                    .iter()
+                    .filter(|c| c["refined"] == false)
+                    .count(),
+                6
+            );
+            let db = s.auth.db.lock().unwrap();
+            let cache = db
+                .get("a", Kind::Meta, "clue_refinements")
+                .unwrap()
+                .unwrap();
+            assert_eq!(cache["误报"]["clues"], json!([]));
+            assert!(cache.get("无效").is_none() && cache.get("超时").is_none());
+        }
+
+        #[tokio::test]
+        async fn single_and_batch_saves_trigger_refinement_without_blocking() {
+            let model = Arc::new(Model::default());
+            let s = Server::with_model(false, Some(model.clone())).await;
+            s.connect("abc").await;
+            s.configure("m").await;
+            let owner = derive_owner_id("abc");
+            s.seed_lessons(&owner, &["1", "3"]);
+            *s.school.0.lock().unwrap() = "clues";
+            model.blocked.store(true, Ordering::SeqCst);
+            s.job("/api/lessons/1/materials", "completed").await;
+            model.wait_calls(1).await;
+            s.run_batch(json!({"scope":"selected","lesson_ids":["3"]}))
+                .await;
+            model.wait_calls(2).await;
+            assert_eq!(s.get(PATH).await["status"], "running");
+            model.blocked.store(false, Ordering::SeqCst);
+            assert_eq!(s.refined().await["refined_lessons"], 2);
+        }
+
+        #[tokio::test]
+        async fn switching_accounts_discards_in_flight_results() {
+            let model = Arc::new(Model::default());
+            let s = Server::with_model(true, Some(model.clone())).await;
+            s.configure("m").await;
+            s.candidate("private", "c", "正常");
+            model.blocked.store(true, Ordering::SeqCst);
+            s.write_json(Method::POST, PATH, json!({}), 200).await;
+            model.wait_calls(1).await;
+            s.auth
+                .db
+                .lock()
+                .unwrap()
+                .set_setting("profile", &json!({"owner":"b"}))
+                .unwrap();
+            assert_eq!(s.get(PATH).await["status"], "idle");
+            model.blocked.store(false, Ordering::SeqCst);
+            // Observe the first account's worker without changing the active profile back.
+            for _ in 0..300 {
+                if s.refinements.finished("a") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(s.refinements.finished("a"));
+            let db = s.auth.db.lock().unwrap();
+            for owner in ["a", "b"] {
+                assert!(db
+                    .get(owner, Kind::Meta, "clue_refinements")
+                    .unwrap()
+                    .is_none());
+            }
+        }
     }
 
     #[tokio::test]

@@ -139,6 +139,7 @@ pub enum Work {
 pub struct AuthManager {
     state: Mutex<State>,
     pub db: Db,
+    pub(crate) material_events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>>,
     host: Arc<dyn LoginHost>,
     secrets: Arc<dyn SecretStore>,
     factory: Factory,
@@ -187,6 +188,7 @@ impl AuthManager {
         Arc::new(Self {
             state: Mutex::new(state),
             db: Arc::new(Mutex::new(store)),
+            material_events: Mutex::new(None),
             host,
             secrets,
             factory,
@@ -639,12 +641,18 @@ impl AuthManager {
                 )?);
                 m["course_id"] = json!(course);
                 m["recording_course_id"] = json!(rid);
-                return self
-                    .db
+                self.db
                     .lock()
                     .unwrap()
                     .save_materials(o, course, &id, &m)
-                    .map_err(invalid);
+                    .map_err(invalid)?;
+                // Batch workers use this same path. Never wait for a model or runtime here.
+                if let Ok(events) = self.material_events.lock() {
+                    if let Some(sender) = events.as_ref() {
+                        let _ = sender.send((o.to_owned(), id));
+                    }
+                }
+                return Ok(());
             }
         };
         self.db

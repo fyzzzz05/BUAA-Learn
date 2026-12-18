@@ -4776,6 +4776,21 @@ details[open] > summary .wb-tl-chevron {
   justify-content: space-between;
   gap: 10px;
 }
+.wb-clues-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.wb-clues-refine-btn:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-clues-refine-btn:focus-visible {
+  background: var(--wb-brand-soft);
+  color: var(--wb-brand);
+}
 .wb-clues-kind-pills {
   display: flex;
   flex-wrap: wrap;
@@ -4922,11 +4937,27 @@ details[open] > summary .wb-tl-chevron {
   cursor: not-allowed;
 }
 
+.wb-clue-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--wb-ink);
+}
 .wb-clue-quote {
   margin: 0;
   font-size: 14px;
   line-height: 1.7;
   color: var(--wb-ink);
+}
+.wb-clue-quote.is-secondary {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--wb-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .wb-clue-context {
   padding: 8px 11px;
@@ -5201,6 +5232,20 @@ details[open] > summary .wb-tl-chevron {
   font-size: 13px;
   color: var(--wb-muted);
   padding: 6px 2px;
+}
+.wb-today-clues-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wb-today-clue-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--wb-border-soft);
+  background: var(--wb-surface-2);
 }
 
 .wb-pref-row {
@@ -5814,6 +5859,12 @@ details[open] > summary .wb-tl-chevron {
     flex-direction: column;
     align-items: stretch;
     gap: 8px;
+  }
+  .wb-clues-actions {
+    justify-content: flex-start;
+  }
+  .wb-today-clue-card {
+    padding: 11px 12px;
   }
   .wb-task-row {
     flex-wrap: wrap;
