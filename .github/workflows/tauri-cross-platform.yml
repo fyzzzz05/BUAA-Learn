@@ -195,6 +195,7 @@ jobs:
           grep -q 'buaa_loopback' src-tauri/gen/android/app/src/main/AndroidManifest.xml
           shopt -s globstar nullglob
           apks=(src-tauri/gen/android/app/build/outputs/apk/**/*.apk)
+          printf 'Found APKs: %s\n' "${apks[@]}"
           test "${#apks[@]}" -eq 1
           mkdir -p dist/android
           cp "${apks[0]}" dist/android/arm64.apk
@@ -210,6 +211,8 @@ jobs:
           key="$RUNNER_TEMP/android.keystore"
           trap 'rm -f "$key"' EXIT
           printf '%s' "$KEYSTORE" | base64 --decode > "$key"
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -p -f 4 dist/android/arm64.apk dist/android/arm64-aligned.apk
+          mv dist/android/arm64-aligned.apk dist/android/arm64.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$key" \
             --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD \
             --key-pass env:KEY_PASSWORD dist/android/arm64.apk
