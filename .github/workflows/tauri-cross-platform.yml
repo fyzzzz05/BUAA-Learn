@@ -72,7 +72,7 @@ jobs:
             artifact: BUAA-Learn-tauri-win-x64
             bundles: nsis,msi
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -173,15 +173,51 @@ jobs:
             env -u npm_execpath tauri android init --ci
           fi
           find src-tauri/gen/android -maxdepth 5 \( -name 'BuildTask.kt' -o -name 'RustPlugin.kt' \) -print -exec cat {} +
+      - name: Choose Android build
+        id: android
+        env:
+          KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+        run: |
+          if [[ -n "$KEYSTORE" ]]; then
+            echo "variant=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "variant=debug" >> "$GITHUB_OUTPUT"
+          fi
       - name: Build arm64 APK
         env:
           TAURI_ANDROID_PROJECT_PATH: ${{ github.workspace }}/src-tauri/gen/android
         run: |
-          env -u npm_execpath tauri android build --apk --target aarch64 --debug
+          flags=()
+          if [[ "${{ steps.android.outputs.variant }}" == debug ]]; then
+            flags+=(--debug)
+          fi
+          env -u npm_execpath tauri android build --apk --target aarch64 "${flags[@]}"
           grep -q 'buaa_loopback' src-tauri/gen/android/app/src/main/AndroidManifest.xml
+          shopt -s globstar nullglob
+          apks=(src-tauri/gen/android/app/build/outputs/apk/**/*.apk)
+          test "${#apks[@]}" -eq 1
+          mkdir -p dist/android
+          cp "${apks[0]}" dist/android/arm64.apk
+      - name: Sign release APK
+        if: steps.android.outputs.variant == 'release'
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/android.keystore"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE" | base64 --decode > "$key"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$key" \
+            --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD \
+            --key-pass env:KEY_PASSWORD dist/android/arm64.apk
+      - name: Verify APK signature
+        run: '"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify dist/android/arm64.apk'
       - uses: actions/upload-artifact@v4
         with:
           name: BUAA-Learn-tauri-android-arm64
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: dist/android/arm64.apk
           if-no-files-found: error
           retention-days: 14

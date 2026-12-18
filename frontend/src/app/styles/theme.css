@@ -2792,7 +2792,17 @@ details[open] > summary .wb-tl-chevron {
   flex-direction: column;
   gap: 10px;
 }
+#desktop-settings .wb-btn-secondary:hover {
+  border-color: var(--wb-border-strong);
+}
+#desktop-settings .wb-btn:focus-visible {
+  outline: 2px solid var(--wb-brand);
+  outline-offset: 2px;
+}
 .wb-release-box pre {
+  max-height: 16rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
   margin: 0;
   font-family: inherit;
   font-size: 12.5px;

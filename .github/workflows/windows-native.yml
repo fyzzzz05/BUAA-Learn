@@ -19,7 +19,7 @@ permissions:
 jobs:
   shared-checks:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
