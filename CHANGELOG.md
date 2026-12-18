@@ -4,6 +4,11 @@ All notable changes to **BUAA Learn** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- macOS 登录页改用「保持登录」，仅恢复有效的学校会话。应用不再读写钥匙串，也不会迁移或删除旧版存入钥匙串的密码。
+
 ## [0.4.0] - 2026-12-17
 
 ### Added

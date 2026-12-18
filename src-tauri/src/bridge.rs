@@ -551,9 +551,11 @@ async fn login_prepare(State(s): State<Shared>) -> ApiResult {
 }
 
 async fn login_options(State(s): State<Shared>) -> ApiResult {
-    database(s, |db, _, _| {
+    let can_remember_password = s.auth.vault.supported();
+    database(s, move |db, _, _| {
         let p = db.get_setting("profile")?;
-        Ok(json!({"username": p["saved_login"]["username"], "auto_login":p["auto_login"] == true}))
+        let username = p["saved_login"]["username"].as_str().filter(|_| can_remember_password);
+        Ok(json!({"username": username, "auto_login":p["auto_login"] == true, "can_remember_password":can_remember_password}))
     })
     .await
 }
@@ -562,7 +564,10 @@ async fn forget_password(State(s): State<Shared>) -> ApiResult {
     let auth = s.auth.clone();
     database(s, move |db, _, _| {
         let mut p = db.get_setting("profile")?;
-        if let Some(slot) = p["saved_login"]["slot"].as_str() {
+        if let Some(slot) = p["saved_login"]["slot"]
+            .as_str()
+            .filter(|_| auth.vault.supported())
+        {
             auth.vault.write(slot, None).map_err(|_| {
                 ApiError(StatusCode::INTERNAL_SERVER_ERROR, "无法删除系统保存的密码")
             })?;
@@ -595,9 +600,13 @@ async fn login_direct(
     let Json(input) = body?;
     let username = input.username.unwrap_or_default();
     tokio::task::spawn_blocking(move || {
-        let mut options = json!({"auto_login":input.auto_login && input.remember_password});
+        // Session restoration does not require a reusable password on macOS.
+        // Enforce this here as older clients may still submit both vault flags.
+        let can_remember = s.auth.vault.supported();
+        let remember = can_remember && input.remember_password;
+        let mut options = json!({"auto_login":input.auto_login && (!can_remember || remember)});
         let password = if input.use_saved {
-            if !input.remember_password {
+            if !remember {
                 return Err(ApiError(StatusCode::BAD_REQUEST, "请重新输入密码"));
             }
             let p = s.store.lock().unwrap().get_setting("profile")?;
@@ -623,7 +632,7 @@ async fn login_direct(
         if username.trim().is_empty() || password.is_empty() {
             return Err(ApiError(StatusCode::BAD_REQUEST, "请输入学号和密码"));
         }
-        if input.remember_password && !input.use_saved {
+        if remember && !input.use_saved {
             options["saved_login"] = json!({"username":username.trim(),"slot":token()});
         }
         let result = s
@@ -2551,8 +2560,73 @@ mod tests {
         assert_eq!(s.auth.vault.calls(), 0);
     }
     #[tokio::test]
+    async fn session_only_login_ignores_legacy_password_slots_and_restores_only_on_opt_in() {
+        let s = school_server("ok").await;
+        let restore = || {
+            AuthManager::restore_from_store(
+                Store::open(&s.dir.path().join("test.sqlite3")).unwrap(),
+                s.secrets.clone(),
+                s.host.clone(),
+                Arc::new(|| Ok(Box::new(Recording::default()))),
+            )
+            .status()["logged_in"]
+                .clone()
+        };
+        s.auth
+            .db
+            .lock()
+            .unwrap()
+            .set_setting(
+                "profile",
+                &json!({
+                    "owner":"previous", "auto_login":true,
+                    "saved_login":{"username":"student","slot":"old"},
+                    "retired_login_slot":"older"
+                }),
+            )
+            .unwrap();
+        let options = s.post("/api/auth/login/options", 200).await;
+        assert_eq!(options["can_remember_password"], false);
+        assert!(options["username"].is_null());
+        s.write_json(
+            Method::POST,
+            DIRECT,
+            json!({
+                "username":"student","use_saved":true,"remember_password":true
+            }),
+            400,
+        )
+        .await;
+        s.post("/api/auth/login/forget", 200).await;
+        for (remember, auto) in [(true, false), (false, true)] {
+            let result = s
+                .write_json(
+                    Method::POST,
+                    DIRECT,
+                    json!({
+                        "username":"student","password":TEST_PASSWORD,
+                        "remember_password":remember, "auto_login":auto
+                    }),
+                    200,
+                )
+                .await;
+            assert_eq!(result["status"], "ok");
+            assert!(result["warning"].is_null());
+            s.settle().await;
+            let p = s.auth.db.lock().unwrap().get_setting("profile").unwrap();
+            assert!(p["saved_login"].is_null() && p["retired_login_slot"].is_null());
+            assert!(!p.to_string().contains(TEST_PASSWORD.trim()));
+            assert_eq!(restore(), auto);
+            s.post("/api/auth/logout", 200).await;
+            assert_eq!(restore(), false);
+        }
+        assert_eq!(s.auth.vault.calls(), 0);
+    }
+
+    #[tokio::test]
     async fn manual_account_switch_and_logout_never_access_the_vault() {
         let s = school_server("ok").await;
+        s.auth.vault.enabled.store(true, Ordering::SeqCst);
         let options = "/api/auth/login/options";
         assert!(s.post(options, 200).await["username"].is_null());
         s.auth
@@ -2588,7 +2662,7 @@ mod tests {
         s.post("/api/auth/logout", 200).await;
         assert_eq!(
             s.post(options, 200).await,
-            json!({"username":null,"auto_login":false})
+            json!({"username":null,"auto_login":false,"can_remember_password":true})
         );
         let restored = AuthManager::restore_from_store(
             Store::open(&s.dir.path().join("test.sqlite3")).unwrap(),
@@ -2619,6 +2693,7 @@ mod tests {
     #[tokio::test]
     async fn vault_failures_disable_automatic_login_and_allow_manual_login() {
         let s = school_server("ok").await;
+        s.auth.vault.enabled.store(true, Ordering::SeqCst);
         let options = "/api/auth/login/options";
         s.auth
             .db
@@ -2655,13 +2730,14 @@ mod tests {
         s.settle().await;
         assert_eq!(
             s.post(options, 200).await,
-            json!({"username":null,"auto_login":false})
+            json!({"username":null,"auto_login":false,"can_remember_password":true})
         );
     }
 
     #[tokio::test]
     async fn remembered_login_is_account_bound_and_logout_disables_auto_login() {
         let s = school_server("ok").await;
+        s.auth.vault.enabled.store(true, Ordering::SeqCst);
         let options = "/api/auth/login/options";
         let restore = || {
             AuthManager::restore_from_store(
@@ -2688,7 +2764,7 @@ mod tests {
         assert_eq!(restore(), false);
         assert_eq!(
             s.post(options, 200).await,
-            json!({"username":"student","auto_login":false})
+            json!({"username":"student","auto_login":false,"can_remember_password":true})
         );
         let profile = s.auth.db.lock().unwrap().get_setting("profile").unwrap();
         assert!(!profile.to_string().contains(TEST_PASSWORD.trim()));
@@ -2720,7 +2796,7 @@ mod tests {
         assert_eq!(restore(), false);
         assert_eq!(
             s.post(options, 200).await,
-            json!({"username":"student","auto_login":false})
+            json!({"username":"student","auto_login":false,"can_remember_password":true})
         );
         s.post("/api/auth/login/forget", 200).await;
         assert!(s.auth.vault.read(slot).is_err());
