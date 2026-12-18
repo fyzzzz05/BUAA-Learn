@@ -275,6 +275,7 @@ function ShellInner({
 }) {
   const {
     state,
+    appUpdate,
     recentCourseIds,
     toasts,
     dismissToast,
@@ -286,6 +287,7 @@ function ShellInner({
     logout,
   } = useApp()
   const {state: sidebarState, isMobile, setOpenMobile} = useSidebar()
+  const hasAppUpdate = Boolean(appUpdate?.update_available && appUpdate.latest_version)
 
   useEffect(() => {
     setCommandOpen(false)
@@ -406,11 +408,15 @@ function ShellInner({
               {BOTTOM_NAV.map(link => {
                 const Icon = link.icon
                 const isActive = activeNav === link.id
+                const showUpdateDot = link.id === 'settings' && hasAppUpdate
+                const tooltipText = showUpdateDot
+                  ? `${link.label} · 新版本 v${appUpdate?.latest_version}`
+                  : link.label
                 return (
                   <SidebarMenuItem key={link.id}>
                     <SidebarMenuButton
                       isActive={isActive}
-                      tooltip={link.label}
+                      tooltip={tooltipText}
                       render={
                         <a
                           href={link.href}
@@ -426,6 +432,21 @@ function ShellInner({
                       <SidebarMenuBadge>
                         <span className="wb-live-dot" aria-label="有运行中的任务" />
                       </SidebarMenuBadge>
+                    )}
+                    {showUpdateDot && (
+                      sidebarState === 'collapsed' && !isMobile ? (
+                        <span
+                          className="wb-update-dot wb-update-dot-collapsed"
+                          aria-label={`发现新版本 v${appUpdate?.latest_version}`}
+                        />
+                      ) : (
+                        <SidebarMenuBadge>
+                          <span
+                            className="wb-update-dot"
+                            aria-label={`发现新版本 v${appUpdate?.latest_version}`}
+                          />
+                        </SidebarMenuBadge>
+                      )
                     )}
                   </SidebarMenuItem>
                 )
@@ -444,11 +465,14 @@ function ShellInner({
       <div className="wb-workspace">
         <header className="wb-topbar">
           <div className="wb-topbar-left">
-            <div className="buaa-navigation">
+            <div className="buaa-navigation wb-trigger-wrap">
               <SidebarTrigger
                 aria-label={isMobile ? '打开导航' : sidebarState === 'expanded' ? '收起侧栏' : '展开侧栏'}
                 title="切换侧栏（⌘/Ctrl+B）"
               />
+              {isMobile && hasAppUpdate && (
+                <span className="wb-update-dot" aria-hidden="true" />
+              )}
             </div>
             <span className="wb-topbar-sep" aria-hidden="true" />
             <div className="wb-breadcrumb" title={breadcrumb}>

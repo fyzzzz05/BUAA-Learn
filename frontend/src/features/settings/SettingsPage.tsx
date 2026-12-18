@@ -2,7 +2,7 @@ import {useCallback, useEffect, useState} from 'react'
 import {AlertTriangle, Bell, Bug, Check, Copy, Download, ExternalLink, FileText, FolderOpen, RefreshCw} from 'lucide-react'
 import {api} from '@/app/api'
 import {useApp} from '@/app/store'
-import type {AppInfo, AppUpdate, DailyPreferences, NotificationCategories} from '@/app/types'
+import type {AppInfo, DailyPreferences, NotificationCategories} from '@/app/types'
 import {Switch} from '@/shared/ui/switch'
 import {PageHeader, SkeletonBlock, StatusBadge} from '@/shared/ui/workbench'
 
@@ -210,11 +210,6 @@ function DesktopPanel({desktop}: {desktop: DesktopBridge}) {
   )
 }
 
-async function loadAppInfo() {
-  const info = await api<AppInfo>('/app/info').catch(() => null)
-  return info?.runtime === 'tauri' ? info : null
-}
-
 function updateSummary(notes: string) {
   const lines = notes.split(/\r?\n/).filter(line => /^[-*] /.test(line))
   if (!lines.length) return notes.trim()
@@ -222,8 +217,9 @@ function updateSummary(notes: string) {
 }
 
 function TauriPanel({info}: {info: AppInfo}) {
-  const [update, setUpdate] = useState<AppUpdate | null>(null)
+  const {appUpdate, checkAppUpdate} = useApp()
   const [checking, setChecking] = useState(false)
+  const [checkedManually, setCheckedManually] = useState(false)
   const [checkError, setCheckError] = useState('')
   const [opening, setOpening] = useState(false)
   const [openError, setOpenError] = useState('')
@@ -231,9 +227,9 @@ function TauriPanel({info}: {info: AppInfo}) {
   async function checkUpdate() {
     setChecking(true)
     setCheckError('')
-    setUpdate(null)
     try {
-      setUpdate(await api<AppUpdate>('/app/check-update', {method: 'POST'}))
+      await checkAppUpdate()
+      setCheckedManually(true)
     } catch (error) {
       setCheckError(error instanceof Error ? error.message : '检查更新失败，请稍后重试。')
     } finally {
@@ -267,22 +263,22 @@ function TauriPanel({info}: {info: AppInfo}) {
               <RefreshCw size={14} className={checking ? 'wb-spin' : undefined} aria-hidden="true" />
               {checking ? '正在检查…' : '检查更新'}
             </button>
-            {update && !update.update_available && (
-              <span>{update.latest_version ? '已是最新版本' : '暂无正式版本'}</span>
+            {checkedManually && appUpdate && !appUpdate.update_available && (
+              <span>{appUpdate.latest_version ? '已是最新版本' : '暂无正式版本'}</span>
             )}
           </div>
           {checkError && <div className="wb-alert wb-alert-danger">{checkError}</div>}
-          {update?.update_available && (
+          {appUpdate?.update_available && (
             <div className="wb-release-box">
-              <strong>发现新版本 v{update.latest_version}</strong>
-              {update.notes && <pre>{updateSummary(update.notes)}</pre>}
+              <strong>发现新版本 v{appUpdate.latest_version}</strong>
+              {appUpdate.notes && <pre>{updateSummary(appUpdate.notes)}</pre>}
               <div className="wb-inline-actions">
-                {update.download_url && (
-                  <a className="wb-btn wb-btn-primary" href={update.download_url} title={update.asset_name ?? undefined}>
+                {appUpdate.download_url && (
+                  <a className="wb-btn wb-btn-primary" href={appUpdate.download_url} title={appUpdate.asset_name ?? undefined}>
                     <Download size={14} aria-hidden="true" />下载安装包
                   </a>
                 )}
-                <a className="wb-btn wb-btn-secondary" href={update.release_url}>
+                <a className="wb-btn wb-btn-secondary" href={appUpdate.release_url}>
                   <ExternalLink size={14} aria-hidden="true" />查看发布页
                 </a>
               </div>
@@ -306,7 +302,7 @@ function TauriPanel({info}: {info: AppInfo}) {
 }
 
 export function SettingsPage() {
-  const {state, loading, refresh, notify} = useApp()
+  const {state, appInfo, loading, refresh, notify} = useApp()
   const [baseUrl, setBaseUrl] = useState('')
   const [modelName, setModelName] = useState('')
   const [apiKey, setApiKey] = useState('')
@@ -385,20 +381,15 @@ export function SettingsPage() {
 
   const desktop = (window as unknown as {buaaDesktop?: DesktopBridge}).buaaDesktop
 
-  const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
-  useEffect(() => {
-    if (desktop) return
-    let active = true
-    void loadAppInfo().then(info => {
-      if (active) setAppInfo(info)
-    })
-    return () => { active = false }
-  }, [desktop])
-
   async function copyDiagnostics() {
     const coursesCount = state?.courses.length ?? 0
     const automationsOn = (state?.automations ?? []).filter(a => a.enabled).length
-    const info = desktop ? null : appInfo ?? await loadAppInfo()
+    const info = desktop
+      ? null
+      : appInfo ??
+        (await api<AppInfo>('/app/info')
+          .then(res => (res?.runtime === 'tauri' ? res : null))
+          .catch(() => null))
     const runtime = desktop
       ? `Desktop v${await desktop.settings().then(s => s.version).catch(() => 'unknown')}`
       : info ? `Tauri v${info.version}` : 'Web / Source'

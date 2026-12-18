@@ -435,6 +435,37 @@ a {
   animation: wb-pulse 1.5s ease-in-out infinite;
 }
 
+.wb-update-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #d97706;
+  flex-shrink: 0;
+}
+
+.wb-update-dot-collapsed {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  pointer-events: none;
+}
+
+.wb-trigger-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.wb-trigger-wrap > .wb-update-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  pointer-events: none;
+}
+
 .wb-spinner {
   width: 12px;
   height: 12px;

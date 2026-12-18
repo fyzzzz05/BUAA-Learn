@@ -1,7 +1,13 @@
 import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react'
 import {api} from './api'
-import type {AppStatePayload, JobItem} from './types'
+import type {AppInfo, AppStatePayload, AppUpdate, JobItem} from './types'
 import {readStorage, writeStorage} from '@/shared/lib/format'
+import {
+  UPDATE_CHECK_STORAGE_KEY,
+  readCachedUpdate,
+  shouldRunSilentUpdateCheck,
+  type CachedUpdateCheck,
+} from '@/features/settings/updateCheck'
 
 export interface ToastMessage {
   id: number
@@ -11,6 +17,9 @@ export interface ToastMessage {
 
 interface AppContextValue {
   state: AppStatePayload | null
+  appInfo: AppInfo | null
+  appUpdate: AppUpdate | null
+  checkAppUpdate: () => Promise<AppUpdate>
   loading: boolean
   error: string
   recentCourseIds: string[]
@@ -36,6 +45,8 @@ const AppContext = createContext<AppContextValue | null>(null)
 
 export function AppProvider({children}: {children: ReactNode}) {
   const [state, setState] = useState<AppStatePayload | null>(null)
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
+  const [appUpdate, setAppUpdate] = useState<AppUpdate | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [recentCourseIds, setRecentCourseIds] = useState<string[]>(() =>
@@ -97,9 +108,47 @@ export function AppProvider({children}: {children: ReactNode}) {
     }
   }, [notify])
 
+  const checkAppUpdate = useCallback(async () => {
+    const res = await api<AppUpdate>('/app/check-update', {method: 'POST'})
+    setAppUpdate(res)
+    const entry: CachedUpdateCheck = {
+      checkedAt: Date.now(),
+      currentVersion: res.current_version,
+      result: res,
+    }
+    writeStorage(UPDATE_CHECK_STORAGE_KEY, entry)
+    return res
+  }, [])
+
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  // Silent startup update check (24h throttled per installed version) for Tauri builds.
+  useEffect(() => {
+    if ((window as {buaaDesktop?: unknown}).buaaDesktop) return
+    let active = true
+    let timer: number | undefined
+    void api<AppInfo>('/app/info')
+      .then(info => {
+        if (!active || info?.runtime !== 'tauri') return
+        setAppInfo(info)
+        const cached = readStorage<unknown>(UPDATE_CHECK_STORAGE_KEY, null)
+        const cachedResult = readCachedUpdate(cached, info.version)
+        if (cachedResult) setAppUpdate(cachedResult)
+        if (shouldRunSilentUpdateCheck(cached, info.version)) {
+          timer = window.setTimeout(() => {
+            if (!active) return
+            void checkAppUpdate().catch(() => undefined)
+          }, 1500)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [checkAppUpdate])
 
   // Smart polling only while auth is waiting or jobs are active
   const shouldPoll = Boolean(
@@ -211,6 +260,9 @@ export function AppProvider({children}: {children: ReactNode}) {
   const value = useMemo<AppContextValue>(
     () => ({
       state,
+      appInfo,
+      appUpdate,
+      checkAppUpdate,
       loading,
       error,
       recentCourseIds,
@@ -233,6 +285,9 @@ export function AppProvider({children}: {children: ReactNode}) {
     }),
     [
       state,
+      appInfo,
+      appUpdate,
+      checkAppUpdate,
       loading,
       error,
       recentCourseIds,
