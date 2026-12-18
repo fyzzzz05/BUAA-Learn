@@ -11,6 +11,22 @@ export interface AuthState {
   recording_authorized?: boolean
 }
 
+export interface DirectLoginPrepareResponse {
+  challenge_id: string
+  captcha_required: boolean
+  captcha_image?: string | null
+  message?: string
+}
+
+export interface DirectLoginResponse {
+  warning?: string | null
+  status: 'ok' | 'captcha_required' | 'fallback_required' | 'error'
+  challenge_id?: string
+  captcha_image?: string | null
+  error?: string
+  auth?: AuthState
+}
+
 export interface SemesterMeta {
   id?: string
   synced_at?: string

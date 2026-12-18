@@ -3002,6 +3002,349 @@ details[open] > summary .wb-tl-chevron {
   font-size: 13px;
 }
 
+/* Full-Screen Auth Gate & Boot Screen */
+.wb-boot-screen,
+.wb-login-screen {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) 20px calc(24px + env(safe-area-inset-bottom, 0px));
+  background:
+    radial-gradient(ellipse 80% 48% at 50% 0%, rgba(38, 96, 148, 0.065), transparent 72%),
+    var(--wb-bg);
+}
+.wb-boot-error {
+  width: min(460px, 100%);
+}
+.wb-login-shell {
+  width: min(400px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 20px;
+}
+.wb-login-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.wb-login-brand-emblem {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--wb-brand-soft);
+  border: 1px solid var(--wb-brand-border);
+  color: var(--wb-brand);
+  box-shadow: var(--wb-shadow-xs);
+}
+.wb-login-brand-name {
+  margin: 0;
+  font-family: var(--wb-font-serif);
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--wb-ink);
+}
+.wb-login-brand-name em {
+  font-style: italic;
+  font-weight: 500;
+}
+.wb-login-card {
+  padding: 26px 24px;
+  border-radius: 18px;
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  box-shadow: var(--wb-shadow-md);
+}
+.wb-login-form-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.wb-login-offline-btn {
+  align-self: center;
+  border: 0;
+  background: transparent;
+  color: var(--wb-muted);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.wb-login-offline-btn:hover {
+  background: var(--wb-subtle);
+  color: var(--wb-ink);
+}
+.wb-login-offline-btn:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-login-offline-btn:focus-visible {
+  background: var(--wb-brand-soft);
+  color: var(--wb-brand);
+}
+
+/* In-app Native Login Modal */
+.wb-login-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 88;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(23, 32, 42, 0.34);
+  backdrop-filter: blur(2px);
+}
+.wb-login-dialog {
+  width: min(400px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  padding: 20px;
+  border-radius: 16px;
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border-strong);
+  box-shadow: var(--wb-shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.wb-login-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.wb-login-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.wb-login-mark {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--wb-brand-soft);
+  border: 1px solid var(--wb-brand-border);
+  color: var(--wb-brand);
+}
+.wb-login-head h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--wb-ink);
+}
+.wb-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.wb-login-options,
+.wb-login-options label {
+  display: flex;
+  align-items: center;
+}
+.wb-login-options {
+  justify-content: space-between;
+  gap: 12px;
+  margin: -3px 0;
+}
+.wb-login-options label {
+  gap: 8px;
+  min-height: 36px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.wb-login-options [data-slot="checkbox"]:focus-visible {
+  outline: 2px solid var(--wb-brand);
+  outline-offset: 3px;
+}
+.wb-login-eye-btn[hidden] {
+  display: none;
+}
+.wb-login-error {
+  margin-bottom: 2px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.wb-login-error-action {
+  margin-left: auto;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+.wb-login-error-action:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-login-error-action:focus-visible {
+  background: var(--wb-bg-hover);
+}
+.wb-login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wb-login-field label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--wb-ink);
+}
+.wb-login-field input {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--wb-border-strong);
+  background: var(--wb-bg);
+  color: var(--wb-ink);
+  font-size: 14px;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.wb-login-field input:focus {
+  outline: none;
+  box-shadow: none;
+  border-color: var(--wb-brand);
+  background: var(--wb-surface);
+}
+.wb-login-field input:focus-visible {
+  background: var(--wb-surface);
+}
+.wb-login-password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.wb-login-password-wrap input {
+  padding-right: 38px;
+}
+.wb-login-eye-btn {
+  position: absolute;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--wb-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.wb-login-eye-btn:hover,
+.wb-login-eye-btn:focus-visible {
+  background: var(--wb-surface-2);
+  color: var(--wb-ink);
+}
+.wb-login-eye-btn:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-login-captcha-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 118px;
+  gap: 8px;
+  align-items: stretch;
+}
+.wb-login-captcha-btn {
+  position: relative;
+  padding: 0;
+  border-radius: 9px;
+  border: 1px solid var(--wb-border-strong);
+  background: #faf9f6;
+  overflow: hidden;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  -webkit-tap-highlight-color: transparent;
+}
+.wb-login-captcha-btn:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-login-captcha-btn:focus-visible {
+  background: var(--wb-brand-soft);
+}
+.wb-login-captcha-btn img {
+  width: 100%;
+  height: 42px;
+  object-fit: contain;
+  display: block;
+}
+.wb-login-captcha-refresh {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.85);
+  color: var(--wb-ink-2);
+  display: grid;
+  place-items: center;
+}
+.wb-login-submit,
+.wb-login-fallback {
+  width: 100%;
+  justify-content: center;
+}
+.wb-login-submit {
+  min-height: 44px;
+  border-radius: 10px;
+}
+.wb-login-fallback {
+  min-height: 42px;
+  border-radius: 10px;
+}
+.wb-login-submit:focus,
+.wb-login-fallback:focus {
+  outline: none;
+  box-shadow: none;
+}
+.wb-login-divider {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--wb-muted);
+}
+.wb-login-divider::before,
+.wb-login-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--wb-border-soft);
+}
+.wb-login-divider span {
+  padding: 0 10px;
+}
+.wb-login-note {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--wb-muted);
+  text-align: center;
+}
+
 .wb-slide-lightbox {
   position: fixed;
   top: 50%;
@@ -6008,6 +6351,25 @@ details[open] > summary .wb-tl-chevron {
   .wb-mobile-tab-label {
     font-size: 11px;
     line-height: 1.2;
+  }
+  .wb-login-screen {
+    justify-content: center;
+    padding: calc(20px + env(safe-area-inset-top, 0px)) 16px calc(20px + env(safe-area-inset-bottom, 0px));
+  }
+  .wb-login-card {
+    padding: 22px 18px;
+    border-radius: 16px;
+  }
+  .wb-login-backdrop {
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  .wb-login-dialog {
+    padding: 18px 16px;
+    border-radius: 15px;
+    gap: 12px;
+  }
+  .wb-login-captcha-row {
+    grid-template-columns: minmax(0, 1fr) 108px;
   }
 }
 
