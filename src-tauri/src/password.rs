@@ -7,13 +7,25 @@ pub(crate) struct Vault {
     #[cfg(test)]
     calls: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
+    pub enabled: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
     pub deny_writes: std::sync::atomic::AtomicBool,
 }
 
-#[cfg(all(
-    not(test),
-    any(target_os = "macos", target_os = "windows", target_os = "android")
-))]
+impl Vault {
+    pub fn supported(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.enabled.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        #[cfg(not(test))]
+        {
+            cfg!(any(target_os = "windows", target_os = "android"))
+        }
+    }
+}
+
+#[cfg(all(not(test), any(target_os = "windows", target_os = "android")))]
 impl Vault {
     fn entry(slot: &str) -> Result<keyring::Entry, ()> {
         #[cfg(target_os = "android")]
@@ -44,10 +56,7 @@ impl Vault {
     }
 }
 
-#[cfg(all(
-    not(test),
-    not(any(target_os = "macos", target_os = "windows", target_os = "android"))
-))]
+#[cfg(all(not(test), not(any(target_os = "windows", target_os = "android"))))]
 impl Vault {
     pub fn read(&self, _: &str) -> Result<String, ()> {
         Err(())

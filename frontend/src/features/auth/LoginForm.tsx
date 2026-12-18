@@ -21,6 +21,7 @@ export function LoginForm({
   const {refresh, loginWithWebView, notify} = useApp()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [canRemember, setCanRemember] = useState(false)
   const [remember, setRemember] = useState(false)
   const [autoLogin, setAutoLogin] = useState(false)
   const [savedUser, setSavedUser] = useState('')
@@ -67,15 +68,24 @@ export function LoginForm({
     setChallengeId('')
     setCaptchaImage(null)
     setAutoPending(false)
-    void api<{username: string | null; auto_login: boolean}>('/auth/login/options', {method: 'POST'})
+    setCanRemember(false)
+    setSavedUser('')
+    setUseSaved(false)
+    setRemember(false)
+    setAutoLogin(false)
+    void api<{username: string | null; auto_login: boolean; can_remember_password: boolean}>(
+      '/auth/login/options', {method: 'POST'},
+    )
       .then(options => {
         if (seq !== activeSeqRef.current) return
-        const user = options.username || ''
+        const supported = options.can_remember_password === true
+        const user = supported ? options.username || '' : ''
+        setCanRemember(supported)
         setUsername(user)
         setSavedUser(user)
         setRemember(!!user)
         setUseSaved(!!user)
-        setAutoLogin(!!user && options.auto_login)
+        setAutoLogin((!supported || !!user) && options.auto_login)
         setAutoPending(!!user && options.auto_login && !onSuccess && !attemptedAutoLogin)
       })
       .catch(() => {
@@ -165,8 +175,7 @@ export function LoginForm({
           body: JSON.stringify({
             username: trimmedUser,
             password: useSaved ? undefined : password,
-            use_saved: useSaved,
-            remember_password: remember,
+            ...(canRemember && {use_saved: useSaved, remember_password: remember}),
             auto_login: autoLogin,
             challenge_id: challengeId || undefined,
             captcha: captcha.trim() || undefined,
@@ -212,7 +221,7 @@ export function LoginForm({
         setSubmitting(false)
       }
     },
-    [remember, autoLogin, useSaved, loadingOptions, refreshingCaptcha, notify, username, password, captcha, challengeId, captchaImage, submitting, refresh, onSuccess],
+    [canRemember, remember, autoLogin, useSaved, loadingOptions, refreshingCaptcha, notify, username, password, captcha, challengeId, captchaImage, submitting, refresh, onSuccess],
   )
 
   return (
@@ -246,7 +255,7 @@ export function LoginForm({
             ref={usernameInputRef}
             id="wb-sso-username"
             type="text"
-            autoComplete="username"
+            autoComplete={canRemember ? 'username' : 'off'}
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
@@ -258,7 +267,7 @@ export function LoginForm({
               setPassword('')
               setUseSaved(false)
               setAutoPending(false)
-              setAutoLogin(false)
+              if (canRemember) setAutoLogin(false)
               setRemember(false)
             }}
           />
@@ -270,7 +279,7 @@ export function LoginForm({
             <input
               id="wb-sso-password"
               type={showPassword ? 'text' : 'password'}
-              autoComplete="current-password"
+              autoComplete={canRemember ? 'current-password' : 'off'}
               disabled={submitting || loadingOptions}
               placeholder={useSaved ? '••••••••' : '请输入统一认证密码'}
               onKeyDown={e => {
@@ -327,19 +336,21 @@ export function LoginForm({
         )}
 
         <div className="wb-login-options">
-          <label>
-            <Checkbox checked={remember} disabled={submitting || loadingOptions}
-              onCheckedChange={checked => void changeRemember(checked)} />
-            记住密码
-          </label>
+          {canRemember && (
+            <label>
+              <Checkbox checked={remember} disabled={submitting || loadingOptions}
+                onCheckedChange={checked => void changeRemember(checked)} />
+              记住密码
+            </label>
+          )}
           <label>
             <Checkbox checked={autoLogin} disabled={submitting || loadingOptions}
               onCheckedChange={checked => {
                 setAutoPending(false)
                 setAutoLogin(checked)
-                if (checked) setRemember(true)
+                if (checked && canRemember) setRemember(true)
               }} />
-            自动登录
+            {canRemember ? '自动登录' : '保持登录'}
           </label>
         </div>
 

@@ -436,11 +436,12 @@ impl AuthManager {
             .unwrap()
             .get_setting("profile")
             .map_err(|_| STORAGE)?;
-        // macOS reads a credential even to delete it. Detach it on manual/WebView
-        // login and defer deletion until the next successful password opt-in.
+        // Never carry old Keychain references over to a session-only login.
+        // On vault-enabled platforms defer cleanup until the next opt-in.
         let old_slot = old_profile["saved_login"]["slot"]
             .as_str()
-            .or_else(|| old_profile["retired_login_slot"].as_str());
+            .or_else(|| old_profile["retired_login_slot"].as_str())
+            .filter(|_| self.vault.supported());
         let new_slot = profile["saved_login"]["slot"].as_str();
         let cleanup = match (old_slot, new_slot) {
             (Some(old), None) => {
