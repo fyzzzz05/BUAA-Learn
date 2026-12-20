@@ -99,11 +99,11 @@
 
 ### 方式一：下载原生安装包（推荐）
 
-1. 前往 [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases) 下载对应平台安装包（`desktop-v0.4.0`）：
-   - **macOS（M 系列芯片）**：`BUAA-Learn-0.4.0-mac-arm64.dmg`
-   - **macOS（Intel 芯片）**：`BUAA-Learn-0.4.0-mac-x64.dmg`
-   - **Windows（64 位）**：`BUAA-Learn-0.4.0-win-x64.exe`
-   - **Android（arm64）**：`BUAA-Learn-0.4.0-android-arm64.apk`
+1. 前往 [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases) 下载对应平台安装包（`desktop-v0.4.1`）：
+   - **macOS（M 系列芯片）**：`BUAA-Learn-0.4.1-mac-arm64.dmg`
+   - **macOS（Intel 芯片）**：`BUAA-Learn-0.4.1-mac-x64.dmg`
+   - **Windows（64 位）**：`BUAA-Learn-0.4.1-win-x64.exe`
+   - **Android（arm64）**：`BUAA-Learn-0.4.1-android-arm64.apk`
 2. 打开应用，在专属登录页使用北航统一认证账号登录（Mac 可勾选「保持登录」），自动同步本学期课表与回放。
 3. 登录后即可**免 API Key** 在「今日」查看三类待核对线索、在课次页看智学北航概要与全屏回放，或进入「AI 资料包」一键导出课件 PDF / 字幕 / 摘要。
 4. *（可选）* 在「模型与设置」填写任意 OpenAI 兼容模型（如 DeepSeek、通义千问、OpenAI 或本地 Ollama），解锁本地时间轴笔记、AI 线索精修与学习助手问答。
