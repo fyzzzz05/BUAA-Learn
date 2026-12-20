@@ -46,10 +46,10 @@ npm test
 ruff check buaa_agent tests
 python -m pytest -q
 
-# 前端类型检查、构建与课表单测
+# 前端类型检查、构建与单元测试
 npm --prefix frontend run typecheck
 npm --prefix frontend run build -- --desktop-only
-npm --prefix frontend run test:timetable
+npm --prefix frontend test
 
 # 桌面端边界与更新器测试
 npm --prefix desktop test
@@ -65,8 +65,9 @@ npm --prefix desktop test
 
 ## 如何贡献
 
-1. Fork 本仓库并从 `main` 创建新分支（例如 `feat/export-anki` 或 `fix/timetable-tz`）。
-2. 提交小而清晰的 Commit，并在 PR 中说明改动背景与验证方式；如涉及界面变更请附截图。
-3. 请勿提交真实学号、SSO Cookie、模型 API Key 或个人课堂隐私数据。
+1. 从最新的 `dev` 创建短期分支，例如 `feat/export-anki` 或 `fix/timetable-tz`。外部贡献者可以先 Fork 仓库。
+2. 向 `dev` 提交 PR，说明改动背景和验证方式。涉及界面变更时请附截图。CI 通过后，短期分支建议使用 Squash and merge。
+3. 阶段整合或发版时，从 `dev` 向 `main` 提交 PR，用 Create a merge commit 保留两个长期分支的共同历史。详见[跨平台检查与发布](docs/desktop.md#github-actions-跨端构建)。
+4. 请勿提交真实学号、SSO Cookie、模型 API Key 或个人课堂隐私数据。
 
 更多构建与架构细节请参阅 [docs/development.md](docs/development.md) 与 [docs/architecture.md](docs/architecture.md)。

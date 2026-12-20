@@ -8,9 +8,12 @@ name: Tauri cross-platform
       - 'src-tauri/**'
       - 'native/core/**'
       - 'frontend/**'
+      - 'buaa_agent/static/**'
+      - 'scripts/setup_android_ci.sh'
       - '.github/workflows/tauri-cross-platform.yml'
   push:
-    tags: ['v0.4*', 'v*-alpha*']
+    # Source tags only. The desktop-v* update tag must not rebuild the release.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-*']
 
 permissions:
   contents: read
@@ -19,13 +22,17 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  NDK_VERSION: 27.2.12479018
+
 jobs:
   verify-rust-and-frontend:
     runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - &node
+        uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
@@ -35,29 +42,75 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref_type != 'tag' }}
           workspaces: |
             native/core
             src-tauri
-      - name: Check and build frontend
-        working-directory: frontend
+      - &frontend
+        name: Build frontend for the embedded WebView
         run: |
           npm ci --no-audit --no-fund
-          npm run typecheck
           npm run build -- --desktop-only
+        shell: bash
+        working-directory: frontend
+      - name: Typecheck release frontend
+        if: github.event_name != 'pull_request'
+        working-directory: frontend
+        run: npm run typecheck
       - name: Test core
         working-directory: native/core
         run: |
-          cargo test
+          cargo test --locked
           cargo fmt --check
       - name: Check Tauri with both protocols
         working-directory: src-tauri
         run: |
-          cargo test
-          cargo test --features custom-protocol
+          cargo test --locked
+          cargo test --locked --features custom-protocol
           cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
+          cargo clippy --locked --all-targets -- -D warnings
+
+  # macOS arm64 is already tested above. Check Intel on an Apple Silicon
+  # runner and reserve the native Intel runner for actual DMG builds.
+  compatibility:
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-latest
+            target: aarch64-linux-android
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - *node
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+      - *frontend
+      - name: Configure Android NDK for SQLite
+        if: runner.os == 'Linux'
+        run: bash scripts/setup_android_ci.sh
+      - name: Check Intel Mac and Android targets
+        if: runner.os != 'Windows'
+        working-directory: src-tauri
+        run: cargo check --locked --lib --features custom-protocol --target ${{ matrix.target }}
+      - name: Test Windows integration
+        if: runner.os == 'Windows'
+        working-directory: src-tauri
+        run: cargo test --locked --features custom-protocol
 
   build-desktop:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -75,24 +128,16 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+      - *node
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - name: Build frontend
-        working-directory: frontend
-        shell: bash
-        run: |
-          npm ci --no-audit --no-fund
-          npm run build -- --desktop-only
+          save-if: ${{ github.ref_type != 'tag' }}
+      - *frontend
       - name: Test Tauri on native host
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --locked
       - name: Build installers without distribution certificates
         shell: bash
         env:
@@ -113,54 +158,28 @@ jobs:
           retention-days: 14
 
   build-android:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    env:
-      NDK_VERSION: 27.2.12479018
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+      - *node
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - name: Install Android SDK packages and configure NDK for SQLite
-        run: |
-          ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [[ ! -x "$SDKMANAGER" ]]; then
-            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
-          fi
-          test -x "$SDKMANAGER"
-          { yes || true; } | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "ndk;$NDK_VERSION" "build-tools;36.0.0" "platforms;android-36"
-          ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
-          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          {
-            echo "ANDROID_HOME=$ANDROID_HOME"
-            echo "ANDROID_SDK_ROOT=$ANDROID_HOME"
-            echo "NDK_HOME=$ndk"
-            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android24-clang"
-            echo "AR_aarch64_linux_android=$bin/llvm-ar"
-            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android24-clang"
-          } >> "$GITHUB_ENV"
+        run: bash scripts/setup_android_ci.sh 'build-tools;36.0.0' 'platforms;android-36'
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref_type != 'tag' }}
           workspaces: |
             native/core
             src-tauri
-      - name: Build frontend
-        working-directory: frontend
-        run: |
-          npm ci --no-audit --no-fund
-          npm run build -- --desktop-only
+      - *frontend
       - name: Cross-compile core and Tauri libraries
         run: |
           cargo build --manifest-path native/core/Cargo.toml --lib --target aarch64-linux-android
@@ -178,6 +197,10 @@ jobs:
         env:
           KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
         run: |
+          if [[ "$GITHUB_REF_TYPE" == tag && -z "$KEYSTORE" ]]; then
+            echo "::error::Android signing credentials are required for release tags."
+            exit 1
+          fi
           if [[ -n "$KEYSTORE" ]]; then
             echo "variant=release" >> "$GITHUB_OUTPUT"
           else

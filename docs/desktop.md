@@ -68,4 +68,19 @@ npx --yes "@tauri-apps/cli@^2" android build --apk --target aarch64 --debug
 
 ## GitHub Actions 跨端构建
 
-`.github/workflows/tauri-cross-platform.yml` 负责 macOS（arm64 / x64）、Windows（x64）与 Android（arm64）三端自动测试与打包，测试包保留 14 天。当前默认产物未配置 Apple Developer ID 或 Windows 代码签名证书，属于未签名测试版。
+| 触发方式 | 检查内容 | 生成安装包 |
+| --- | --- | --- |
+| 功能或修复 PR → `dev` | Python、前端和桌面测试。涉及前端、内嵌资源、Rust 或构建流程时，加跑 macOS arm64 上的 Rust 测试、格式与 Clippy 检查 | 否 |
+| 整合 PR → `main` | 在上述跨端检查基础上增加 Windows x64 原生测试、Intel Mac 和 Android arm64 交叉编译检查 | 否 |
+| 推送版本标签或手动运行 Tauri cross-platform | 完整构建 macOS 两种架构的 DMG、Windows NSIS 和 MSI、Android arm64 APK | 是，保留 14 天 |
+
+修改共享 Rust 核心、原生客户端、Windows 工作区或其共享依赖时，还会验证 C# 和 Swift 调用。需要验证旧版 WinUI 安装程序时，手动运行 `windows-native.yml` 并勾选 `verify_windows`。
+
+### 发布步骤
+
+1. 向 `dev` 提交版本准备 PR。核对 Tauri 配置、Cargo 清单及锁文件、Python 包版本、更新日志和下载链接。
+2. 创建 `dev` → `main` 的整合 PR。对已通过检查的待发布提交创建 `vX.Y.Z` 标签，确认 [Tauri cross-platform](https://github.com/fyzzzz05/BUAA-Learn/actions/workflows/tauri-cross-platform.yml) 生成四份平台构建产物。标签构建要求 Android 签名配置齐全。macOS 采用本地签名，未公证。Windows 安装包未做发行证书签名。
+3. 整合 PR 检查通过后使用合并提交。发布前确认 `git diff --exit-code vX.Y.Z origin/main` 没有差异。如果官网链接随合并切换，应及时发布安装包。
+4. 在 `main` 手动运行 [Publish desktop release](https://github.com/fyzzzz05/BUAA-Learn/actions/workflows/publish-desktop.yml)，传入第 2 步的标签构建运行 ID。该流程复用已有安装包，生成 SHA-256 清单，并创建应用更新识别的 `desktop-vX.Y.Z` Release。核对四个公开下载链接及校验值。
+
+[手动构建](https://github.com/fyzzzz05/BUAA-Learn/actions/workflows/tauri-cross-platform.yml)可用于发版前验证。分支手动构建缺少签名配置时会生成 Android 调试包，仅用于测试。
