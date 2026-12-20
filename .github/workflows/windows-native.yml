@@ -8,10 +8,22 @@ on:
         type: boolean
         default: false
   pull_request:
-    paths: ['native/core/**', 'native/windows/**', 'frontend/**', 'native/macos-login/Package.swift', '.github/workflows/windows-native.yml']
-  push:
-    branches: [main]
-    paths: ['native/core/**', 'native/windows/**', 'frontend/**', '.github/workflows/windows-native.yml']
+    branches: [dev, main]
+    paths:
+      - 'native/core/**'
+      - 'native/windows/**'
+      - 'native/macos-login/**'
+      - 'frontend/src/apps/windows/**'
+      - 'frontend/src/features/windows-workspace/**'
+      - 'frontend/src/shared/**'
+      - 'frontend/package*.json'
+      - 'frontend/tsconfig.json'
+      - 'frontend/build-windows.mjs'
+      - '.github/workflows/windows-native.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -36,6 +48,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/core
       - name: Test Rust and C# shared services without compiling WinUI
         run: sh native/windows/check-shared.sh
       - name: Verify the macOS native consumer of the Rust ABI

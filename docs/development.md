@@ -1,6 +1,6 @@
 # 本地开发指南
 
-[系统架构](architecture.md) · [课程问答开发](replay-agent-development.md) · [Electron 打包](desktop.md)
+[系统架构](architecture.md) · [课程问答开发](replay-agent-development.md) · [Tauri 跨平台构建](desktop.md)
 
 ## 从源码运行
 
@@ -54,7 +54,7 @@ npm --prefix frontend run build -- --desktop-only
 python -m pytest -q
 python -m ruff check buaa_agent tests
 npm --prefix frontend run typecheck
-npm --prefix frontend run test:timetable
+npm --prefix frontend test
 npm --prefix desktop test
 ```
 
