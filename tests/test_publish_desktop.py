@@ -152,3 +152,21 @@ def test_landing_uses_only_complete_public_release():
     latest["assets"].pop()
     with pytest.raises(ValueError, match="Incomplete"):
         publish.render_landing(html, latest)
+
+
+@pytest.mark.parametrize("problem", ["tag", "duplicate", "downgrade"])
+def test_refuse_moved_tag_or_stale_release(build, monkeypatch, problem):
+    _, _, command = build
+    original = publish.api
+
+    def api(path):
+        if path.endswith("/commits/v0.4.0") and problem == "tag":
+            return {"sha": "different"}
+        if path.endswith("/releases/latest"):
+            return release("0.4.0" if problem == "duplicate" else "0.5.0")
+        return original(path)
+
+    monkeypatch.setattr(publish, "api", api)
+    with pytest.raises(ValueError, match="Source tag|downgrade"):
+        publish.main()
+    command.assert_not_called()
