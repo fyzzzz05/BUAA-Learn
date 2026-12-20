@@ -257,6 +257,7 @@ export interface LessonDetailPayload {
   materials: LessonMaterials | null
   analysis: LessonAnalysis | null
   slides_pdf: SlidesPdfStatus | null
+  clues?: ClueItem[] | null
 }
 
 export interface AssistantScopeLesson {

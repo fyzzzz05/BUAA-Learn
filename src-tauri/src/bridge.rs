@@ -213,6 +213,14 @@ async fn start_with_refinements(
         .route("/api/courses/{course_id}", get(course))
         .route("/api/lessons/{lesson_id}", get(lesson))
         .route("/api/lessons/{lesson_id}/subtitles.vtt", get(subtitles))
+        .route(
+            "/api/lessons/{lesson_id}/slides/export",
+            post(pack_service::slides::export),
+        )
+        .route(
+            "/api/lessons/{lesson_id}/slides/pdf",
+            get(pack_service::slides::download),
+        )
         .route("/api/tasks/{task_id}", patch(task))
         .route("/api/courses/{course_id}/automation", put(automation_rule))
         .merge(assistant_service::routes())
@@ -854,18 +862,21 @@ async fn subtitles(State(s): State<Shared>, Path(id): Path<String>) -> Result<Re
 }
 
 async fn lesson(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
-    account(state, move |store, owner| {
+    let root = state.data_directory.clone();
+    read_account(state, move |store, owner| {
         let mut lesson = store
             .get(owner, Kind::Lesson, &id)?
             .filter(Value::is_object)
             .ok_or(MISSING)?;
         let materials = store.get(owner, Kind::Material, &id)?.unwrap_or_default();
         let analysis = store.get(owner, Kind::Analysis, &id)?.unwrap_or_default();
-        let pdf = store.get(owner, Kind::SlidesPdf, &id)?;
+        let pdf = pack_service::slides::current(store, &root, owner, &id, &materials)?
+            .map(|(meta, _)| json!({"slide_count":meta["slide_count"],"created_at":meta["created_at"]}));
+        let clues = clues_service::for_lesson(store, owner, &id);
         enrich(&mut lesson, &analysis, &materials);
-        Ok(json!({"lesson":lesson,"materials":materials,"analysis":analysis,"slides_pdf":pdf}))
+        Ok(json!({"lesson":lesson,"materials":materials,"analysis":analysis,"slides_pdf":pdf,"clues":clues.ok()}))
     })
-    .await
+    .await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -1653,6 +1664,8 @@ mod tests {
             s.request(Method::GET, "/api/courses/c"),
             s.request(Method::GET, "/api/lessons/1"),
             s.request(Method::GET, "/api/lessons/1/subtitles.vtt"),
+            s.request(Method::GET, "/api/lessons/1/slides/pdf"),
+            s.request(Method::POST, "/api/lessons/1/slides/export"),
             s.request(Method::PUT, "/api/model"),
             s.request(Method::POST, "/api/assistant/runs"),
             s.request(Method::GET, "/api/assistant/runs/x/events"),
@@ -2045,6 +2058,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lesson_pdf_offline_dedup_download_and_invalidation() {
+        use sha2::{Digest, Sha256};
+        let s = Server::start(true).await;
+        let mut db = Store::open(&s.dir.path().join("test.sqlite3")).unwrap();
+        let url = "https://resource.msa.buaa.edu.cn/slide.png";
+        let dir = s.dir.path().join("slide-cache/a");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("{:x}", Sha256::digest(url)));
+        std::fs::write(&file, include_bytes!("../icons/icon.png")).unwrap();
+        let mut m =
+            json!({"slides":[{"id":"s1","url":url,"start":1},{"id":"s2","url":url,"start":5}]});
+        db.put("a", Kind::Material, "1", &m).unwrap();
+        let export = "/api/lessons/1/slides/export";
+        let pdf = "/api/lessons/1/slides/pdf";
+        s.post("/api/lessons/unknown/slides/export", 404).await;
+        assert_eq!(
+            s.request(Method::GET, pdf).send().await.unwrap().status(),
+            404
+        );
+        s.job(export, "completed").await;
+        assert_eq!(
+            s.get("/api/lessons/1").await["slides_pdf"]["slide_count"],
+            1
+        );
+        let response = s.request(Method::GET, pdf).send().await.unwrap();
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/pdf");
+        let bytes = response.bytes().await.unwrap();
+        assert!(bytes.starts_with(b"%PDF-1.4"));
+        assert!(String::from_utf8_lossy(&bytes).contains("00:00:01, 00:00:05"));
+        std::fs::write(file, b"broken").unwrap();
+        s.job(export, "failed").await;
+        assert_eq!(
+            s.request(Method::GET, pdf)
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap(),
+            bytes
+        );
+        db.set_setting("profile", &json!({"owner":"b"})).unwrap();
+        assert_eq!(
+            s.request(Method::GET, pdf).send().await.unwrap().status(),
+            404
+        );
+        db.set_setting("profile", &json!({"owner":"a"})).unwrap();
+        m["slides"][0]["start"] = json!(9);
+        db.put("a", Kind::Material, "1", &m).unwrap();
+        assert!(s.get("/api/lessons/1").await["slides_pdf"].is_null());
+        assert_eq!(
+            s.request(Method::GET, pdf).send().await.unwrap().status(),
+            404
+        );
+        db.put("a", Kind::Material, "1", &json!({"slides":[]}))
+            .unwrap();
+        s.post(export, 400).await;
+    }
+
+    #[tokio::test]
     async fn cached_clues_follow_material_changes() {
         let s = Server::start(true).await;
         let mut db = Store::open(&s.dir.path().join("test.sqlite3")).unwrap();
@@ -2079,6 +2152,11 @@ mod tests {
         ]);
         db.put("a", Kind::Material, "1", &m).unwrap();
         let list = s.get("/api/clues?course_id=c").await;
+        let detail = s.get("/api/lessons/1").await;
+        assert!(detail["analysis"].is_null());
+        assert_eq!(detail["clues"], list["clues"]);
+        assert_eq!(rows(&detail["clues"]).len(), 3);
+        assert_eq!(s.get("/api/lessons/2").await["clues"], json!([]));
         let path = |kind: &str| {
             format!(
                 "/api/clues/{}",
@@ -2110,6 +2188,12 @@ mod tests {
         db.put("a", Kind::Material, "1", &m).unwrap();
         let fresh = s.get("/api/clues?kind=homework&status=confirmed").await;
         assert_eq!(fresh["counts"]["ignored"], 1);
+        let detail = s.get("/api/lessons/1").await;
+        assert_eq!(rows(&detail["clues"]).len(), 2);
+        assert!(rows(&detail["clues"]).contains(&fresh["clues"][0]));
+        assert!(rows(&detail["clues"])
+            .iter()
+            .all(|g| g["kind"] != "schedule"));
         assert_eq!(fresh["clues"][0]["bookmarked"], true);
         assert_eq!(fresh["clues"][0]["task_id"], a["task"]["id"]);
         let full = s
