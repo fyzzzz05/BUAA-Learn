@@ -110,7 +110,10 @@ jobs:
 
   release:
     needs: [plan, gate]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.release != ''
+    # Main pushes intentionally skip the PR-only jobs upstream of the gate.
+    if: >-
+      !cancelled() && needs.gate.result == 'success' && needs.plan.result == 'success' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.release != ''
     uses: ./.github/workflows/publish-desktop.yml
     permissions:
       contents: write
