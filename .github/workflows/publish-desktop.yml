@@ -1,35 +1,108 @@
 name: Publish desktop release
 
 on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: true
+      ANDROID_KEYSTORE_PASSWORD:
+        required: true
+      ANDROID_KEY_ALIAS:
+        required: true
+      ANDROID_KEY_PASSWORD:
+        required: true
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful Tauri cross-platform run ID (macOS, Windows and Android)
+        description: Successful source tag build of the current main commit
         required: true
         type: string
 
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
 permissions:
-  actions: read
-  contents: write
+  contents: read
 
 jobs:
-  publish:
+  tag:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Tag this exact merge, never move an existing tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          git show HEAD^:src-tauri/tauri.conf.json > "$RUNNER_TEMP/previous.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from scripts.release_version import check_version_change
+          previous = json.loads((Path(os.environ["RUNNER_TEMP"]) / "previous.json").read_text())
+          if not os.environ["VERSION"] or check_version_change(previous["version"]) != os.environ["VERSION"]:
+              raise SystemExit("Expected a version bump on main")
+          PY
+          git push origin "HEAD:refs/tags/v$VERSION"
+
+  # A GITHUB_TOKEN tag push does not start a second workflow.
+  build:
+    needs: tag
+    uses: ./.github/workflows/tauri-cross-platform.yml
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+  publish:
+    needs: [tag, build]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && needs.tag.result == 'success' && needs.build.result == 'success') ||
+       github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN_ID: ${{ inputs.run_id || github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Validate provenance before downloading
+        run: python scripts/publish_desktop.py --verify
       - uses: actions/download-artifact@v4
         with:
-          run-id: ${{ inputs.run_id }}
+          run-id: ${{ env.BUILD_RUN_ID }}
           github-token: ${{ github.token }}
           pattern: BUAA-Learn-tauri-*
           path: release-assets
-      - name: Verify build and publish installers with SHA256 checksums
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          BUILD_RUN_ID: ${{ inputs.run_id }}
+      - name: Publish installers with SHA256 checksums
         run: python scripts/publish_desktop.py
+
+  website:
+    needs: publish
+    if: "!cancelled() && needs.publish.result == 'success'"
+    uses: ./.github/workflows/deploy-landing.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

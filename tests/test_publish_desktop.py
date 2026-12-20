@@ -17,12 +17,21 @@ FILES = {
 }
 
 
+def release(version="0.3.1"):
+    names = [f"BUAA-Learn-{version}-{target}.{ext}" for target, (_, ext) in publish.TARGETS.items()]
+    return dict(tag_name=f"desktop-v{version}", draft=False, prerelease=False,
+                assets=[dict(name=n, state="uploaded") for n in names + ["SHA256SUMS.txt"]])
+
+
 @pytest.fixture
 def build(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("GH_REPO", REPO)
     monkeypatch.setenv("BUILD_RUN_ID", "42")
-    run = dict(repository={"full_name": REPO}, head_repository={"full_name": REPO},
+    monkeypatch.setenv("GITHUB_SHA", "abc")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    run = dict(event="push", head_branch="v0.4.0", repository={"full_name": REPO}, head_repository={"full_name": REPO},
                path=".github/workflows/tauri-cross-platform.yml", head_sha="abc",
                status="completed", conclusion="success", html_url="https://github.com/build")
     files = {
@@ -34,6 +43,10 @@ def build(tmp_path, monkeypatch):
     def api(path):
         if path == f"repos/{REPO}/actions/runs/42":
             return run
+        if path == f"repos/{REPO}/commits/v0.4.0":
+            return {"sha": "abc"}
+        if path == f"repos/{REPO}/releases/latest":
+            return release()
         assert path.startswith(f"repos/{REPO}/contents/") and path.endswith("?ref=abc")
         key = path.split("/contents/")[1].split("?")[0]
         return {"content": base64.b64encode(files[key].encode())}
@@ -76,7 +89,9 @@ def test_release_from_exact_revision(build):
 @pytest.mark.parametrize("override", [
     {"path": ".github/workflows/desktop.yml"}, {"status": "in_progress"},
     {"conclusion": "failure"}, {"repository": {"full_name": "other"}},
-    {"head_repository": {"full_name": "fork"}},
+    {"head_repository": {"full_name": "fork"}}, {"head_sha": "other"},
+    {"event": "pull_request"}, {"event": "workflow_dispatch"},
+    {"head_branch": "main"}, {"head_branch": "v0.4.0-beta"},
 ])
 def test_wrong_build_rejected(build, override):
     run, _, command = build
@@ -112,3 +127,28 @@ def test_invalid_installer(build, problem):
     with pytest.raises(ValueError, match="android-arm64"):
         publish.main()
     command.assert_not_called()
+
+
+def test_same_run_automatic_release(build, monkeypatch):
+    run, _, command = build
+    run.update(path=".github/workflows/ci.yml", head_branch="main", status="in_progress",
+               conclusion=None)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_RUN_ID", "43")
+    with pytest.raises(ValueError, match="source"):
+        publish.main()
+    command.assert_not_called()
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    publish.main()
+    command.assert_called_once()
+
+
+def test_landing_uses_only_complete_public_release():
+    html = Path("landing/index.html").read_text()
+    latest = release("1.2.3")
+    rendered = publish.render_landing(html, latest)
+    assert rendered.count("desktop-v1.2.3/BUAA-Learn-1.2.3-") == 4
+    assert ">v1.2.3 · MIT" in rendered
+    latest["assets"].pop()
+    with pytest.raises(ValueError, match="Incomplete"):
+        publish.render_landing(html, latest)

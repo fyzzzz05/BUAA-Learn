@@ -66,7 +66,7 @@ npm --prefix desktop test
 ## 如何贡献
 
 1. 从最新的 `dev` 创建短期分支，例如 `feat/export-anki` 或 `fix/timetable-tz`。外部贡献者可以先 Fork 仓库。
-2. 向 `dev` 提交 PR，说明改动背景和验证方式。涉及界面变更时请附截图。CI 通过后，短期分支建议使用 Squash and merge。
+2. 向 `dev` 提交 PR，说明改动背景和验证方式。涉及界面变更时请附截图。短期分支使用 Squash and merge，可选择 Enable auto-merge 等待 CI gate 通过。
 3. 阶段整合或发版时，从 `dev` 向 `main` 提交 PR，用 Create a merge commit 保留两个长期分支的共同历史。详见[跨平台检查与发布](docs/desktop.md#github-actions-跨端构建)。
 4. 请勿提交真实学号、SSO Cookie、模型 API Key 或个人课堂隐私数据。
 
