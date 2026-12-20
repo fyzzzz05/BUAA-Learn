@@ -1,17 +1,17 @@
-# 快速上手指南（v0.4.0）
+# 快速上手指南（v0.4.1）
 
-[下载安装包（desktop-v0.4.0）](https://github.com/fyzzzz05/BUAA-Learn/releases) · [课堂学习指南](course-workspace.md)
+[下载安装包（desktop-v0.4.1）](https://github.com/fyzzzz05/BUAA-Learn/releases) · [课堂学习指南](course-workspace.md)
 
 ## 下载和安装
 
-在 [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases) 打开 `desktop-v0.4.0` 版本，在 **Assets** 中选择对应设备安装包：
+在 [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases) 打开 `desktop-v0.4.1` 版本，在 **Assets** 中选择对应设备安装包：
 
 | 平台 | 安装包 | 说明 |
 | --- | --- | --- |
-| Apple 芯片 Mac（M 系列） | `BUAA-Learn-0.4.0-mac-arm64.dmg` | 打开 `.dmg`，拖入「应用程序」 |
-| Intel 芯片 Mac | `BUAA-Learn-0.4.0-mac-x64.dmg` | 打开 `.dmg`，拖入「应用程序」 |
-| Windows 10 / 11 (x64) | `BUAA-Learn-0.4.0-win-x64.exe` | 运行安装向导完成安装 |
-| Android (arm64) | `BUAA-Learn-0.4.0-android-arm64.apk` | 在手机端允许安装未知来源应用后安装 |
+| Apple 芯片 Mac（M 系列） | `BUAA-Learn-0.4.1-mac-arm64.dmg` | 打开 `.dmg`，拖入「应用程序」 |
+| Intel 芯片 Mac | `BUAA-Learn-0.4.1-mac-x64.dmg` | 打开 `.dmg`，拖入「应用程序」 |
+| Windows 10 / 11 (x64) | `BUAA-Learn-0.4.1-win-x64.exe` | 运行安装向导完成安装 |
+| Android (arm64) | `BUAA-Learn-0.4.1-android-arm64.apk` | 在手机端允许安装未知来源应用后安装 |
 
 Mac 可从苹果菜单的「关于本机」查看芯片类型。从旧版 `v0.3.x` Electron 升级时，本机原有课堂材料、笔记与设置将保留在数据目录中。
 
@@ -21,7 +21,9 @@ Mac 可从苹果菜单的「关于本机」查看芯片类型。从旧版 `v0.3.
 2. **保持登录（可选）**。Mac 上勾选「保持登录」，下次启动时会恢复有效会话。应用不保存学校密码，也不访问钥匙串。会话失效或主动断开后需重新输入密码。Windows 和 Android 可选「记住密码」和「自动登录」，密码保存在对应系统的凭据库中。
 3. **免 API Key 立刻上手**：
    - 登录后进入「今日」行动台查看今日课程、待办与临期任务以及自动初筛的三类待核对线索（作业、考试、课程变动）。
-   - 进入「课程表」或「本学期课程」，打开任意有回放课次查看**智学北航概要**，或在独立回放页使用原生 WebVTT 全屏字幕及 PPT 教师伴音。
+   - 从「课程表」或「本学期课程」打开课程，按教学周选择课次。首次打开有回放的课次会自动获取材料。
+   - 在课次的「作业与事项」里查看从字幕提取的线索，点击时间戳核对原话。未生成笔记也能查看。
+   - 在「PPT 截图」里点击「导出去重 PDF」，生成后点击「下载去重 PDF」保存课件。
    - 前往「AI 资料包」勾选所需内容（**课件 PDF（自动去重）**、**原始字幕**、**智学摘要**），一键导出单讲 PDF 或多讲 ZIP。
 
 ## 可选：配置学习模型
@@ -38,7 +40,7 @@ Mac 可从苹果菜单的「关于本机」查看芯片类型。从旧版 `v0.3.
 
 ## 更新与本地数据
 
-- **应用更新**　桌面端可在「模型与设置 → 应用更新」检查并获取 `desktop-v0.4.0` 及后续新版本；Android 端提示新版本后可下载新版 `.apk` 覆盖安装。
+- **应用更新**　桌面端可在「模型与设置 → 应用更新」检查并获取 `desktop-v0.4.1` 及后续新版本；Android 端提示新版本后可下载新版 `.apk` 覆盖安装。
 - **本地数据目录**　所有课表缓存、课堂字幕、课件 PDF 导出与 API Key 均保留在设备本地应用目录中，不经过任何第三方中转服务器。
 
 | 遇到的问题 | 可以先检查 |
