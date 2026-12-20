@@ -213,6 +213,14 @@ async fn start_with_refinements(
         .route("/api/courses/{course_id}", get(course))
         .route("/api/lessons/{lesson_id}", get(lesson))
         .route("/api/lessons/{lesson_id}/subtitles.vtt", get(subtitles))
+        .route(
+            "/api/lessons/{lesson_id}/slides/export",
+            post(pack_service::slides::export),
+        )
+        .route(
+            "/api/lessons/{lesson_id}/slides/pdf",
+            get(pack_service::slides::download),
+        )
         .route("/api/tasks/{task_id}", patch(task))
         .route("/api/courses/{course_id}/automation", put(automation_rule))
         .merge(assistant_service::routes())
@@ -230,6 +238,10 @@ async fn start_with_refinements(
         .route(
             "/api/courses/{course_id}/sync",
             post(|State(s): State<Shared>, Path(id): Path<String>| queue(s, Work::Course(id))),
+        )
+        .route(
+            "/api/lessons/{lesson_id}/open",
+            post(|State(s): State<Shared>, Path(id): Path<String>| queue(s, Work::OpenLesson(id))),
         )
         .route(
             "/api/lessons/{lesson_id}/materials",
@@ -487,6 +499,23 @@ fn rows(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
+// Use the same teaching calendar as the existing Python and macOS clients.
+// A rolling schedule can begin mid-semester, so its first row isn't week one.
+fn with_teaching_calendar(mut data: Value, semester: &Value) -> Value {
+    if data["start"].is_string() && data["weeks"].is_number() {
+        return data;
+    }
+    let (start, weeks) = match semester["id"].as_str() {
+        Some("2026-20271") => ("2026-09-07", 19),
+        Some("2026-20272") => ("2027-03-01", 18),
+        Some("2026-20273") => ("2027-07-05", 8),
+        _ => return data,
+    };
+    data["start"] = json!(start);
+    data["weeks"] = json!(weeks);
+    data
+}
+
 fn timetable(
     store: &Store,
     owner: &str,
@@ -530,9 +559,11 @@ async fn login_prepare(State(s): State<Shared>) -> ApiResult {
 }
 
 async fn login_options(State(s): State<Shared>) -> ApiResult {
-    database(s, |db, _, _| {
+    let can_remember_password = s.auth.vault.supported();
+    database(s, move |db, _, _| {
         let p = db.get_setting("profile")?;
-        Ok(json!({"username": p["saved_login"]["username"], "auto_login":p["auto_login"] == true}))
+        let username = p["saved_login"]["username"].as_str().filter(|_| can_remember_password);
+        Ok(json!({"username": username, "auto_login":p["auto_login"] == true, "can_remember_password":can_remember_password}))
     })
     .await
 }
@@ -541,7 +572,10 @@ async fn forget_password(State(s): State<Shared>) -> ApiResult {
     let auth = s.auth.clone();
     database(s, move |db, _, _| {
         let mut p = db.get_setting("profile")?;
-        if let Some(slot) = p["saved_login"]["slot"].as_str() {
+        if let Some(slot) = p["saved_login"]["slot"]
+            .as_str()
+            .filter(|_| auth.vault.supported())
+        {
             auth.vault.write(slot, None).map_err(|_| {
                 ApiError(StatusCode::INTERNAL_SERVER_ERROR, "无法删除系统保存的密码")
             })?;
@@ -574,9 +608,13 @@ async fn login_direct(
     let Json(input) = body?;
     let username = input.username.unwrap_or_default();
     tokio::task::spawn_blocking(move || {
-        let mut options = json!({"auto_login":input.auto_login && input.remember_password});
+        // Session restoration does not require a reusable password on macOS.
+        // Enforce this here as older clients may still submit both vault flags.
+        let can_remember = s.auth.vault.supported();
+        let remember = can_remember && input.remember_password;
+        let mut options = json!({"auto_login":input.auto_login && (!can_remember || remember)});
         let password = if input.use_saved {
-            if !input.remember_password {
+            if !remember {
                 return Err(ApiError(StatusCode::BAD_REQUEST, "请重新输入密码"));
             }
             let p = s.store.lock().unwrap().get_setting("profile")?;
@@ -602,7 +640,7 @@ async fn login_direct(
         if username.trim().is_empty() || password.is_empty() {
             return Err(ApiError(StatusCode::BAD_REQUEST, "请输入学号和密码"));
         }
-        if input.remember_password && !input.use_saved {
+        if remember && !input.use_saved {
             options["saved_login"] = json!({"username":username.trim(),"slot":token()});
         }
         let result = s
@@ -665,7 +703,7 @@ async fn app_state(State(state): State<Shared>) -> ApiResult {
         courses.sort_by_key(|c| (std::cmp::Reverse(c["recording_count"].as_u64().unwrap_or(0)),
             c["code"].as_str().unwrap_or_default().to_owned()));
         let schedule = store.get(owner, Kind::Meta, "schedule")?.filter(|v| v["rows"].is_array()).unwrap_or_else(|| json!({"rows":[]}));
-        result["timetable"] = timetable(store, owner, &semester, &schedule)?;
+        result["timetable"] = with_teaching_calendar(timetable(store, owner, &semester, &schedule)?, &semester);
         result["schedule"] = schedule;
         result["semester"] = semester;
         result["courses"] = Value::Array(courses);
@@ -824,18 +862,21 @@ async fn subtitles(State(s): State<Shared>, Path(id): Path<String>) -> Result<Re
 }
 
 async fn lesson(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
-    account(state, move |store, owner| {
+    let root = state.data_directory.clone();
+    read_account(state, move |store, owner| {
         let mut lesson = store
             .get(owner, Kind::Lesson, &id)?
             .filter(Value::is_object)
             .ok_or(MISSING)?;
         let materials = store.get(owner, Kind::Material, &id)?.unwrap_or_default();
         let analysis = store.get(owner, Kind::Analysis, &id)?.unwrap_or_default();
-        let pdf = store.get(owner, Kind::SlidesPdf, &id)?;
+        let pdf = pack_service::slides::current(store, &root, owner, &id, &materials)?
+            .map(|(meta, _)| json!({"slide_count":meta["slide_count"],"created_at":meta["created_at"]}));
+        let clues = clues_service::for_lesson(store, owner, &id);
         enrich(&mut lesson, &analysis, &materials);
-        Ok(json!({"lesson":lesson,"materials":materials,"analysis":analysis,"slides_pdf":pdf}))
+        Ok(json!({"lesson":lesson,"materials":materials,"analysis":analysis,"slides_pdf":pdf,"clues":clues.ok()}))
     })
-    .await
+    .await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -1623,6 +1664,8 @@ mod tests {
             s.request(Method::GET, "/api/courses/c"),
             s.request(Method::GET, "/api/lessons/1"),
             s.request(Method::GET, "/api/lessons/1/subtitles.vtt"),
+            s.request(Method::GET, "/api/lessons/1/slides/pdf"),
+            s.request(Method::POST, "/api/lessons/1/slides/export"),
             s.request(Method::PUT, "/api/model"),
             s.request(Method::POST, "/api/assistant/runs"),
             s.request(Method::GET, "/api/assistant/runs/x/events"),
@@ -2015,6 +2058,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lesson_pdf_offline_dedup_download_and_invalidation() {
+        use sha2::{Digest, Sha256};
+        let s = Server::start(true).await;
+        let mut db = Store::open(&s.dir.path().join("test.sqlite3")).unwrap();
+        let url = "https://resource.msa.buaa.edu.cn/slide.png";
+        let dir = s.dir.path().join("slide-cache/a");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("{:x}", Sha256::digest(url)));
+        std::fs::write(&file, include_bytes!("../icons/icon.png")).unwrap();
+        let mut m =
+            json!({"slides":[{"id":"s1","url":url,"start":1},{"id":"s2","url":url,"start":5}]});
+        db.put("a", Kind::Material, "1", &m).unwrap();
+        let export = "/api/lessons/1/slides/export";
+        let pdf = "/api/lessons/1/slides/pdf";
+        s.post("/api/lessons/unknown/slides/export", 404).await;
+        assert_eq!(
+            s.request(Method::GET, pdf).send().await.unwrap().status(),
+            404
+        );
+        s.job(export, "completed").await;
+        assert_eq!(
+            s.get("/api/lessons/1").await["slides_pdf"]["slide_count"],
+            1
+        );
+        let response = s.request(Method::GET, pdf).send().await.unwrap();
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/pdf");
+        let bytes = response.bytes().await.unwrap();
+        assert!(bytes.starts_with(b"%PDF-1.4"));
+        assert!(String::from_utf8_lossy(&bytes).contains("00:00:01, 00:00:05"));
+        std::fs::write(file, b"broken").unwrap();
+        s.job(export, "failed").await;
+        assert_eq!(
+            s.request(Method::GET, pdf)
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap(),
+            bytes
+        );
+        db.set_setting("profile", &json!({"owner":"b"})).unwrap();
+        assert_eq!(
+            s.request(Method::GET, pdf).send().await.unwrap().status(),
+            404
+        );
+        db.set_setting("profile", &json!({"owner":"a"})).unwrap();
+        m["slides"][0]["start"] = json!(9);
+        db.put("a", Kind::Material, "1", &m).unwrap();
+        assert!(s.get("/api/lessons/1").await["slides_pdf"].is_null());
+        assert_eq!(
+            s.request(Method::GET, pdf).send().await.unwrap().status(),
+            404
+        );
+        db.put("a", Kind::Material, "1", &json!({"slides":[]}))
+            .unwrap();
+        s.post(export, 400).await;
+    }
+
+    #[tokio::test]
     async fn cached_clues_follow_material_changes() {
         let s = Server::start(true).await;
         let mut db = Store::open(&s.dir.path().join("test.sqlite3")).unwrap();
@@ -2049,6 +2152,11 @@ mod tests {
         ]);
         db.put("a", Kind::Material, "1", &m).unwrap();
         let list = s.get("/api/clues?course_id=c").await;
+        let detail = s.get("/api/lessons/1").await;
+        assert!(detail["analysis"].is_null());
+        assert_eq!(detail["clues"], list["clues"]);
+        assert_eq!(rows(&detail["clues"]).len(), 3);
+        assert_eq!(s.get("/api/lessons/2").await["clues"], json!([]));
         let path = |kind: &str| {
             format!(
                 "/api/clues/{}",
@@ -2080,6 +2188,12 @@ mod tests {
         db.put("a", Kind::Material, "1", &m).unwrap();
         let fresh = s.get("/api/clues?kind=homework&status=confirmed").await;
         assert_eq!(fresh["counts"]["ignored"], 1);
+        let detail = s.get("/api/lessons/1").await;
+        assert_eq!(rows(&detail["clues"]).len(), 2);
+        assert!(rows(&detail["clues"]).contains(&fresh["clues"][0]));
+        assert!(rows(&detail["clues"])
+            .iter()
+            .all(|g| g["kind"] != "schedule"));
         assert_eq!(fresh["clues"][0]["bookmarked"], true);
         assert_eq!(fresh["clues"][0]["task_id"], a["task"]["id"]);
         let full = s
@@ -2295,6 +2409,13 @@ mod tests {
                 .into_response()
         };
         match (method, uri.path()) {
+            (Method::GET, "/login") if uri.query() == Some("service=recording") => {
+                assert!(cookies.contains("CASTGC=ok"));
+                redirect(
+                    "https://yjapi.msa.buaa.edu.cn/authorize",
+                    "ticket=ok; Path=/",
+                )
+            }
             (Method::GET, "/login") => {
                 assert!(headers.contains_key(header::USER_AGENT));
                 assert!(headers[header::ACCEPT]
@@ -2387,7 +2508,11 @@ mod tests {
                 let content = match path {
                     "/spocnewht/component/queryXnxq" => json!([{"xnxq":"term"}]),
                     "/spocnewht/jxkj/queryKclb" => {
-                        json!([{"kcid":"a","kcmc":"甲","juese":"3"},{"kcid":"b","kcmc":"乙","juese":"3"}])
+                        if mode == "later_course" {
+                            json!([{"kcid":"a","kcmc":"甲","juese":"3"}])
+                        } else {
+                            json!([{"kcid":"a","kcmc":"甲","juese":"3"},{"kcid":"b","kcmc":"乙","juese":"3"}])
+                        }
                     }
                     "/spocnewht/jxkj/queryRlData" => json!([]),
                     "/spocnewht/kc/queryYhSflx" => json!("2"),
@@ -2409,10 +2534,25 @@ mod tests {
                 if query.contains("bind_id=1") || mode == "no_recording" {
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
+                if matches!(mode, "classroom" | "later_course") {
+                    return redirect("https://classroom.msa.buaa.edu.cn/coursedetail?course_id=r&tenant_code=21&sign=a%2Bb",
+                        "flow=ok; Domain=.msa.buaa.edu.cn; Secure; Path=/");
+                }
                 redirect(
                     "http://yjapi.msa.buaa.edu.cn/authorize",
                     "flow=ok; Domain=.msa.buaa.edu.cn; Secure; Path=/",
                 )
+            }
+            (Method::GET, "/coursedetail") => "<html>classroom</html>".into_response(),
+            (Method::GET, "/casapi/index.php") => {
+                assert!(!cookies.contains("CASTGC"));
+                let params = url::form_urlencoded::parse(uri.query().unwrap().as_bytes())
+                    .collect::<HashMap<_, _>>();
+                assert_eq!(params["r"], "auth/login");
+                assert_eq!(params["auType"], "cmc");
+                assert_eq!(params["tenant_code"], "21");
+                assert_eq!(params["forward"],"https://classroom.msa.buaa.edu.cn/coursedetail?course_id=r&tenant_code=21&sign=a%2Bb");
+                redirect("/login?service=recording", "sid=rec; Path=/")
             }
             (Method::GET, "/authorize") => {
                 assert!(cookies.contains("flow=ok"));
@@ -2424,6 +2564,51 @@ mod tests {
 
     async fn direct(s: &Server, id: &Value, captcha: &str) -> Value {
         s.write_json(Method::POST,DIRECT,json!({"username":" student ","password":TEST_PASSWORD,"challenge_id":id,"captcha":captcha}),200).await
+    }
+
+    #[test]
+    fn teaching_week_uses_calendar_not_first_cached_lesson() {
+        let known = json!({"id":"2026-20271"});
+        let term = with_teaching_calendar(json!({"rows":[]}), &known);
+        assert_eq!(term["start"], "2026-09-07");
+        assert_eq!(term["weeks"], 19);
+        assert!(with_teaching_calendar(json!({}), &json!({"id":"unknown"}))["start"].is_null());
+    }
+
+    #[tokio::test]
+    async fn password_login_follows_classroom_cas_and_recovers_on_course_entry() {
+        for mode in ["classroom", "later_course"] {
+            let s = school_server(mode).await;
+            let result = direct(&s, &Value::Null, "").await;
+            assert_eq!(result["auth"]["recording_authorized"], mode == "classroom");
+            s.settle().await;
+            let owner = derive_owner_id("abc");
+            if mode == "later_course" {
+                s.auth
+                    .db
+                    .lock()
+                    .unwrap()
+                    .put(
+                        &owner,
+                        Kind::Course,
+                        "b",
+                        &json!({"id":"b","name":"乙","semester":"term"}),
+                    )
+                    .unwrap();
+            }
+            let state = s.job("/api/courses/b/sync", "completed").await;
+            assert_eq!(state["auth"]["recording_authorized"], true);
+            assert_eq!(s.get("/api/courses/b").await["lessons"][0]["id"], "1");
+            assert_eq!(
+                s.secrets
+                    .load(&owner)
+                    .unwrap()
+                    .unwrap()
+                    .recording
+                    .as_deref(),
+                Some("rec")
+            );
+        }
     }
 
     #[tokio::test]
@@ -2459,8 +2644,73 @@ mod tests {
         assert_eq!(s.auth.vault.calls(), 0);
     }
     #[tokio::test]
+    async fn session_only_login_ignores_legacy_password_slots_and_restores_only_on_opt_in() {
+        let s = school_server("ok").await;
+        let restore = || {
+            AuthManager::restore_from_store(
+                Store::open(&s.dir.path().join("test.sqlite3")).unwrap(),
+                s.secrets.clone(),
+                s.host.clone(),
+                Arc::new(|| Ok(Box::new(Recording::default()))),
+            )
+            .status()["logged_in"]
+                .clone()
+        };
+        s.auth
+            .db
+            .lock()
+            .unwrap()
+            .set_setting(
+                "profile",
+                &json!({
+                    "owner":"previous", "auto_login":true,
+                    "saved_login":{"username":"student","slot":"old"},
+                    "retired_login_slot":"older"
+                }),
+            )
+            .unwrap();
+        let options = s.post("/api/auth/login/options", 200).await;
+        assert_eq!(options["can_remember_password"], false);
+        assert!(options["username"].is_null());
+        s.write_json(
+            Method::POST,
+            DIRECT,
+            json!({
+                "username":"student","use_saved":true,"remember_password":true
+            }),
+            400,
+        )
+        .await;
+        s.post("/api/auth/login/forget", 200).await;
+        for (remember, auto) in [(true, false), (false, true)] {
+            let result = s
+                .write_json(
+                    Method::POST,
+                    DIRECT,
+                    json!({
+                        "username":"student","password":TEST_PASSWORD,
+                        "remember_password":remember, "auto_login":auto
+                    }),
+                    200,
+                )
+                .await;
+            assert_eq!(result["status"], "ok");
+            assert!(result["warning"].is_null());
+            s.settle().await;
+            let p = s.auth.db.lock().unwrap().get_setting("profile").unwrap();
+            assert!(p["saved_login"].is_null() && p["retired_login_slot"].is_null());
+            assert!(!p.to_string().contains(TEST_PASSWORD.trim()));
+            assert_eq!(restore(), auto);
+            s.post("/api/auth/logout", 200).await;
+            assert_eq!(restore(), false);
+        }
+        assert_eq!(s.auth.vault.calls(), 0);
+    }
+
+    #[tokio::test]
     async fn manual_account_switch_and_logout_never_access_the_vault() {
         let s = school_server("ok").await;
+        s.auth.vault.enabled.store(true, Ordering::SeqCst);
         let options = "/api/auth/login/options";
         assert!(s.post(options, 200).await["username"].is_null());
         s.auth
@@ -2496,7 +2746,7 @@ mod tests {
         s.post("/api/auth/logout", 200).await;
         assert_eq!(
             s.post(options, 200).await,
-            json!({"username":null,"auto_login":false})
+            json!({"username":null,"auto_login":false,"can_remember_password":true})
         );
         let restored = AuthManager::restore_from_store(
             Store::open(&s.dir.path().join("test.sqlite3")).unwrap(),
@@ -2527,6 +2777,7 @@ mod tests {
     #[tokio::test]
     async fn vault_failures_disable_automatic_login_and_allow_manual_login() {
         let s = school_server("ok").await;
+        s.auth.vault.enabled.store(true, Ordering::SeqCst);
         let options = "/api/auth/login/options";
         s.auth
             .db
@@ -2563,13 +2814,14 @@ mod tests {
         s.settle().await;
         assert_eq!(
             s.post(options, 200).await,
-            json!({"username":null,"auto_login":false})
+            json!({"username":null,"auto_login":false,"can_remember_password":true})
         );
     }
 
     #[tokio::test]
     async fn remembered_login_is_account_bound_and_logout_disables_auto_login() {
         let s = school_server("ok").await;
+        s.auth.vault.enabled.store(true, Ordering::SeqCst);
         let options = "/api/auth/login/options";
         let restore = || {
             AuthManager::restore_from_store(
@@ -2596,7 +2848,7 @@ mod tests {
         assert_eq!(restore(), false);
         assert_eq!(
             s.post(options, 200).await,
-            json!({"username":"student","auto_login":false})
+            json!({"username":"student","auto_login":false,"can_remember_password":true})
         );
         let profile = s.auth.db.lock().unwrap().get_setting("profile").unwrap();
         assert!(!profile.to_string().contains(TEST_PASSWORD.trim()));
@@ -2628,7 +2880,7 @@ mod tests {
         assert_eq!(restore(), false);
         assert_eq!(
             s.post(options, 200).await,
-            json!({"username":"student","auto_login":false})
+            json!({"username":"student","auto_login":false,"can_remember_password":true})
         );
         s.post("/api/auth/login/forget", 200).await;
         assert!(s.auth.vault.read(slot).is_err());
@@ -2737,6 +2989,24 @@ mod tests {
             role: "01".into(),
         }
     }
+    #[tokio::test]
+    async fn opening_a_lesson_fetches_once_without_model_refinement() {
+        let s = Server::start(false).await;
+        s.connect("abc").await;
+        s.job("/api/courses/c/sync", "completed").await;
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        *s.auth.material_events.lock().unwrap() = Some(tx);
+        for _ in 0..2 {
+            s.job("/api/lessons/1/open", "completed").await;
+            assert_eq!(
+                s.get("/api/lessons/1").await["lesson"]["has_materials"],
+                true
+            );
+        }
+        assert_eq!(s.school.1.lock().unwrap().as_slice(), ["1"]);
+        assert!(events.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn login_restore_sync_and_materials() {
         let s = Server::start(false).await;

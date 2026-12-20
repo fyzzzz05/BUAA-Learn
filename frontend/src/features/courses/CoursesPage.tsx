@@ -52,10 +52,10 @@ export function CoursesPage({onNavigate}: {onNavigate: (href: string) => void}) 
             type="button"
             className="wb-btn wb-btn-secondary"
             disabled={!state?.auth.logged_in || syncing}
-            onClick={() => void enqueueAction('/recordings/sync', '正在同步最新课堂回放…')}
+            onClick={() => void enqueueAction('/sync', '正在刷新课程…')}
           >
             <RefreshCw size={14} className={syncing ? 'wb-spin' : undefined} aria-hidden="true" />
-            <span>{syncing ? '同步中…' : '同步最新回放'}</span>
+            <span>{syncing ? '刷新中…' : '刷新课程'}</span>
           </button>
         }
       />
@@ -147,11 +147,9 @@ export function CoursesPage({onNavigate}: {onNavigate: (href: string) => void}) 
                     <div className="wb-course-card-foot">
                       {count > 0 ? (
                         <StatusBadge tone="blue">{count} 节回放</StatusBadge>
-                      ) : course.lessons_synced_at ? (
+                      ) : course.lessons_synced_at || course.synced_at ? (
                         <StatusBadge tone="neutral">暂无回放</StatusBadge>
-                      ) : (
-                        <StatusBadge tone="neutral">未同步课次</StatusBadge>
-                      )}
+                      ) : <span />}
                       <span
                         role="link"
                         tabIndex={0}

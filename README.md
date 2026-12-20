@@ -45,7 +45,7 @@ Most students end up juggling school SSO portals, 90-minute lecture replays, sca
 | **Classroom-aware Agent tools** | Generic text search or blind summarization | 6 built-in local read-only evidence tools (`get_lesson_brief`, `get_course_digest`, `get_course_deadlines`, etc.) backed by SQLite FTS5 & 7 interactive UI card types |
 | **Trust & verification without noise** | Prone to hallucinations or walls of raw subtitle quotes | Every answer carries a **green Assurance Bar** (exact sources + indexed lecture coverage) and on-demand **Citation Drawers** jumping straight to playback timestamps |
 | **Homework & exam clue tracking** | Forgotten inside 2-hour video replays | Extracts homework, exam, and schedule-change clues into the **Today Action Hub** for inline triage into todos or important notices |
-| **Privacy & data ownership** | Cloud-hosted chat history | **100% Local-First**: native Tauri v2 + Rust loopback runtime; direct BUAA CAS sign-in (system vault used only when Remember Password is checked); `0600` local key/data storage, zero telemetry |
+| **Privacy & data ownership** | Cloud-hosted chat history | **100% Local-First**: native Tauri v2 + Rust loopback runtime; direct BUAA CAS sign-in (macOS uses session tokens only, Windows and Android can remember passwords on request); `0600` local key/data storage, zero telemetry |
 
 ---
 
@@ -86,7 +86,7 @@ Most students end up juggling school SSO portals, 90-minute lecture replays, sca
 
 ## ✨ Core Features
 
-- **In-App BUAA SSO Login (Remember Password & Auto-Login)** — Direct HTTP BUAA CAS + SPOC token exchange with in-form image CAPTCHA support, optional native credential-vault persistence & auto-login, plus native WebView fallback for MFA challenges.
+- **In-App BUAA SSO Login** — Direct BUAA CAS and SPOC sign-in with an in-form CAPTCHA and a WebView fallback for additional verification. macOS can resume a valid session without saving the password or accessing Keychain. Windows and Android offer optional password storage and auto-login.
 - **Zero-API-Key AI Course Pack Export** — Concurrently caches lecture assets and exports **deduplicated Slide PDFs**, **verbatim transcripts**, and **Zhixue BUAA summaries** as per-lecture PDFs or multi-lecture ZIP bundles.
 - **3-Block Today Action Hub & Focused Classroom Clues** — Surfaces Today's Classes, Due/Upcoming Todos, and Pending Clues (homework, exam, schedule changes) with optional LLM refinement and timestamp jump-to-video.
 - **Native Rust Learning Assistant & Interactive UI Cards** — Direct OpenAI-compatible model support backed by local FTS5 full-text search, 6 read-only evidence tools, green assurance bars, and 7 interactive UI blocks.
@@ -99,12 +99,12 @@ Most students end up juggling school SSO portals, 90-minute lecture replays, sca
 
 ### Option 1: Download Native Installers (Recommended)
 
-1. Download the `desktop-v0.4.0` build for your platform from [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases):
-   - **macOS (Apple Silicon)**: `BUAA-Learn-0.4.0-mac-arm64.dmg`
-   - **macOS (Intel)**: `BUAA-Learn-0.4.0-mac-x64.dmg`
-   - **Windows (64-bit)**: `BUAA-Learn-0.4.0-win-x64.exe`
-   - **Android (arm64)**: `BUAA-Learn-0.4.0-android-arm64.apk`
-2. Launch the app and sign in directly on the built-in BUAA login screen (optionally enable Remember Password & Auto-Login) to sync your semester timetable.
+1. Download the `desktop-v0.4.1` build for your platform from [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases):
+   - **macOS (Apple Silicon)**: `BUAA-Learn-0.4.1-mac-arm64.dmg`
+   - **macOS (Intel)**: `BUAA-Learn-0.4.1-mac-x64.dmg`
+   - **Windows (64-bit)**: `BUAA-Learn-0.4.1-win-x64.exe`
+   - **Android (arm64)**: `BUAA-Learn-0.4.1-android-arm64.apk`
+2. Launch the app and sign in directly on the built-in BUAA login screen (on macOS, select Stay Signed In to resume a valid session) to sync your semester timetable.
 3. Without configuring any API key, review clues on **Today**, inspect **Zhixue BUAA smart briefs**, watch fullscreen WebVTT replays, and export **AI Course Packs**.
 4. *(Optional)* Add any OpenAI-compatible model endpoint (e.g. DeepSeek, Qwen, OpenAI, or local Ollama) in **Model & Settings** to unlock local AI timelines, clue refinement, and the Learning Assistant.
 

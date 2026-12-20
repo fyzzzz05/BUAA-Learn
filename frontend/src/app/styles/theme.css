@@ -1498,9 +1498,7 @@ a {
   background: #f0eee8;
 }
 .wb-catalog-item.is-active {
-  background: var(--wb-surface);
-  border-color: var(--wb-brand-border);
-  box-shadow: var(--wb-shadow-xs);
+  background: #e8f0f9;
 }
 .wb-catalog-item strong {
   font-size: 13px;
@@ -1516,8 +1514,25 @@ a {
   color: var(--wb-muted);
   font-variant-numeric: tabular-nums;
 }
-.wb-catalog-item-badge {
-  margin-top: 3px;
+.wb-catalog-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.wb-catalog-week {
+  color: var(--wb-brand);
+  font-size: 12px;
+  font-weight: 600;
+}
+.wb-catalog-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px;
+  color: var(--wb-muted);
+  font-size: 13px;
 }
 .wb-catalog-empty {
   padding: 28px 12px;

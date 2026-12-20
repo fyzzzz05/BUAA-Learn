@@ -23,7 +23,7 @@ import {api} from '@/app/api'
 import {useApp} from '@/app/store'
 import {assistantHref, courseHref} from '@/app/router'
 import type {
-  CourseDetailPayload,
+  TimetableData,
   LessonDetailPayload,
   LessonSummary,
   SlideItem,
@@ -38,6 +38,9 @@ import {
   SkeletonBlock,
   StatusBadge,
 } from '@/shared/ui/workbench'
+import {lessonWeek} from './catalogue'
+import {lessonFindings} from './findings'
+import {useCourseCatalogue} from './useCourseCatalogue'
 import {bindCompanionAudio} from './companionAudio'
 import {TranscriptView} from './TranscriptView'
 
@@ -197,18 +200,17 @@ function lessonStatusBadge(item: LessonSummary) {
 
 const CatalogItems = memo(function CatalogItems({
   lessons,
+  term,
   lessonId,
-  courseId,
-  onNavigate,
-  onClose,
+  onSelect,
 }: {
   lessons: LessonSummary[]
+  term?: TimetableData
   lessonId?: string
-  courseId: string
-  onNavigate: (href: string) => void
-  onClose: () => void
+  onSelect: (item: LessonSummary) => void
 }) {
   return lessons.map(item => {
+    const week = lessonWeek(item.date, term)
     const active = item.id === lessonId
     return (
       <button
@@ -216,20 +218,18 @@ const CatalogItems = memo(function CatalogItems({
         type="button"
         className={`wb-catalog-item ${active ? 'is-active' : ''}`}
         aria-current={active ? 'true' : undefined}
-        onClick={() => {
-          onNavigate(courseHref(courseId, item.id))
-          if (typeof window !== 'undefined' && window.innerWidth <= 768) {
-            onClose()
-          }
-        }}
+        onClick={() => onSelect(item)}
       >
+        <span className="wb-catalog-row">
+          {week && <span className="wb-catalog-week">第 {week} 周</span>}
+          {lessonStatusBadge(item)}
+        </span>
         <strong>{item.title}</strong>
         {item.brief && <span className="wb-catalog-brief">{item.brief}</span>}
         <span className="wb-catalog-item-meta">
           {formatShortDate(item.date)}
           {item.duration ? ` · ${formatClock(item.duration)}` : ''}
         </span>
-        <div className="wb-catalog-item-badge">{lessonStatusBadge(item)}</div>
       </button>
     )
   })
@@ -247,16 +247,13 @@ export function LessonWorkspacePage({
   onNavigate: (href: string) => void
 }) {
   const {state, rememberCourse, enqueueAction, notify} = useApp()
-  const [courseData, setCourseData] = useState<CourseDetailPayload | null>(null)
+  const {courseData, loadingCourse, error, syncError, refreshCatalogue, reloadCourse} = useCourseCatalogue(courseId)
   const [lessonData, setLessonData] = useState<LessonDetailPayload | null>(null)
-  const [loadingCourse, setLoadingCourse] = useState(true)
   const [loadingLesson, setLoadingLesson] = useState(false)
-  const [error, setError] = useState('')
 
   const [catalogOpen, setCatalogOpen] = useState(() =>
-    typeof window === 'undefined' ? true : window.innerWidth > 768,
+    !lessonId || typeof window === 'undefined' || window.innerWidth > 768,
   )
-  const closeCatalog = useCallback(() => setCatalogOpen(false), [])
   const [videoPlaybackError, setVideoPlaybackError] = useState(false)
   const [selectedVideoIdx, setSelectedVideoIdx] = useState(0)
   const [captionsEnabled, setCaptionsEnabled] = useState(true)
@@ -277,57 +274,37 @@ export function LessonWorkspacePage({
     rememberCourse(courseId)
   }, [courseId, rememberCourse])
 
-  const loadCourse = useCallback(async () => {
-    setLoadingCourse(true)
-    setError('')
-    try {
-      const data = await api<CourseDetailPayload>(`/courses/${encodeURIComponent(courseId)}`)
-      setCourseData(data)
-      // Auto-select lesson if none in URL
-      const last = readStorage<string>(`buaa-last-lesson:${owner}:${courseId}`, '')
-      const targetId =
-        lessonId ||
-        (last && data.lessons.some(l => l.id === last) ? last : undefined) ||
-        data.lessons.find(l => l.analysis_at)?.id ||
-        data.lessons.find(l => l.has_recording)?.id ||
-        data.lessons[0]?.id
-
-      if (targetId && targetId !== lessonId) {
-        onNavigate(courseHref(courseId, targetId))
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '无法加载课程信息')
-    } finally {
-      setLoadingCourse(false)
-    }
-  }, [courseId, lessonId, owner, onNavigate])
-
   useEffect(() => {
-    void loadCourse()
-  }, [loadCourse])
+    if (lessonId || !courseData?.lessons.length) return
+    const last = readStorage<string>(`buaa-last-lesson:${owner}:${courseId}`, '')
+    const target = courseData.lessons.find(l => l.id === last)
+      ?? courseData.lessons.find(l => l.has_recording)
+      ?? courseData.lessons[0]
+    onNavigate(courseHref(courseId, target.id))
+  }, [courseData, courseId, lessonId, owner, onNavigate])
 
-  const loadLesson = useCallback(async (id: string) => {
-    setLoadingLesson(true)
+  const [lessonRevision, setLessonRevision] = useState(0)
+  useEffect(() => {
     setInspector(null)
-    try {
-      const detail = await api<LessonDetailPayload>(`/lessons/${encodeURIComponent(id)}`)
-      setLessonData(detail)
-      setVideoPlaybackError(false)
-      writeStorage(`buaa-last-lesson:${owner}:${courseId}`, id)
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '无法加载课次详情', 'danger')
-    } finally {
-      setLoadingLesson(false)
-    }
-  }, [courseId, owner, notify])
-
-  useEffect(() => {
-    if (lessonId) {
-      void loadLesson(lessonId)
-    } else {
-      setLessonData(null)
-    }
-  }, [lessonId, loadLesson])
+    setLessonData(prev => prev?.lesson.id === lessonId ? prev : null)
+    if (!lessonId) return
+    const controller = new AbortController()
+    setLoadingLesson(true)
+    api<LessonDetailPayload>(`/lessons/${encodeURIComponent(lessonId)}`, {signal: controller.signal})
+      .then(detail => {
+        if (controller.signal.aborted) return
+        setLessonData(detail)
+        setVideoPlaybackError(false)
+        writeStorage(`buaa-last-lesson:${owner}:${courseId}`, lessonId)
+      })
+      .catch(err => {
+        if (!controller.signal.aborted) notify(err instanceof Error ? err.message : '无法加载课次详情', 'danger')
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingLesson(false)
+      })
+    return () => controller.abort()
+  }, [courseId, lessonId, owner, notify, lessonRevision])
 
   const appliedSeekRef = useRef<string>('')
   useEffect(() => {
@@ -374,18 +351,40 @@ export function LessonWorkspacePage({
     return () => window.clearTimeout(timer)
   }, [courseId, lessonId, lessonData, progressSeconds])
 
-  // Refresh lesson automatically when an active job for this lesson completes
-  const activeJobCount = (state?.jobs ?? []).filter(
-    j => j.status === 'queued' || j.status === 'running',
-  ).length
-  const prevJobCount = useRef(activeJobCount)
+  const selectLesson = useCallback((item: LessonSummary) => {
+    onNavigate(courseHref(courseId, item.id))
+    if (window.innerWidth <= 768) setCatalogOpen(false)
+  }, [courseId, onNavigate])
+
+  // Direct links and the initially selected week take the same path as a click.
+  const requestedLesson = useRef('')
   useEffect(() => {
-    if (prevJobCount.current > 0 && activeJobCount === 0) {
-      void loadCourse()
-      if (lessonId) void loadLesson(lessonId)
-    }
-    prevJobCount.current = activeJobCount
-  }, [activeJobCount, loadCourse, loadLesson, lessonId])
+    const item = lessonData?.lesson
+    if (!lessonData || !item || item.id !== lessonId || item.course_id !== courseId ||
+        !state?.auth.logged_in || state.auth.recording_authorized === false ||
+        !item.has_recording || item.has_materials || lessonData.materials || item.has_analysis) return
+    if (requestedLesson.current === item.id) return
+    requestedLesson.current = item.id
+    void enqueueAction(`/lessons/${encodeURIComponent(item.id)}/open`)
+  }, [lessonData, courseId, lessonId, state?.auth.logged_in, state?.auth.recording_authorized, enqueueAction])
+
+  // Track this lesson independently: a newer course job can finish in the same poll.
+  const completed = state?.jobs.find(j => j.status === 'completed' && j.target === lessonId)
+  const lastCompleted = useRef(completed?.id)
+  useEffect(() => {
+    if (!completed || lastCompleted.current === completed.id) return
+    lastCompleted.current = completed.id
+    setLessonRevision(n => n + 1)
+  }, [completed])
+
+  const fetched = state?.jobs.find(j => j.status === 'completed' &&
+    j.kind === 'materials' && courseData?.lessons.some(l => l.id === j.target))
+  const lastFetched = useRef(fetched?.id)
+  useEffect(() => {
+    if (!fetched || lastFetched.current === fetched.id) return
+    lastFetched.current = fetched.id
+    reloadCourse()
+  }, [fetched, reloadCourse])
 
   const lesson = lessonData?.lesson
   const materials = lessonData?.materials
@@ -467,8 +466,9 @@ export function LessonWorkspacePage({
       : hasPlatformBrief
         ? 'platform'
         : 'local'
-  const assignments = analysis?.assignments ?? []
-  const notices = analysis?.notices ?? []
+  const {assignments, notices} = useMemo(() => lessonFindings(lessonData), [lessonData])
+  const pdfJob = state?.jobs.find(j => j.target === lessonId && j.kind === 'slides-pdf')
+  const exportingPdf = pdfJob?.status === 'running' || pdfJob?.status === 'queued'
 
   const busyLesson = Boolean(
     lessonId &&
@@ -478,12 +478,6 @@ export function LessonWorkspacePage({
         (j.status === 'queued' || j.status === 'running'),
     ),
   )
-  const syncingCourse = Boolean(
-    state?.jobs.some(
-      j => j.kind === 'course-sync' && j.target === courseId && (j.status === 'queued' || j.status === 'running'),
-    ),
-  )
-
   function openSectionSource(sec: TimelineSection) {
     const inRange = allSegments.filter(s => s.start >= sec.start - 1 && s.end <= sec.end + 1)
     const fallback = inRange.length
@@ -607,17 +601,6 @@ export function LessonWorkspacePage({
               <div className="wb-catalog-actions">
                 <button
                   type="button"
-                  className="wb-btn wb-btn-secondary wb-btn-xs"
-                  disabled={!state?.auth.logged_in || syncingCourse}
-                  onClick={() =>
-                    void enqueueAction(`/courses/${encodeURIComponent(courseId)}/sync`, '正在同步课次目录…')
-                  }
-                >
-                  <RefreshCw size={12} className={syncingCourse ? 'wb-spin' : undefined} aria-hidden="true" />
-                  <span>同步课次</span>
-                </button>
-                <button
-                  type="button"
                   className="wb-btn wb-btn-ghost wb-btn-xs"
                   onClick={() => onNavigate('#/automations')}
                 >
@@ -630,19 +613,28 @@ export function LessonWorkspacePage({
         </div>
 
         <div className="wb-catalog-list">
-          {loadingCourse && !courseData ? (
-            Array.from({length: 5}).map((_, i) => <SkeletonBlock key={i} className="h-20 w-full" />)
-          ) : (courseData?.lessons ?? []).length === 0 ? (
-            <div className="wb-catalog-empty">
-              <p>暂无已同步课次</p>
+          {syncError && state?.auth.logged_in && (
+            <div className="wb-catalog-error" role="alert">
+              <span>{syncError}</span>
+              <button type="button" className="wb-btn wb-btn-secondary wb-btn-xs" onClick={refreshCatalogue}>重试</button>
             </div>
+          )}
+          {!courseData?.lessons.length ? (
+            loadingCourse ? (
+              <div className="wb-skeleton-stack" role="status" aria-label="正在加载课次">
+                {Array.from({length: 5}).map((_, i) => <SkeletonBlock key={i} className="h-20 w-full" />)}
+              </div>
+            ) : !syncError && (
+              <div className="wb-catalog-empty">
+                {state?.auth.logged_in ? '暂未发布课次' : '离线暂无缓存课次'}
+              </div>
+            )
           ) : (
             <CatalogItems
-              lessons={courseData?.lessons ?? []}
+              lessons={courseData.lessons}
+              term={state?.timetable}
               lessonId={lessonId}
-              courseId={courseId}
-              onNavigate={onNavigate}
-              onClose={closeCatalog}
+              onSelect={selectLesson}
             />
           )}
         </div>
@@ -663,7 +655,7 @@ export function LessonWorkspacePage({
           </div>
         )}
 
-        {loadingLesson && !lesson ? (
+        {(loadingLesson || loadingCourse) && !lesson ? (
           <div className="wb-stage-pad">
             <SkeletonBlock className="h-7 w-64 mb-3" />
             <SkeletonBlock className="h-10 w-80 mb-6" />
@@ -677,8 +669,8 @@ export function LessonWorkspacePage({
           <div className="wb-stage-pad">
             <EmptyState
               icon={<BookOpen size={28} />}
-              title="选择一节课开始学习"
-              description="从左侧课次目录选择有回放的课次，阅读时间轴笔记或核对课堂原文。"
+              title={syncError ? '暂时无法加载课次' : courseData?.lessons.length ? '选择一节课开始学习' :
+                state?.auth.logged_in ? '暂未发布课次' : '离线暂无缓存课次'}
             />
           </div>
         ) : (
@@ -926,6 +918,11 @@ export function LessonWorkspacePage({
                           })}
                         </ol>
                       )}
+                    </div>
+                  ) : !hasLocalTimeline && busyLesson && !allSegments.length ? (
+                    <div className="wb-skeleton-stack" role="status" aria-label="正在获取本节课堂材料">
+                      <SkeletonBlock className="h-32 w-full" />
+                      <SkeletonBlock className="h-32 w-full" />
                     </div>
                   ) : !hasLocalTimeline ? (
                     <EmptyState
@@ -1243,6 +1240,15 @@ export function LessonWorkspacePage({
                           className="wb-btn wb-btn-primary wb-btn-sm"
                           href={`/api/lessons/${encodeURIComponent(lesson.id)}/slides/pdf`}
                           download
+                          onClick={e => {
+                            if (window.innerWidth > 768) return
+                            e.preventDefault()
+                            const href = e.currentTarget.href
+                            void shareOrDownloadUrl(href, `${lesson.title}-去重课件.pdf`, 'application/pdf', lesson.title)
+                              .then(outcome => {
+                                if (outcome === 'fallback') window.location.assign(href)
+                              })
+                          }}
                         >
                           <Download size={14} aria-hidden="true" />
                           <span>下载去重 PDF · {slidesPdf.slide_count} 页</span>
@@ -1260,11 +1266,12 @@ export function LessonWorkspacePage({
                         }
                       >
                         <Images size={14} aria-hidden="true" />
-                        <span>{slidesPdf ? '重新导出 PDF' : '导出去重 PDF'}</span>
+                        <span>{exportingPdf ? '正在生成 PDF…' : slidesPdf ? '重新导出 PDF' : '导出去重 PDF'}</span>
                       </button>
                     </div>
                   </div>
 
+                  {pdfJob?.status === 'failed' && <p role="alert">{pdfJob.message || '课件导出失败，请重试'}</p>}
                   {slides.length === 0 ? (
                     <EmptyState
                       compact
@@ -1281,72 +1288,51 @@ export function LessonWorkspacePage({
               {/* Tab 4: Lesson Assignments & Notices */}
               {activeTab === 'findings' && (
                 <div className="wb-findings-pane">
+                  {lessonData?.clues === null && (
+                    <p role="alert">暂时无法读取本节课堂线索，请重新打开课次。</p>
+                  )}
                   {assignments.length === 0 && notices.length === 0 ? (
-                    <EmptyState
-                      compact
-                      icon={<ListChecks size={24} />}
-                      title="本节未提取到作业或重要事项"
-                    />
+                    lessonData?.clues !== null && (
+                      <EmptyState
+                        compact
+                        icon={<ListChecks size={24} />}
+                        title={materials?.segments?.length ? '本节未提取到作业或重要事项'
+                          : busyLesson ? '正在获取课堂字幕…' : '本节暂无课堂字幕，无法提取作业与事项'}
+                      />
+                    )
                   ) : (
                     <div className="wb-findings-grid">
-                      <section className="wb-findings-col">
-                        <h3>
-                          本节作业 <span className="wb-mono-num">{assignments.length}</span>
-                        </h3>
-                        {assignments.length === 0 ? (
-                          <p className="wb-muted-text">未提取到明确作业。</p>
-                        ) : (
-                          <ul>
-                            {assignments.map((item, idx) => (
-                              <li key={idx}>
-                                <p>{item.text}</p>
-                                <div className="wb-finding-foot">
-                                  {item.evidence_ids?.length ? (
-                                    <button
-                                      type="button"
-                                      className="wb-amber-pill"
-                                      onClick={() => openEvidenceSource(item.text, item.evidence_ids)}
-                                    >
-                                      查看原话
-                                    </button>
-                                  ) : null}
-                                  {item.deadline && (
-                                    <span className="wb-deadline-tag">截止：{item.deadline}</span>
-                                  )}
-                                </div>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </section>
-
-                      <section className="wb-findings-col">
-                        <h3>
-                          重要事项 <span className="wb-mono-num">{notices.length}</span>
-                        </h3>
-                        {notices.length === 0 ? (
-                          <p className="wb-muted-text">未提取到重要事项。</p>
-                        ) : (
-                          <ul>
-                            {notices.map((item, idx) => (
-                              <li key={idx}>
-                                <p>{item.text}</p>
-                                {item.evidence_ids?.length ? (
+                      {[
+                        {label: '本节作业', items: assignments, empty: '未提取到明确作业。'},
+                        {label: '重要事项', items: notices, empty: '未提取到重要事项。'},
+                      ].map(({label, items, empty}) => (
+                        <section key={label} className="wb-findings-col">
+                          <h3>{label} <span className="wb-mono-num">{items.length}</span></h3>
+                          {!items.length ? <p className="wb-muted-text">{empty}</p> : (
+                            <ul>
+                              {items.map((item, idx) => (
+                                <li key={idx}>
+                                  <p>{item.text}</p>
                                   <div className="wb-finding-foot">
-                                    <button
-                                      type="button"
-                                      className="wb-amber-pill"
-                                      onClick={() => openEvidenceSource(item.text, item.evidence_ids)}
-                                    >
-                                      查看原话
-                                    </button>
+                                    {item.evidence_ids?.length ? (
+                                      <button
+                                        type="button"
+                                        className="wb-amber-pill"
+                                        onClick={() => openEvidenceSource(item.text, item.evidence_ids)}
+                                      >
+                                        {item.start !== undefined && formatClock(item.start)} 查看原话
+                                      </button>
+                                    ) : null}
+                                    {item.deadline && <span className="wb-deadline-tag">截止：{item.deadline}</span>}
+                                    {item.hint && <span className="wb-deadline-tag">{item.hint}</span>}
+                                    {item.pending && <StatusBadge tone="amber">待核对</StatusBadge>}
                                   </div>
-                                ) : null}
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </section>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </section>
+                      ))}
                     </div>
                   )}
                 </div>

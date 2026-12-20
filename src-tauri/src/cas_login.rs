@@ -27,6 +27,7 @@ const CAPTCHA: &str = "请输入图形验证码";
 const TTL: Duration = Duration::from_secs(300);
 type Result<T> = std::result::Result<T, &'static str>;
 
+#[derive(Clone)]
 pub(crate) struct Endpoints {
     sso_base: String,
     spoc_base: String,
@@ -192,22 +193,94 @@ impl Endpoints {
         Ok(r)
     }
 
-    pub(crate) fn recording_token(&self, jar: &mut CookieJar, mut url: Url) -> Option<String> {
+    pub(crate) fn recording_grant(
+        &self,
+        jar: &mut CookieJar,
+        mut url: Url,
+    ) -> Option<RecordingGrant> {
         let client = client().ok()?;
-        for _ in 0..=10 {
-            let r = self.send(jar, client.get(url)).ok()?;
+        let mut requested_cas = false;
+        let mut course_id = None;
+        for _ in 0..=12 {
+            let r = self.send(jar, client.get(url.clone())).ok()?;
+            if !r.status().is_redirection() && !r.status().is_success() {
+                return None;
+            }
             if r.status().is_redirection() {
                 url = self.location(&r, true).ok()?;
-            } else if !r.status().is_success() {
-                return None;
-            } else {
-                return jar.bearer();
+                if course_id.is_none() {
+                    course_id = url
+                        .query_pairs()
+                        .find(|(k, v)| k == "course_id" && !v.is_empty())
+                        .map(|(_, v)| v.into_owned());
+                }
             }
             if let Some(token) = jar.bearer() {
-                return Some(token);
+                return Some(RecordingGrant { token, course_id });
+            }
+            if r.status().is_success() {
+                // Classroom returns HTML. Its SPA then starts a separate CAS
+                // exchange, reusing the same single sign-on session.
+                if requested_cas {
+                    return None;
+                }
+                url = recording_cas_url(&url)?;
+                requested_cas = true;
             }
         }
         None
+    }
+}
+
+pub(crate) struct RecordingGrant {
+    pub token: String,
+    pub course_id: Option<String>,
+}
+
+fn recording_cas_url(course: &Url) -> Option<Url> {
+    if !sso::valid_entry(course)
+        || course.host_str() != Some("classroom.msa.buaa.edu.cn")
+        || course.path() != "/coursedetail"
+        || !course
+            .query_pairs()
+            .any(|(k, v)| k == "course_id" && !v.is_empty())
+    {
+        return None;
+    }
+    let (_, tenant) = course
+        .query_pairs()
+        .find(|(k, v)| k == "tenant_code" && !v.is_empty())?;
+    let mut login = Url::parse("https://yjapi.msa.buaa.edu.cn/casapi/index.php").ok()?;
+    login
+        .query_pairs_mut()
+        .append_pair("r", "auth/login")
+        .append_pair("auType", "cmc")
+        .append_pair("tenant_code", &tenant)
+        .append_pair("forward", course.as_str());
+    Some(login)
+}
+
+// Only a partial direct login needs the short-lived cookie jar to retry on
+// the selected course. Never persist the CAS grant or pass it to the UI.
+pub(crate) struct PendingRecording {
+    endpoints: Endpoints,
+    jar: CookieJar,
+    created: Instant,
+}
+impl PendingRecording {
+    pub(crate) fn new(endpoints: &Endpoints, jar: &mut CookieJar) -> Self {
+        Self {
+            endpoints: endpoints.clone(),
+            jar: std::mem::take(jar),
+            created: Instant::now(),
+        }
+    }
+    pub(crate) fn authorize(&mut self, entry: Url) -> Option<RecordingGrant> {
+        if self.created.elapsed() >= TTL {
+            self.jar = CookieJar::default();
+            return None;
+        }
+        self.endpoints.recording_grant(&mut self.jar, entry)
     }
 }
 impl CookieJar {

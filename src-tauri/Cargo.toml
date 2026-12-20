@@ -1,6 +1,6 @@
 [package]
 name = "buaa-learn"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 publish = false
 
@@ -71,9 +71,6 @@ opt-level = 3
 
 [profile.dev.package.serde_json]
 opt-level = 3
-
-[target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3", features = ["apple-native"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 keyring = "3"

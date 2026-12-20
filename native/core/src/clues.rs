@@ -8,7 +8,7 @@ pub const RULES: &[(&str, &str, &str)] = &[
     (
         "homework",
         "作业",
-        "作业 习题 实验报告 提交 截止 ddl 课后题 报告上交 上交报告",
+        "作业 习题 实验报告 提交 截止 ddl 课后题 报告上交 上交报告 下课交 下课前交 下课的时候交",
     ),
     (
         "exam",
@@ -50,6 +50,9 @@ fn contains(s: &str, words: &str) -> bool {
 }
 fn technical_term(word: &str, right: &str) -> bool {
     match word {
+        "下课交" | "下课前交" | "下课的时候交" => {
+            right.starts_with(['流', '换', '谈', '通'])
+        }
         "截止" => ["频率", "角频率", "区", "电压", "电流", "波长", "态", "状态"]
             .iter()
             .any(|suffix| right.starts_with(suffix)),
@@ -68,7 +71,12 @@ fn positive(s: &str, words: &str) -> bool {
                     let left = &part[..i];
                     let window = &left[left.char_indices().rev().nth(7).map_or(0, |(i, _)| i)..];
                     let right: String = part[i + word.len()..].chars().take(8).collect();
-                    !technical_term(word, &right)
+                    // A teacher sending material to the class is not a student submission.
+                    !(word == "提交"
+                        && ["给大家", "给你们", "给同学们"]
+                            .iter()
+                            .any(|x| window.ends_with(x)))
+                        && !technical_term(word, &right)
                         && !contains(window, BEFORE)
                         && !window.ends_with(['不', '没', '无'])
                         && !contains(&right, AFTER)
@@ -168,13 +176,11 @@ fn constraint(kind: &str, s: &str) -> bool {
                     contains(&t, "周 星期 下节课 下次课 明天 后天 今天 月底 日 号 :") && t != "周"
                 })
         }
-        "exam" => {
-            contains(
-                s,
-                "什么时候 时间 教室 复习课 考前 安排 推迟 改到 占 % ％ 百分之 范围 计算器 带",
-            ) || s.replace("部分", "").replace("分析", "").contains('分')
-                || timing(s).0.is_some_and(|t| t != "周" && t != "之后再说")
-        }
+        "exam" => contains(
+            s,
+            "什么时候 时间 教室 复习课 考前 安排 推迟 改到 占 % ％ 百分之 范围 计算器 带 考察 考查",
+        ) || s.replace("部分", "").replace("分析", "").contains('分')
+            || timing(s).0.is_some_and(|t| t != "周" && t != "之后再说"),
         _ => false,
     }
 }
@@ -533,6 +539,8 @@ mod tests {
             "点名",
             "大家来签到",
             "难道要停课吗",
+            "我给大家提交一下本章重点",
+            "下课交流一下",
         ] {
             assert!(run(&[t]).is_empty(), "{t}");
         }
@@ -554,6 +562,9 @@ mod tests {
                 "exam",
             ),
             (vec!["明天调课", "改到周五"], "schedule"),
+            (vec!["请大家提交实验报告"], "homework"),
+            (vec!["大家现在写", "下课的时候交到讲台"], "homework"),
+            (vec!["考试的时候", "标点符号也是要考查的"], "exam"),
         ] {
             let clues = run(&lines);
             assert_eq!(clues.len(), 1, "{clues:?}");

@@ -133,6 +133,7 @@ function RoutedApp() {
           <CoursePackPage courseId={route.courseId} onNavigate={navigate} />
         ) : route.page === 'course' && route.courseId ? (
           <LessonWorkspacePage
+            key={JSON.stringify([state?.auth.profile.owner, route.courseId])}
             courseId={route.courseId}
             lessonId={route.lessonId}
             initialTime={route.seekTime}
