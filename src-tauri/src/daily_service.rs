@@ -15,14 +15,9 @@ fn prefs(db: &Store) -> DailyPreferences {
     serde_json::from_value(db.get_setting("daily_preferences").unwrap_or_default())
         .unwrap_or_default()
 }
-fn schedule(db: &Store, o: &str) -> Result<Vec<Value>, ApiError> {
-    for k in ["semester_schedule", "schedule"] {
-        let v = meta(db, o, k)?;
-        if v["rows"].is_array() {
-            return Ok(rows(&v["rows"]).to_vec());
-        }
-    }
-    Ok(vec![])
+pub(super) fn schedule(db: &Store, o: &str) -> Result<Vec<Value>, ApiError> {
+    let data = timetable(db, o, &meta(db, o, "semester")?, &meta(db, o, "schedule")?)?;
+    Ok(rows(&data["rows"]).to_vec())
 }
 fn replays(db: &Store, o: &str) -> Result<Vec<Value>, ApiError> {
     let mut result = vec![];
@@ -269,6 +264,7 @@ pub(super) async fn run(State(s): State<Shared>) -> ApiResult {
 async fn dispatch(s: Shared, body: Option<Result<Json<Backfill>, JsonRejection>>) -> ApiResult {
     let manual = body.is_some();
     let status = s.auth.status();
+    let can_retry = manual && s.auth.can_fetch_course(text(&status["profile"]["owner"]));
     let Json(selection) = account(s.clone(), move |db, o| {
         let requested = body.transpose()?.map(|Json(v)| v.course_ids);
         let time = now();
@@ -322,7 +318,7 @@ async fn dispatch(s: Shared, body: Option<Result<Json<Backfill>, JsonRejection>>
         } else {
             selected = daily::select_due_courses(&rules, time, &busy, &attempts)
         }
-        if status["logged_in"] != true || status["recording_authorized"] != true {
+        if status["logged_in"] != true || (status["recording_authorized"] != true && !can_retry) {
             if text(&status["message"]).contains("过期") {
                 merge(db, o, vec![login()])?;
             }

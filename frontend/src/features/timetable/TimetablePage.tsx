@@ -65,13 +65,9 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
 
   const courses = state?.courses ?? []
   const timetable = state?.timetable ?? {rows: []}
-  const syncing = Boolean(
-    state?.jobs.some(
-      j =>
-        (j.kind === 'timetable' || j.kind === 'timetable-sync' || j.kind === 'sync') &&
-        (j.status === 'queued' || j.status === 'running'),
-    ),
-  )
+  const activeJobs = state?.jobs.filter(j => j.status === 'queued' || j.status === 'running')
+  const syncingTerm = activeJobs?.some(j => j.kind === 'timetable' || j.kind === 'timetable-sync')
+  const syncing = Boolean(syncingTerm || activeJobs?.some(j => j.kind === 'sync'))
 
   const loggedIn = Boolean(state?.auth.logged_in)
   const ownerKey = state?.auth.profile?.owner || (loggedIn ? '__logged_in__' : '')
@@ -80,10 +76,9 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
   useEffect(() => {
     if (!loggedIn) return
     if (autoSyncedOwnerRef.current === ownerKey) return
-    if (syncing) {
-      autoSyncedOwnerRef.current = ownerKey
-      return
-    }
+    // A sign-in sync only fetches a rolling window. Wait for it, then load the semester.
+    if (syncingTerm) autoSyncedOwnerRef.current = ownerKey
+    if (syncing) return
     const now = Date.now()
     const ownerChanged = ownerKey !== lastAutoTimetableSyncOwner
     const cooledDown = now - lastAutoTimetableSyncAt >= AUTO_TIMETABLE_SYNC_COOLDOWN_MS
@@ -92,7 +87,7 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
     lastAutoTimetableSyncAt = now
     lastAutoTimetableSyncOwner = ownerKey
     void enqueueAction('/timetable/sync', undefined, {silent: true})
-  }, [loggedIn, ownerKey, syncing, enqueueAction])
+  }, [loggedIn, ownerKey, syncing, syncingTerm, enqueueAction])
 
   const view = useMemo(
     () => timetableView(timetable, courses, selectedWeek),

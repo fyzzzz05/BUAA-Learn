@@ -524,6 +524,26 @@ fn timetable(
 ) -> Result<Value, StoreError> {
     if let Some(mut cached) = store.get(owner, Kind::Meta, "semester_schedule")? {
         if cached["semester"] == semester["id"] && cached["rows"].is_array() {
+            // The rolling sync may have fresher dates than the last full term sync.
+            // Replace whole days (including parallel classes), retaining other weeks.
+            let synced = |v: &Value| {
+                v["synced_at"]
+                    .as_str()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            };
+            if schedule["semester"] == semester["id"] && synced(schedule) > synced(&cached) {
+                let fresh = rows(&schedule["rows"]);
+                let dates: std::collections::HashSet<_> =
+                    fresh.iter().filter_map(|r| r["date"].as_str()).collect();
+                let current = cached["rows"].as_array_mut().unwrap();
+                current.retain(|row| {
+                    !row["date"]
+                        .as_str()
+                        .is_some_and(|date| dates.contains(date))
+                });
+                current.extend_from_slice(fresh);
+                current.sort_by(|a, b| a["date"].as_str().cmp(&b["date"].as_str()));
+            }
             cached["complete"] = json!(true);
             return Ok(cached);
         }
@@ -531,11 +551,14 @@ fn timetable(
     let recent = store
         .get(owner, Kind::Meta, "automation_schedule")?
         .unwrap_or_default();
-    let fallback = if recent["rows"].is_array() {
-        &recent
-    } else {
-        schedule
-    };
+    let fallback = [schedule, &recent]
+        .into_iter()
+        .find(|v| {
+            v["rows"].is_array()
+                && (v["semester"].is_null() || v["semester"] == semester["id"])
+                && (v["synced_at"].is_string() || !rows(&v["rows"]).is_empty())
+        })
+        .unwrap_or(&Value::Null);
     Ok(json!({"rows":rows(&fallback["rows"]),"complete":false,"synced_at":fallback["synced_at"]}))
 }
 
@@ -678,6 +701,25 @@ async fn queue(s: Shared, w: Work) -> Result<(StatusCode, Json<Value>), ApiError
     .await
     .map_err(|_| INTERNAL)?
 }
+// Use the same account's catalogue as the lesson list. A missing catalogue
+// is not evidence of zero recordings (e.g. before the first course sync).
+fn apply_lesson_counts(courses: &mut [Value], lessons: &[Value]) {
+    let mut counts = HashMap::new();
+    for lesson in lessons {
+        if let Some(id) = lesson["course_id"].as_str() {
+            let (total, recordings) = counts.entry(id).or_insert((0usize, 0usize));
+            *total += 1;
+            *recordings += usize::from(lesson["has_recording"] == true);
+        }
+    }
+    for course in courses {
+        if let Some((total, recordings)) = course["id"].as_str().and_then(|id| counts.get(id)) {
+            course["lesson_count"] = json!(total);
+            course["recording_count"] = json!(recordings);
+        }
+    }
+}
+
 async fn app_state(State(state): State<Shared>) -> ApiResult {
     let auth = state.auth.status();
     let root = state.data_directory.clone();
@@ -700,6 +742,7 @@ async fn app_state(State(state): State<Shared>) -> ApiResult {
         if let Some(id) = semester["id"].as_str() {
             courses.retain(|c| c["semester"] == id);
         }
+        apply_lesson_counts(&mut courses, &store.list(owner, Kind::Lesson)?);
         courses.sort_by_key(|c| (std::cmp::Reverse(c["recording_count"].as_u64().unwrap_or(0)),
             c["code"].as_str().unwrap_or_default().to_owned()));
         let schedule = store.get(owner, Kind::Meta, "schedule")?.filter(|v| v["rows"].is_array()).unwrap_or_else(|| json!({"rows":[]}));
@@ -788,9 +831,10 @@ fn enrich(lesson: &mut Value, analysis: &Value, material: &Value) {
 
 async fn course(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
     account(state, move |store, owner| {
-        let course = store.get(owner, Kind::Course, &id)?.ok_or(MISSING)?;
+        let mut course = store.get(owner, Kind::Course, &id)?.ok_or(MISSING)?;
         let mut lessons = store.list(owner, Kind::Lesson)?;
         lessons.retain(|lesson| lesson["course_id"] == id);
+        apply_lesson_counts(std::slice::from_mut(&mut course), &lessons);
         lessons.sort_by(|a, b| b["date"].as_str().cmp(&a["date"].as_str()));
         for item in &mut lessons {
             let lesson_id = item["id"].as_str().ok_or(INTERNAL)?;
@@ -933,12 +977,9 @@ async fn automation_rule(
         rule["enabled"] = json!(input.enabled);
         rule["auto_analyze"] = json!(input.auto_analyze);
         rule["updated_at"] = json!(now);
-        let schedule = store
-            .get(owner, Kind::Meta, "automation_schedule")?
-            .unwrap_or_default();
-        let timetable = rows(&schedule["rows"])
-            .iter()
-            .filter_map(|v| serde_json::from_value(v.clone()).ok())
+        let timetable = daily_service::schedule(store, owner)?
+            .into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
             .collect::<Vec<_>>();
         let rule = serde_json::from_value(rule).map_err(|_| INTERNAL)?;
         let planned =
@@ -1292,6 +1333,51 @@ mod tests {
             assert_eq!(response.status(), 200);
             response.json().await.unwrap()
         }
+    }
+
+    #[tokio::test]
+    async fn local_model_works_without_key_and_does_not_receive_previous_provider_key() {
+        use buaa_core::assistant::ChatCompletionClient;
+        let s = Server::start(true).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|headers: HeaderMap| async move {
+                assert!(!headers.contains_key(header::AUTHORIZATION));
+                Json(json!({"ok":true}))
+            }),
+        );
+        let mock = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for (endpoint, key, ready) in [
+            ("https://localhost.example.com/v1", None, false),
+            ("https://example.org/v1", Some("test-provider-key"), true),
+            (url.as_str(), None, true),
+            (url.as_str(), None, true),
+        ] {
+            let response = s
+                .write_json(
+                    Method::PUT,
+                    "/api/model",
+                    json!({"base_url":endpoint,"model":"local","api_key":key}),
+                    200,
+                )
+                .await;
+            assert_eq!(response["ready"], ready);
+            assert_eq!(response["has_key"], key.is_some());
+        }
+        let client =
+            assistant_service::client_config(s.dir.path(), &s.auth.db.lock().unwrap(), "a")
+                .map_err(|e| e.1)
+                .unwrap()
+                .unwrap()
+                .client;
+        let answer = tokio::task::spawn_blocking(move || client.complete(json!({})))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer["ok"], true);
+        mock.abort();
     }
 
     #[tokio::test]
@@ -3143,6 +3229,124 @@ mod tests {
             self.get(path).await
         }
     }
+    #[tokio::test]
+    async fn regression_course_counts_follow_local_catalogue() {
+        let s = Server::start(false).await;
+        s.connect("abc").await;
+        let owner = derive_owner_id("abc");
+        s.seed_lessons(&owner, &["1", "2", "3"]);
+        s.seed_lessons("other", &["4"]);
+        {
+            let mut db = s.auth.db.lock().unwrap();
+            db.merge_school_records(
+                &owner,
+                &[
+                    json!({"kind":"course","id":"c","body":{"lesson_count":0,"recording_count":0}}),
+                    json!({"kind":"course","id":"d","body":{"id":"d","semester":"term"}}),
+                ],
+            )
+            .unwrap();
+        }
+        let state = s.get("/api/state").await;
+        let courses = rows(&state["courses"]);
+        let course = courses.iter().find(|c| c["id"] == "c").unwrap();
+        assert_eq!(course["recording_count"], 2);
+        assert_eq!(course["lesson_count"], 3);
+        assert_eq!(s.get("/api/courses/c").await["course"], *course);
+        assert!(courses.iter().find(|c| c["id"] == "d").unwrap()["recording_count"].is_null());
+    }
+
+    #[tokio::test]
+    async fn regression_schedule_prefers_recent_changes_without_losing_other_weeks() {
+        let s = Server::start(true).await;
+        {
+            let mut db = s.auth.db.lock().unwrap();
+            db.put("a",Kind::Meta,"semester_schedule",&json!({"semester":"s","synced_at":"2026-12-01T00:00:00Z",
+                "rows":[{"date":"2026-09-07","name":"历史课"},{"date":"2026-12-28","name":"已调课"}]})).unwrap();
+            db.put(
+                "a",
+                Kind::Meta,
+                "schedule",
+                &json!({"semester":"s","synced_at":"2026-12-21T00:00:00Z",
+                "rows":[{"date":"2026-12-28","name":"商法"},{"date":"2027-01-04","name":"商法"}]}),
+            )
+            .unwrap();
+        }
+        let state = s.get("/api/state").await;
+        let names = rows(&state["timetable"]["rows"])
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["历史课", "商法", "商法"]);
+        s.auth.db.lock().unwrap().put("a",Kind::Meta,"schedule",&json!({"semester":"x","synced_at":"2026-12-22T00:00:00Z","rows":[{"date":"2026-12-28","name":"其他学期"}]})).unwrap();
+        assert_eq!(
+            s.get("/api/state").await["timetable"]["rows"][1]["name"],
+            "已调课"
+        );
+    }
+
+    async fn pending_course_login() -> Server {
+        let s = school_server("later_course").await;
+        assert_eq!(
+            direct(&s, &Value::Null, "").await["auth"]["recording_authorized"],
+            false
+        );
+        s.settle().await;
+        let owner = derive_owner_id("abc");
+        s.auth
+            .db
+            .lock()
+            .unwrap()
+            .put(
+                &owner,
+                Kind::Course,
+                "b",
+                &json!({"id":"b","name":"乙","semester":"term"}),
+            )
+            .unwrap();
+        s
+    }
+
+    #[tokio::test]
+    async fn regression_pack_authorizes_and_exports_before_course_entry() {
+        let s = pending_course_login().await;
+        let path = "/api/courses/b/pack/run";
+        s.write_json(
+            Method::POST,
+            path,
+            json!({"format":"zip","mode":"full"}),
+            202,
+        )
+        .await;
+        for _ in 0..200 {
+            let run = s.get(path).await;
+            if run["status"] != "running" {
+                assert_eq!(run["status"], "completed", "{run}");
+                assert_eq!(run["result"]["included_lessons"], 1);
+                assert_eq!(
+                    s.get("/api/state").await["courses"][0]["recording_count"],
+                    1
+                );
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("pack not complete");
+    }
+
+    #[tokio::test]
+    async fn regression_batch_can_authorize_before_opening_course() {
+        let s = pending_course_login().await;
+        s.write_json(Method::POST, "/api/courses/b/batch-fetch", json!({}), 202)
+            .await;
+        let state = s.settle().await;
+        assert_eq!(state["auth"]["recording_authorized"], true);
+        assert_eq!(
+            s.get("/api/courses/b/batch-fetch").await["lessons"][0]["has_transcript"],
+            true
+        );
+    }
+
     #[tokio::test]
     async fn timetable_and_catalogue() {
         let s = Server::start(false).await;

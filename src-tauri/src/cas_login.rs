@@ -275,8 +275,11 @@ impl PendingRecording {
             created: Instant::now(),
         }
     }
+    pub(crate) fn available(&self) -> bool {
+        self.created.elapsed() < TTL
+    }
     pub(crate) fn authorize(&mut self, entry: Url) -> Option<RecordingGrant> {
-        if self.created.elapsed() >= TTL {
+        if !self.available() {
             self.jar = CookieJar::default();
             return None;
         }

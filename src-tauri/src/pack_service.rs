@@ -867,9 +867,7 @@ pub(super) async fn run_start(
     let shared = s.clone();
     std::thread::spawn(move || {
         let root = shared.data_directory.clone();
-        let auth_status = shared.auth.status();
-        let can_fetch =
-            auth_status["logged_in"] == true && auth_status["recording_authorized"] == true;
+        let can_fetch = shared.auth.can_fetch_course(&owner);
         let force_sync = payload
             .get("sync_before_export")
             .and_then(Value::as_bool)
@@ -906,9 +904,10 @@ pub(super) async fn run_start(
                     "error": null
                 }),
             );
-            if let Err(err_msg) = shared
-                .auth
-                .run_batch_sync(&id, Batch::default(), root.clone())
+            if let Err(err_msg) =
+                shared
+                    .auth
+                    .run_batch_sync(&owner, &id, Batch::default(), root.clone())
             {
                 set_run(
                     &shared,

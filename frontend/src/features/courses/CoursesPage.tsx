@@ -128,7 +128,7 @@ export function CoursesPage({onNavigate}: {onNavigate: (href: string) => void}) 
           ) : (
             <div className="wb-courses-grid">
               {filtered.map(course => {
-                const count = course.recording_count || 0
+                const count = course.recording_count
                 return (
                   <button
                     key={course.id}
@@ -145,11 +145,13 @@ export function CoursesPage({onNavigate}: {onNavigate: (href: string) => void}) 
                     <h2 className="wb-course-title">{course.name}</h2>
                     {course.teachers && <p className="wb-course-teacher">{course.teachers}</p>}
                     <div className="wb-course-card-foot">
-                      {count > 0 ? (
+                      {count == null ? (
+                        <StatusBadge tone="neutral">尚未同步课次</StatusBadge>
+                      ) : count > 0 ? (
                         <StatusBadge tone="blue">{count} 节回放</StatusBadge>
-                      ) : course.lessons_synced_at || course.synced_at ? (
+                      ) : (
                         <StatusBadge tone="neutral">暂无回放</StatusBadge>
-                      ) : <span />}
+                      )}
                       <span
                         role="link"
                         tabIndex={0}
