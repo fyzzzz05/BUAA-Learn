@@ -7,22 +7,10 @@ on:
         description: Build and smoke-test the Windows installer
         type: boolean
         default: false
-  pull_request:
-    branches: [dev, main]
-    paths:
-      - 'native/core/**'
-      - 'native/windows/**'
-      - 'native/macos-login/**'
-      - 'frontend/src/apps/windows/**'
-      - 'frontend/src/features/windows-workspace/**'
-      - 'frontend/src/shared/**'
-      - 'frontend/package*.json'
-      - 'frontend/tsconfig.json'
-      - 'frontend/build-windows.mjs'
-      - '.github/workflows/windows-native.yml'
+  workflow_call:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: native-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

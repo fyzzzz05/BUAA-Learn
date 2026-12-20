@@ -7,13 +7,37 @@ on:
     branches: ["main", "dev"]
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tauri: ${{ steps.plan.outputs.tauri }}
+      native: ${{ steps.plan.outputs.native }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: plan
+        run: python3 -m scripts.ci_plan
+
+  tauri:
+    needs: plan
+    if: needs.plan.outputs.tauri == 'true'
+    uses: ./.github/workflows/tauri-cross-platform.yml
+
+  native:
+    needs: plan
+    if: needs.plan.outputs.native == 'true'
+    uses: ./.github/workflows/windows-native.yml
+
   backend:
     name: Backend (Python 3.12)
     runs-on: ubuntu-latest
@@ -59,3 +83,44 @@ jobs:
       - name: Test desktop boundaries & updater
         working-directory: desktop
         run: npm test
+
+  gate:
+    name: CI gate
+    needs: [plan, backend, frontend-and-desktop, tauri, native]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every planned check
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ["RESULTS"])
+          plan = jobs["plan"]["outputs"]
+          expected = {"plan": "success", "backend": "success", "frontend-and-desktop": "success"}
+          for job in ("tauri", "native"):
+              expected[job] = {"true": "success", "false": "skipped"}[plan[job]]
+          actual = {job: info["result"] for job, info in jobs.items()}
+          print(actual)
+          if actual != expected:
+              raise SystemExit(f"Expected {expected}")
+          PY
+
+  release:
+    needs: [plan, gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.release != ''
+    uses: ./.github/workflows/publish-desktop.yml
+    permissions:
+      contents: write
+      actions: read
+      pages: write
+      id-token: write
+    with:
+      version: ${{ needs.plan.outputs.release }}
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
