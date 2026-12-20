@@ -80,7 +80,7 @@ export function CoursePackPage({
   courseId?: string
   onNavigate: (href: string) => void
 }) {
-  const {state, loading, login, enqueueAction, notify} = useApp()
+  const {state, loading, login, enqueueAction, notify, refresh} = useApp()
   const courses = state?.courses ?? []
 
   const selectedCourseId = useMemo(() => {
@@ -187,6 +187,7 @@ export function CoursePackPage({
           handledRunIdRef.current !== nextRun.run_id
         ) {
           handledRunIdRef.current = nextRun.run_id
+          void refresh()
           const result = nextRun.result
           if (result?.empty_diff) {
             notify(result.message || '自上次导出以来没有新增或变更课次', 'default')
@@ -207,6 +208,7 @@ export function CoursePackPage({
           handledRunIdRef.current !== nextRun.run_id
         ) {
           handledRunIdRef.current = nextRun.run_id
+          void refresh()
           notify(nextRun.error || '资料包导出失败', 'danger')
           await loadCoursePack(selectedCourseId, true)
         }
@@ -215,7 +217,7 @@ export function CoursePackPage({
       }
     }, 450)
     return () => window.clearInterval(timer)
-  }, [pipelineRunning, selectedCourseId, selectedCourse?.name, loadCoursePack, notify, triggerDownload])
+  }, [pipelineRunning, selectedCourseId, selectedCourse?.name, loadCoursePack, notify, triggerDownload, refresh])
 
   const saveConfig = useCallback(
     async (next: CoursePackConfig) => {
@@ -289,7 +291,7 @@ export function CoursePackPage({
         body: JSON.stringify({scope: 'all', retry_failed_only: false}),
       })
       notify('正在同步最新课次材料', 'default')
-      await loadCoursePack(selectedCourseId, true)
+      await Promise.all([refresh(), loadCoursePack(selectedCourseId, true)])
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         notify(err.message || '请先登录北航 SSO', 'danger')
@@ -299,7 +301,7 @@ export function CoursePackPage({
     } finally {
       setRefreshingMaterials(false)
     }
-  }, [selectedCourseId, loadCoursePack, notify])
+  }, [selectedCourseId, loadCoursePack, notify, refresh])
 
   const courseOptions = useMemo(
     () =>

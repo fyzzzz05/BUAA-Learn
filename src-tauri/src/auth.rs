@@ -93,6 +93,13 @@ impl State {
         self.phase = AuthState::Error;
         self.message = msg;
     }
+    fn can_fetch_course(&self) -> bool {
+        self.recording
+            || self
+                .pending_recording
+                .as_ref()
+                .is_some_and(PendingRecording::available)
+    }
     fn current(&self, a: &Arc<Active>) -> bool {
         self.active.as_ref().is_some_and(|x| Arc::ptr_eq(x, a))
     }
@@ -512,7 +519,12 @@ impl AuthManager {
             if matches!(&work, Work::Batch(_,_,_,owner) if owner!=&a.owner) {
                 return Err("账户已切换，请重试");
             }
-            if !matches!(work, Work::Sync | Work::Timetable | Work::Course(_)) && !s.recording {
+            let authorized = match &work {
+                Work::Sync | Work::Timetable | Work::Course(_) => true,
+                Work::Batch(..) => s.can_fetch_course(),
+                Work::Materials(_) | Work::OpenLesson(_) => s.recording,
+            };
+            if !authorized {
                 return Err(if s.message == RECORDING {
                     RECORDING
                 } else {
@@ -966,8 +978,13 @@ pub fn batch_state(db: &Store, o: &str, id: &str) -> Result<Value, buaa_core::st
     ))
 }
 impl AuthManager {
+    pub fn can_fetch_course(&self, owner: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state.active.as_ref().is_some_and(|a| a.owner == owner) && state.can_fetch_course()
+    }
     pub fn run_batch_sync(
         &self,
+        owner: &str,
         id: &str,
         b: Batch,
         root: std::path::PathBuf,
@@ -979,7 +996,10 @@ impl AuthManager {
             } else {
                 "请先登录北航统一身份认证"
             })?;
-            if !s.recording {
+            if owner != a.owner {
+                return Err("账户已切换，请重试");
+            }
+            if !s.can_fetch_course() {
                 return Err(if s.message == RECORDING {
                     RECORDING
                 } else {
@@ -1027,7 +1047,10 @@ impl AuthManager {
         };
         let mut items = load()?;
         save(&items, true, Value::Null)?;
-        if items.is_empty() || matches!(b.scope.as_deref(), Some("daily" | "backfill")) {
+        if items.is_empty()
+            || !s.credentials()["recording"].is_string()
+            || matches!(b.scope.as_deref(), Some("daily" | "backfill"))
+        {
             if let Err(e) = self.sync(a, s, Work::Course(id.into())) {
                 save(&items, false, json!(reason(&e)))?;
                 return Err(e);

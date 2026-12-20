@@ -31,14 +31,14 @@ fn s(v: &Value) -> &str {
 fn key_path(root: &FsPath) -> PathBuf {
     root.join("sessions/model-api-key.json")
 }
-fn key(root: &FsPath, owner: &str) -> String {
+fn key(root: &FsPath, owner: &str, model: &Value) -> String {
+    if owner.is_empty() || model["use_saved_key"] == false {
+        return String::new();
+    }
     let v: Value = std::fs::read(key_path(root))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    if owner.is_empty() {
-        return String::new();
-    }
     s(&v[owner]).to_owned()
 }
 fn base(m: &Value) -> &str {
@@ -60,6 +60,19 @@ fn valid_url(url: &str) -> bool {
         })
 }
 
+fn model_ready(url: &str, model: &str, has_key: bool) -> bool {
+    if model.is_empty() || !valid_url(url) {
+        return false;
+    }
+    has_key
+        || url::Url::parse(url).is_ok_and(|url| match url.host() {
+            Some(url::Host::Domain(name)) => name == "localhost",
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        })
+}
+
 pub(super) struct ClientConfig {
     pub model: String,
     pub client: Client,
@@ -73,8 +86,8 @@ pub(super) fn client_config(
     let m = settings(db, o)?;
     let model = s(&m["model"]).trim();
     let url = base(&m);
-    let key = key(root, o);
-    if model.is_empty() || key.trim().is_empty() || !valid_url(url) {
+    let key = key(root, o, &m);
+    if !model_ready(url, model, !key.trim().is_empty()) {
         return Ok(None);
     }
     Ok(Some(ClientConfig {
@@ -86,9 +99,9 @@ pub(super) fn client_config(
     }))
 }
 pub(super) fn config(root: &FsPath, m: &Value, o: &str) -> Value {
-    let has = !key(root, o).trim().is_empty();
+    let has = !key(root, o, m).trim().is_empty();
     let model = s(&m["model"]).trim();
-    json!({"ready":has&&!model.is_empty()&&valid_url(base(m)),"base_url":base(m),"model":model,"assistant_models":rows(&m["assistant_models"]).iter().filter_map(Value::as_str).collect::<Vec<_>>(),"has_key":has,"has_api_key":has})
+    json!({"ready":model_ready(base(m), model, has),"base_url":base(m),"model":model,"assistant_models":rows(&m["assistant_models"]).iter().filter_map(Value::as_str).collect::<Vec<_>>(),"has_key":has,"has_api_key":has})
 }
 #[derive(Deserialize)]
 struct Settings {
@@ -109,8 +122,13 @@ async fn save(
         if model.is_empty() || !valid_url(url) {
             return Err(INVALID);
         }
-        let m = json!({"base_url":url,"model":model,"assistant_models":input.assistant_models.unwrap_or_default()});
-        if let Some(k) = input.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        let supplied = input.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+        // An empty field may retain a key only for the same endpoint.
+        let previous = settings(db, o)?;
+        let use_saved_key = supplied.is_some()
+            || (url == base(&previous) && previous["use_saved_key"] != false);
+        let m = json!({"base_url":url,"model":model,"assistant_models":input.assistant_models.unwrap_or_default(),"use_saved_key":use_saved_key});
+        if let Some(k) = supplied {
             let path = key_path(&root);
             let dir = path.parent().ok_or(INTERNAL)?;
             std::fs::create_dir_all(dir).map_err(|_| INTERNAL)?;
@@ -208,13 +226,18 @@ pub(super) struct Client {
 }
 impl ChatCompletionClient for Client {
     fn complete(&self, body: Value) -> Result<Value, &'static str> {
-        reqwest::blocking::Client::builder()
+        let request = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(120))
             .build()
             .map_err(|_| "无法初始化模型客户端")?
-            .post(format!("{}/chat/completions", self.url))
-            .bearer_auth(&self.key)
+            .post(format!("{}/chat/completions", self.url));
+        let request = if self.key.is_empty() {
+            request
+        } else {
+            request.bearer_auth(&self.key)
+        };
+        request
             .json(&body)
             .send()
             .and_then(|r| r.error_for_status())

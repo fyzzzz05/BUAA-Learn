@@ -370,8 +370,12 @@ export function SettingsPage() {
         }),
       })
       setApiKey('')
-      await refresh()
-      notify('模型配置已保存', 'success')
+      const next = await refresh()
+      if (next && !next.model.ready) {
+        notify('配置已保存，请填写该服务的 API Key', 'danger')
+      } else if (next) {
+        notify('模型配置已保存', 'success')
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : '保存模型配置失败', 'danger')
     } finally {
@@ -461,7 +465,7 @@ export function SettingsPage() {
                 type="text"
                 value={modelName}
                 onChange={e => setModelName(e.target.value)}
-                placeholder="deepseek-chat"
+                placeholder="填写服务商提供的模型 ID"
                 required
               />
             </div>
@@ -473,7 +477,8 @@ export function SettingsPage() {
                 type="password"
                 value={apiKey}
                 onChange={e => setApiKey(e.target.value)}
-                placeholder={state?.model.has_key ? '留空则沿用已保存的密钥' : 'sk-...（本地无鉴权服务可留空）'}
+                placeholder={state?.model.has_key && baseUrl.trim().replace(/\/+$/, '') === state.model.base_url
+                  ? '留空则沿用已保存的密钥' : '本机无鉴权服务可留空'}
                 autoComplete="off"
               />
             </div>
