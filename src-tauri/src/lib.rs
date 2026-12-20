@@ -80,6 +80,8 @@ pub fn run() {
             url.query_pairs_mut()
                 .append_pair("token", &handle.bootstrap_token);
             let origin = url.origin();
+            #[cfg(target_os = "macos")]
+            let download_origin = origin.clone();
             app.manage(handle.shutdown);
             let handle = app.handle().clone();
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
@@ -97,6 +99,17 @@ pub fn run() {
                 });
             #[cfg(desktop)]
             let window = window.title("BUAA Learn").inner_size(1200.0, 800.0);
+            // WKWebView cancels <a download> without a delegate. Keep WebKit's
+            // suggested Downloads destination and its collision handling.
+            #[cfg(target_os = "macos")]
+            let window = {
+                window.on_download(move |_, event| match event {
+                    tauri::webview::DownloadEvent::Requested { url, .. } => {
+                        url.origin() == download_origin && url.path().starts_with("/api/")
+                    }
+                    _ => true,
+                })
+            };
             let _main = window.build()?;
             #[cfg(not(target_os = "android"))]
             {

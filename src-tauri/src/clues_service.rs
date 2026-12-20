@@ -124,6 +124,7 @@ pub(super) fn states(db: &Store, o: &str) -> Result<Value, ApiError> {
 }
 #[derive(Default, Deserialize)]
 pub(super) struct Filter {
+    lesson_id: Option<String>,
     #[serde(default)]
     course_id: String,
     #[serde(default)]
@@ -133,6 +134,14 @@ pub(super) struct Filter {
     #[serde(default)]
     include_ignored: String,
 }
+pub(super) fn for_lesson(db: &Store, o: &str, id: &str) -> Result<Value, ApiError> {
+    let filter = Filter {
+        lesson_id: Some(id.to_owned()),
+        ..Default::default()
+    };
+    Ok(scan(db, o, &states(db, o)?, filter)?["clues"].take())
+}
+
 pub(super) fn scan(db: &Store, o: &str, states: &Value, f: Filter) -> Result<Value, ApiError> {
     let mut result = vec![];
     let mut counts = json!({"pending":0,"confirmed":0,"ignored":0,"bookmarked":0,"by_kind":{}});
@@ -147,7 +156,11 @@ pub(super) fn scan(db: &Store, o: &str, states: &Value, f: Filter) -> Result<Val
     let settings = assistant_service::settings(db, o)?;
     let model = settings["model"].as_str().unwrap_or_default().trim();
     let courses = db.list(o, Kind::Course)?;
-    for l in db.list(o, Kind::Lesson)? {
+    let lessons = match &f.lesson_id {
+        Some(id) => db.get(o, Kind::Lesson, id)?.into_iter().collect(),
+        None => db.list(o, Kind::Lesson)?,
+    };
+    for l in lessons {
         if !f.course_id.is_empty() && l["course_id"] != f.course_id {
             continue;
         }

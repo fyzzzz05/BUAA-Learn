@@ -1,3 +1,5 @@
+#[path = "lesson_slides.rs"]
+pub(super) mod slides;
 use super::*;
 use crate::auth::{batch_state, Batch};
 use buaa_core::{course_pack::*, slide_image};
