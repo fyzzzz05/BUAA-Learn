@@ -522,15 +522,15 @@ fn timetable(
     semester: &Value,
     schedule: &Value,
 ) -> Result<Value, StoreError> {
+    let synced = |v: &Value| {
+        v["synced_at"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+    };
     if let Some(mut cached) = store.get(owner, Kind::Meta, "semester_schedule")? {
         if cached["semester"] == semester["id"] && cached["rows"].is_array() {
             // The rolling sync may have fresher dates than the last full term sync.
             // Replace whole days (including parallel classes), retaining other weeks.
-            let synced = |v: &Value| {
-                v["synced_at"]
-                    .as_str()
-                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            };
             if schedule["semester"] == semester["id"] && synced(schedule) > synced(&cached) {
                 let fresh = rows(&schedule["rows"]);
                 let dates: std::collections::HashSet<_> =
@@ -551,7 +551,15 @@ fn timetable(
     let recent = store
         .get(owner, Kind::Meta, "automation_schedule")?
         .unwrap_or_default();
-    let fallback = [schedule, &recent]
+    // Electron saved only the current week in an unscoped schedule, just
+    // after saving the rolling window. A newer native sync covers both.
+    let newer_native = schedule["semester"].is_string() && synced(schedule) > synced(&recent);
+    let candidates = if newer_native {
+        [schedule, &recent]
+    } else {
+        [&recent, schedule]
+    };
+    let fallback = candidates
         .into_iter()
         .find(|v| {
             v["rows"].is_array()
@@ -3283,6 +3291,34 @@ mod tests {
             s.get("/api/state").await["timetable"]["rows"][1]["name"],
             "已调课"
         );
+    }
+
+    #[test]
+    fn imported_weekly_snapshot_does_not_hide_the_rolling_schedule() {
+        let mut db = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let semester = json!({"id":"s"});
+        db.put(
+            "a",
+            Kind::Meta,
+            "automation_schedule",
+            &json!({
+                "synced_at":"2026-12-21T09:00:00Z",
+                "rows":[{"date":"2026-12-21"},{"date":"2026-12-28"}]
+            }),
+        )
+        .unwrap();
+        // Electron wrote the weekly subset just after writing the rolling window.
+        let mut schedule =
+            json!({"synced_at":"2026-12-21T09:00:01Z","rows":[{"date":"2026-12-21"}]});
+        let read = |data: &Value| timetable(&db, "a", &semester, data).unwrap()["rows"].clone();
+        assert_eq!(rows(&read(&schedule)).len(), 2);
+        schedule["semester"] = json!("s");
+        schedule["synced_at"] = json!("2026-12-21T09:00:00Z");
+        assert_eq!(rows(&read(&schedule)).len(), 2);
+        schedule["synced_at"] = json!("2026-12-22T09:00:00Z");
+        assert_eq!(read(&schedule), schedule["rows"]);
+        schedule["semester"] = json!("other");
+        assert_eq!(rows(&read(&schedule)).len(), 2);
     }
 
     async fn pending_course_login() -> Server {
