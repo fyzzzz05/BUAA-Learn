@@ -9,6 +9,7 @@ on:
       - "landing/demo.js"
       - "landing/images/**"
       - ".github/workflows/deploy-landing.yml"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -36,6 +37,12 @@ jobs:
           cp landing/index.html landing/style.css landing/demo.js _site/
           cp -r landing/images/. _site/images/
           touch _site/.nojekyll
+
+      - name: Point downloads at the latest complete public release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/publish_desktop.py --landing
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

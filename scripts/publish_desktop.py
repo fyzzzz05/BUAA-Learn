@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -81,16 +82,59 @@ def release_notes(changelog, version, run):
     ])
 
 
+def public_version(release):
+    match = re.fullmatch(r"desktop-v([0-9]+\.[0-9]+\.[0-9]+)", release["tag_name"])
+    if not match or release["draft"] or release["prerelease"]:
+        raise ValueError("Expected a public stable desktop release")
+    version = match[1]
+    expected = {f"BUAA-Learn-{version}-{target}.{ext}" for target, (_, ext) in TARGETS.items()}
+    expected.add("SHA256SUMS.txt")
+    if not expected.issubset({a["name"] for a in release["assets"] if a["state"] == "uploaded"}):
+        raise ValueError("Incomplete release assets")
+    return version
+
+
+def render_landing(html, release):
+    version = public_version(release)
+    html = re.sub(r"(?<=v)\d+\.\d+\.\d+|(?<=BUAA-Learn-)\d+\.\d+\.\d+", version, html)
+    for target, (_, ext) in TARGETS.items():
+        if f"/download/desktop-v{version}/BUAA-Learn-{version}-{target}.{ext}" not in html:
+            raise ValueError(f"Missing download for {target}")
+    return html
+
+
+def verify_build(repository, run_id):
+    run = api(f"repos/{repository}/actions/runs/{run_id}")
+    revision = run["head_sha"]
+    if (run["repository"]["full_name"] != repository
+            or (run.get("head_repository") or {}).get("full_name") != repository
+            or run["event"] != "push" or revision != os.environ["GITHUB_SHA"]
+            or os.environ["GITHUB_REF"] != "refs/heads/main"):
+        raise ValueError("Expected a Tauri cross-platform build of this main commit")
+    version = build_version(repository, revision)
+    # The automatic build belongs to this still-running CI run. Manual recovery
+    # only accepts a completed, successful tag run from the standalone builder.
+    if os.environ["GITHUB_EVENT_NAME"] == "push":
+        valid = (run_id == int(os.environ["GITHUB_RUN_ID"]) and run["head_branch"] == "main"
+                 and run["path"] == ".github/workflows/ci.yml" and run["status"] == "in_progress")
+    else:
+        valid = (os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+                 and run["path"] == WORKFLOW and run["head_branch"] == f"v{version}"
+                 and run["status"] == "completed" and run["conclusion"] == "success")
+    if not valid:
+        raise ValueError("Unexpected Tauri cross-platform build source")
+    if api(f"repos/{repository}/commits/v{version}")["sha"] != revision:
+        raise ValueError("Source tag does not match this build")
+    latest = public_version(api(f"repos/{repository}/releases/latest"))
+    if tuple(map(int, version.split("."))) <= tuple(map(int, latest.split("."))):
+        raise ValueError(f"Refusing to replace or downgrade desktop-v{latest}")
+    return run, version
+
+
 def main():
     repository = os.environ["GH_REPO"]
-    run_id = int(os.environ["BUILD_RUN_ID"])
-    run = api(f"repos/{repository}/actions/runs/{run_id}")
-    if (run["repository"]["full_name"] != repository or run["path"] != WORKFLOW
-            or run["status"] != "completed" or run["conclusion"] != "success"
-            or (run.get("head_repository") or {}).get("full_name") != repository):
-        raise ValueError("Expected a successful Tauri cross-platform build from this repository")
+    run, version = verify_build(repository, int(os.environ["BUILD_RUN_ID"]))
     revision = run["head_sha"]
-    version = build_version(repository, revision)
     changelog = read_revision(repository, revision, "CHANGELOG.md")
     root = Path("release-assets")
     notes = root / "release-notes.md"
@@ -104,4 +148,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--verify"]:
+        verify_build(os.environ["GH_REPO"], int(os.environ["BUILD_RUN_ID"]))
+    elif sys.argv[1:] == ["--landing"]:
+        latest = api(f"repos/{os.environ['GH_REPO']}/releases/latest")
+        html = Path("_site/index.html")
+        html.write_text(render_landing(html.read_text(), latest))
+    else:
+        main()
