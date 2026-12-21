@@ -14,9 +14,21 @@ export function useCourseCatalogue(courseId: string) {
   const [jobId, setJobId] = useState('')
   const [revision, setRevision] = useState(0)
   const attempted = useRef(false)
+  const prevRecordingAuth = useRef(state?.auth.recording_authorized)
   const path = `/courses/${encodeURIComponent(courseId)}`
   const loggedIn = Boolean(state?.auth.logged_in)
+  const recordingAuthorized = state?.auth.recording_authorized
   const reloadCourse = useCallback(() => setRevision(n => n + 1), [])
+
+  useEffect(() => {
+    if (prevRecordingAuth.current !== recordingAuthorized) {
+      prevRecordingAuth.current = recordingAuthorized
+      if (recordingAuthorized) {
+        attempted.current = false
+        setSyncError('')
+      }
+    }
+  }, [recordingAuthorized])
 
   useEffect(() => {
     const controller = new AbortController()

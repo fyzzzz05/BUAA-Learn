@@ -9,7 +9,15 @@ pub fn is_school_host(u: &Url) -> bool {
 }
 pub fn upgrade_recording_url(u: &Url) -> Option<Url> {
     if u.scheme() != "http"
-        || u.host_str() != Some("yjapi.msa.buaa.edu.cn")
+        || !matches!(
+            u.host_str(),
+            Some(
+                "yjapi.msa.buaa.edu.cn"
+                    | "classroom.msa.buaa.edu.cn"
+                    | "portal.msa.buaa.edu.cn"
+                    | "msa.buaa.edu.cn"
+            )
+        )
         || u.port().is_some()
         || !u.username().is_empty()
         || u.password().is_some()
@@ -132,10 +140,25 @@ mod tests {
                 .as_str(),
             "https://yjapi.msa.buaa.edu.cn/x?a=b"
         );
+        assert_eq!(
+            upgrade_recording_url(
+                &Url::parse("http://classroom.msa.buaa.edu.cn/coursedetail").unwrap()
+            )
+            .unwrap()
+            .as_str(),
+            "https://classroom.msa.buaa.edu.cn/coursedetail"
+        );
+        assert_eq!(
+            upgrade_recording_url(&Url::parse("http://portal.msa.buaa.edu.cn/login").unwrap())
+                .unwrap()
+                .as_str(),
+            "https://portal.msa.buaa.edu.cn/login"
+        );
         assert!(
             upgrade_recording_url(&Url::parse("http://yjapi.msa.buaa.edu.cn:81").unwrap())
                 .is_none()
         );
+        assert!(upgrade_recording_url(&Url::parse("http://evil.example/x").unwrap()).is_none());
     }
     #[test]
     fn cookie() {

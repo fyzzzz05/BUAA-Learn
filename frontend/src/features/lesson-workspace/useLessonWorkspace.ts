@@ -57,7 +57,7 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
   useEffect(() => {
     const item = lessonData?.lesson
     if (!lessonData || !item || item.id !== lessonId || item.course_id !== courseId ||
-        !state?.auth.logged_in || state.auth.recording_authorized === false ||
+        !state?.auth.logged_in ||
         !item.has_recording || item.has_materials || lessonData.materials) return
     if (requestedLesson.current === item.id) return
     requestedLesson.current = item.id

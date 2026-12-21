@@ -265,7 +265,33 @@ impl SyncService {
                 }
                 records
             }
-            Work::Materials(id, reason) => return self.materials.fetch(o, s, id, reason),
+            Work::Materials(id, reason) => {
+                if !s.credentials()["recording"].is_string() {
+                    let course_info = {
+                        let db = self.db.lock().unwrap();
+                        let lesson = db.get(o, Kind::Lesson, &id).map_err(invalid)?;
+                        let cid = lesson
+                            .as_ref()
+                            .map(|l| field(l, "course_id").to_owned())
+                            .unwrap_or_default();
+                        let task_id = if cid.is_empty() {
+                            String::new()
+                        } else {
+                            db.get(o, Kind::Course, &cid)
+                                .map_err(invalid)?
+                                .map(|c| field(&c, "task_id").to_owned())
+                                .unwrap_or_default()
+                        };
+                        (cid, task_id)
+                    };
+                    if !course_info.0.is_empty() {
+                        let _ = self
+                            .auth
+                            .recording_id(a, s, &course_info.0, &course_info.1)?;
+                    }
+                }
+                return self.materials.fetch(o, s, id, reason);
+            }
         };
         self.db
             .lock()

@@ -310,7 +310,8 @@ impl AuthManager {
         };
         if let Some(term) = terms.first() {
             let courses = session.courses(term).map_err(message)?;
-            for c in courses.iter().take(2) {
+            let mut tried = 0usize;
+            for c in &courses {
                 if !self.pending(n) {
                     return Err(EXPIRED);
                 }
@@ -322,12 +323,19 @@ impl AuthManager {
                 let Ok(entry) = build_recording_entry_url(&sig) else {
                     continue;
                 };
+                tried += 1;
                 if !self.pending(n) || self.host.navigate_recording(entry).is_err() {
+                    if tried >= 8 {
+                        break;
+                    }
                     continue;
                 }
                 if let Some(r) = self.poll_cookie(n, &previous) {
                     eprintln!("[buaa-login] captured recording authorization cookie");
                     session.set_recording_token(r).map_err(message)?;
+                    break;
+                }
+                if tried >= 8 {
                     break;
                 }
             }
@@ -359,15 +367,20 @@ impl AuthManager {
         .map_err(message)?;
         if let Some(term) = session.semesters().map_err(message)?.first() {
             let courses = session.courses(term).map_err(message)?;
-            for c in courses.iter().take(3) {
+            let mut tried = 0usize;
+            for c in &courses {
                 let Ok(sig) = session.recording_signature(&c.id, &c.task_id) else {
                     continue;
                 };
                 let Ok(entry) = build_recording_entry_url(&sig) else {
                     continue;
                 };
+                tried += 1;
                 if let Some(grant) = endpoints.recording_grant(jar, entry) {
                     session.set_recording_token(grant.token).map_err(message)?;
+                    break;
+                }
+                if tried >= 10 {
                     break;
                 }
             }
@@ -483,8 +496,7 @@ impl AuthManager {
         }
         let authorized = match work {
             Work::Sync | Work::Timetable | Work::Course(_) => true,
-            Work::Batch(..) => s.can_fetch_course(),
-            Work::Materials(..) => s.recording,
+            Work::Batch(..) | Work::Materials(..) => s.can_fetch_course(),
         };
         if !authorized {
             return Err(if s.message == RECORDING {
