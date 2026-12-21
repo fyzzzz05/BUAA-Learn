@@ -214,12 +214,14 @@ impl Store {
         let digest = Sha256::digest(account.as_bytes());
         let old_owner: String = digest[..12].iter().map(|b| format!("{b:02x}")).collect();
         let old = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let mut result = LegacyAccountPreview::default();
-        result.other_account_records = old.query_row(
-            "SELECT count(*) FROM records WHERE owner != ?1",
-            params![old_owner],
-            |row| row.get(0),
-        )?;
+        let mut result = LegacyAccountPreview {
+            other_account_records: old.query_row(
+                "SELECT count(*) FROM records WHERE owner != ?1",
+                params![old_owner],
+                |row| row.get(0),
+            )?,
+            ..Default::default()
+        };
         let mut stmt = old.prepare("SELECT kind,id,body FROM records WHERE owner=?1")?;
         let rows = stmt.query_map(params![old_owner], |r| {
             Ok((

@@ -129,7 +129,6 @@ export function AppProvider({children}: {children: ReactNode}) {
 
   // Silent startup update check (24h throttled per installed version) for Tauri builds.
   useEffect(() => {
-    if ((window as {buaaDesktop?: unknown}).buaaDesktop) return
     let active = true
     let timer: number | undefined
     void api<AppInfo>('/app/info')
@@ -156,14 +155,13 @@ export function AppProvider({children}: {children: ReactNode}) {
   const owner = state?.auth.profile?.owner
   const jobs = state?.jobs
   const waiting = state?.auth.state === 'waiting'
-  const native = appInfo?.runtime === 'tauri'
 
   useEffect(() => {
     if (!waiting && !jobs?.some(isActive)) return
     const controller = new AbortController()
     let timer: number
     const poll = async () => {
-      if (native && owner && jobs && !waiting) {
+      if (owner && jobs && !waiting) {
         try {
           const next = await api<{owner: string; jobs: JobItem[]}>('/jobs', {signal: controller.signal})
           if (controller.signal.aborted) return
@@ -173,10 +171,11 @@ export function AppProvider({children}: {children: ReactNode}) {
             return
           }
         } catch {
-          if (controller.signal.aborted) return
+          if (!controller.signal.aborted) timer = window.setTimeout(poll, 1800)
+          return
         }
       }
-      // Full refresh on a new result, account change, or when the old server is in use.
+      // Refresh the workspace when authentication or job results change.
       if (!await refresh() && !controller.signal.aborted) timer = window.setTimeout(poll, 1800)
     }
     timer = window.setTimeout(poll, 1800)
@@ -184,7 +183,7 @@ export function AppProvider({children}: {children: ReactNode}) {
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [native, owner, waiting, jobs, refresh])
+  }, [owner, waiting, jobs, refresh])
 
   // Global Cmd/Ctrl+K shortcut
   useEffect(() => {

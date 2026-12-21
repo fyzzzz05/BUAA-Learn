@@ -19,7 +19,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       tauri: ${{ steps.plan.outputs.tauri }}
-      native: ${{ steps.plan.outputs.native }}
       release: ${{ steps.plan.outputs.release }}
     steps:
       - uses: actions/checkout@v4
@@ -33,12 +32,8 @@ jobs:
     if: needs.plan.outputs.tauri == 'true'
     uses: ./.github/workflows/tauri-cross-platform.yml
 
-  native:
-    needs: plan
-    if: needs.plan.outputs.native == 'true'
-    uses: ./.github/workflows/windows-native.yml
-
-  backend:
+  # Keep the check name required by the dev and main branch rules.
+  tooling:
     name: Backend (Python 3.12)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -47,13 +42,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
-      - name: Install dependencies
-        run: python -m pip install -e ".[dev,replay]"
-      - name: Lint with Ruff
-        run: ruff check buaa_agent tests
-      - name: Run pytest
-        run: python -m pytest -q
+      - name: Test CI, packaging and offline migration scripts
+        run: |
+          python -m pip install 'pytest>=9,<10'
+          python -m pytest -q tests
 
   frontend-and-desktop:
     name: Frontend & Desktop Tests
@@ -65,9 +57,7 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            desktop/package-lock.json
+          cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci --no-audit --no-fund
@@ -75,18 +65,13 @@ jobs:
         working-directory: frontend
         run: |
           npm run typecheck
-          npm run build -- --desktop-only
+          npm run build
           npm test
-      - name: Install desktop dependencies
-        working-directory: desktop
-        run: npm ci --no-audit --no-fund
-      - name: Test desktop boundaries & updater
-        working-directory: desktop
-        run: npm test
+          git diff --exit-code --stat -- webview
 
   gate:
     name: CI gate
-    needs: [plan, backend, frontend-and-desktop, tauri, native]
+    needs: [plan, tooling, frontend-and-desktop, tauri]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -99,9 +84,8 @@ jobs:
           import json, os
           jobs = json.loads(os.environ["RESULTS"])
           plan = jobs["plan"]["outputs"]
-          expected = {"plan": "success", "backend": "success", "frontend-and-desktop": "success"}
-          for job in ("tauri", "native"):
-              expected[job] = {"true": "success", "false": "skipped"}[plan[job]]
+          expected = {"plan": "success", "tooling": "success", "frontend-and-desktop": "success"}
+          expected["tauri"] = {"true": "success", "false": "skipped"}[plan["tauri"]]
           actual = {job: info["result"] for job, info in jobs.items()}
           print(actual)
           if actual != expected:

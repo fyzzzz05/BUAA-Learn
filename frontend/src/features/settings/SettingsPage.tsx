@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useState} from 'react'
-import {AlertTriangle, Bell, Bug, Check, Copy, Download, ExternalLink, FileText, FolderOpen, RefreshCw} from 'lucide-react'
+import {AlertTriangle, Bell, Bug, Check, Copy, Download, ExternalLink, FolderOpen, RefreshCw} from 'lucide-react'
 import {api} from '@/app/api'
 import {useApp} from '@/app/store'
 import type {AppInfo, DailyPreferences, NotificationCategories} from '@/app/types'
@@ -31,184 +31,6 @@ const NOTIF_CATEGORY_LABELS: [keyof NotificationCategories, string][] = [
   ['confirmed_deadlines', '已确认临期作业'],
   ['login_expired', '登录状态失效'],
 ]
-
-interface DesktopUpdateState {
-  version: string
-  supported: boolean
-  manualInstall: boolean
-  status: 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'installing'
-  update: {version: string; notes: string; size: number} | null
-  error: string
-  percent: number
-}
-
-interface DesktopBridge {
-  settings(): Promise<DesktopUpdateState>
-  checkUpdate(): Promise<DesktopUpdateState>
-  downloadUpdate(): Promise<DesktopUpdateState>
-  cancelUpdate(): Promise<void>
-  installUpdate(): Promise<DesktopUpdateState>
-  openData(): Promise<boolean>
-  openLog(): Promise<boolean>
-  onUpdate(callback: (value: DesktopUpdateState) => void): () => void
-}
-
-function DesktopPanel({desktop}: {desktop: DesktopBridge}) {
-  const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null)
-  const [err, setErr] = useState('')
-  const [diagErr, setDiagErr] = useState('')
-  const [opening, setOpening] = useState<'data' | 'log' | null>(null)
-
-  useEffect(() => {
-    let active = true
-    const off = desktop.onUpdate(setUpdateState)
-    void desktop
-      .settings()
-      .then(v => {
-        if (active) setUpdateState(cur => cur ?? v)
-      })
-      .catch(() => {
-        if (active) setErr('无法读取桌面版本信息。')
-      })
-    return () => {
-      active = false
-      off()
-    }
-  }, [desktop])
-
-  async function runAction(action: 'checkUpdate' | 'downloadUpdate' | 'cancelUpdate' | 'installUpdate') {
-    setErr('')
-    try {
-      await desktop[action]()
-    } catch {
-      setErr('更新操作未完成，请重试。')
-    }
-  }
-
-  async function openFolder(which: 'data' | 'log') {
-    setDiagErr('')
-    setOpening(which)
-    try {
-      const ok = await (which === 'data' ? desktop.openData() : desktop.openLog())
-      if (!ok) throw new Error('failed')
-    } catch {
-      setDiagErr(which === 'data' ? '无法打开数据目录。' : '无法打开诊断日志。')
-    } finally {
-      setOpening(null)
-    }
-  }
-
-  const status = updateState?.status
-  const busy = status === 'checking' || status === 'downloading' || status === 'installing'
-
-  return (
-    <div id="desktop-settings" className="wb-settings-stack">
-      <section className="wb-settings-card" aria-labelledby="desktop-updates-heading">
-        <div className="wb-settings-card-head">
-          <h2 id="desktop-updates-heading">桌面端更新</h2>
-          {updateState && <StatusBadge tone="neutral">v{updateState.version}</StatusBadge>}
-        </div>
-        <div className="wb-settings-card-body">
-          <div className="wb-inline-actions">
-            <button
-              type="button"
-              className="wb-btn wb-btn-secondary"
-              disabled={!updateState?.supported || busy}
-              onClick={() => void runAction('checkUpdate')}
-            >
-              <RefreshCw size={14} className={status === 'checking' ? 'wb-spin' : undefined} aria-hidden="true" />
-              <span>检查更新</span>
-            </button>
-            <span className="wb-muted-text" role="status">
-              {status === 'checking'
-                ? '正在检查更新…'
-                : status === 'current'
-                  ? '已是当前平台的最新版本'
-                  : updateState && !updateState.supported
-                    ? '此构建不支持应用内更新'
-                    : ''}
-            </span>
-          </div>
-
-          {updateState?.update && status !== 'checking' && (
-            <div className="wb-release-box">
-              <strong>发现新版本 {updateState.update.version}</strong>
-              {updateState.update.notes && <pre>{updateState.update.notes}</pre>}
-              {status === 'downloading' && (
-                <div className="wb-inline-actions">
-                  <div className="wb-progress-bar flex-1">
-                    <span style={{width: `${updateState.percent}%`}} />
-                  </div>
-                  <span className="wb-mono-num">{updateState.percent}%</span>
-                  <button
-                    type="button"
-                    className="wb-btn wb-btn-ghost wb-btn-sm"
-                    onClick={() => void runAction('cancelUpdate')}
-                  >
-                    取消
-                  </button>
-                </div>
-              )}
-              {status === 'available' && (
-                <button
-                  type="button"
-                  className="wb-btn wb-btn-primary"
-                  onClick={() => void runAction('downloadUpdate')}
-                >
-                  <Download size={14} aria-hidden="true" />
-                  <span>下载安装包</span>
-                </button>
-              )}
-              {(status === 'ready' || status === 'installing') && (
-                <button
-                  type="button"
-                  className="wb-btn wb-btn-primary"
-                  disabled={status === 'installing'}
-                  onClick={() => void runAction('installUpdate')}
-                >
-                  {updateState.manualInstall ? '退出并打开安装包' : '退出并安装'}
-                </button>
-              )}
-            </div>
-          )}
-
-          {(err || updateState?.error) && (
-            <div className="wb-alert wb-alert-danger">{err || updateState?.error}</div>
-          )}
-        </div>
-      </section>
-
-      <section className="wb-settings-card" aria-labelledby="desktop-diag-heading">
-        <div className="wb-settings-card-head">
-          <h2 id="desktop-diag-heading">本地数据与诊断</h2>
-        </div>
-        <div className="wb-settings-card-body">
-          <div className="wb-inline-actions">
-            <button
-              type="button"
-              className="wb-btn wb-btn-secondary"
-              disabled={opening !== null}
-              onClick={() => void openFolder('data')}
-            >
-              <FolderOpen size={14} aria-hidden="true" />
-              <span>打开数据目录</span>
-            </button>
-            <button
-              type="button"
-              className="wb-btn wb-btn-secondary"
-              disabled={opening !== null}
-              onClick={() => void openFolder('log')}
-            >
-              <FileText size={14} aria-hidden="true" />
-              <span>打开诊断日志</span>
-            </button>
-          </div>
-          {diagErr && <div className="wb-alert wb-alert-danger">{diagErr}</div>}
-        </div>
-      </section>
-    </div>
-  )
-}
 
 function updateSummary(notes: string) {
   const lines = notes.split(/\r?\n/).filter(line => /^[-*] /.test(line))
@@ -383,20 +205,11 @@ export function SettingsPage() {
     }
   }
 
-  const desktop = (window as unknown as {buaaDesktop?: DesktopBridge}).buaaDesktop
-
   async function copyDiagnostics() {
     const coursesCount = state?.courses.length ?? 0
     const automationsOn = (state?.automations ?? []).filter(a => a.enabled).length
-    const info = desktop
-      ? null
-      : appInfo ??
-        (await api<AppInfo>('/app/info')
-          .then(res => (res?.runtime === 'tauri' ? res : null))
-          .catch(() => null))
-    const runtime = desktop
-      ? `Desktop v${await desktop.settings().then(s => s.version).catch(() => 'unknown')}`
-      : info ? `Tauri v${info.version}` : 'Web / Source'
+    const info = appInfo ?? (await api<AppInfo>('/app/info').catch(() => null))
+    const runtime = info ? 'Tauri v' + info.version : 'Tauri'
     const lines = [
       'BUAA Learn Diagnostics (Sanitized)',
       `- Runtime: ${runtime}`,
@@ -628,7 +441,7 @@ export function SettingsPage() {
           </div>
         </section>
 
-        {desktop ? <DesktopPanel desktop={desktop} /> : appInfo && <TauriPanel info={appInfo} />}
+        {appInfo && <TauriPanel info={appInfo} />}
 
         <section className="wb-settings-card" aria-labelledby="about-oss-heading">
           <div className="wb-settings-card-head">

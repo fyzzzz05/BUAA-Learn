@@ -5,7 +5,9 @@ fn main() {
     if let Some(project) = env::var_os("TAURI_ANDROID_PROJECT_PATH") {
         configure_loopback(Path::new(&project)).expect("无法配置 Android 本地学习服务");
     }
-    tauri_build::build()
+    // Generate embedded assets once, before Cargo builds the library and tests in parallel.
+    let attributes = tauri_build::Attributes::new().codegen(tauri_build::CodegenContext::new());
+    tauri_build::try_build(attributes).expect("无法生成 Tauri 应用资源");
 }
 
 // The Tauri CLI generates the Android project separately. Permit cleartext

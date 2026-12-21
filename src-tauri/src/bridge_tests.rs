@@ -730,7 +730,7 @@ async fn account_routes_require_an_owner_even_with_a_valid_local_session() {
         .set_setting("profile", &json!({"owner":"  "}))
         .unwrap();
     assert_eq!(s.get("/api/state").await["auth"]["logged_in"], false);
-    assert_eq!(s.get("/api/desktop/health").await["status"], "ready");
+    assert_eq!(s.get("/api/app/info").await["runtime"], "tauri");
     for request in [
         s.request(Method::GET, "/api/search"),
         s.request(Method::DELETE, "/api/search/history"),
@@ -1358,11 +1358,6 @@ async fn app_routes_require_local_auth_and_writes_require_local_header() {
 #[tokio::test]
 async fn account_state_and_lesson_materials_round_trip() {
     let s = Server::start(true).await;
-    assert_eq!(
-        s.get("/api/desktop/health").await,
-        json!({"status":"ready","runtime":"tauri-rust",
-            "version":env!("CARGO_PKG_VERSION"),"data_directory":s.dir.path()})
-    );
     let state = s.get("/api/state").await;
     assert_eq!(state["auth"]["profile"], json!({"owner":"a","name":"同学"}));
     assert!(state["model"].get("api_key").is_none());

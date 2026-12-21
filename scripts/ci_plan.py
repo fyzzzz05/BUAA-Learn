@@ -8,21 +8,14 @@ from pathlib import Path
 from scripts.release_version import check_version_change
 
 TAURI = (
-    "src-tauri/*", "native/core/*", "frontend/*", "buaa_agent/static/*",
+    "src-tauri/*", "native/core/*", "frontend/*",
     "scripts/setup_android_ci.sh", ".github/workflows/tauri-cross-platform.yml",
-)
-NATIVE = (
-    "native/core/*", "native/windows/*", "native/macos-login/*",
-    "frontend/src/apps/windows/*", "frontend/src/features/windows-workspace/*",
-    "frontend/src/shared/*", "frontend/package*.json", "frontend/tsconfig.json",
-    "frontend/build-windows.mjs", ".github/workflows/windows-native.yml",
 )
 
 
 def checks(paths):
     # fnmatchcase '*' includes '/', so directory patterns cover nested files.
-    return {name: any(fnmatchcase(path, pattern) for path in paths for pattern in patterns)
-            for name, patterns in (("tauri", TAURI), ("native", NATIVE))}
+    return {"tauri": any(fnmatchcase(path, pattern) for path in paths for pattern in TAURI)}
 
 
 def main():

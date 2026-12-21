@@ -3,7 +3,7 @@
   "style": "base-nova",
   "rsc": false,
   "tsx": true,
-  "tailwind": {"config": "", "css": "src/lesson-timeline.css", "baseColor": "neutral", "cssVariables": true},
-  "aliases": {"components": "@/components", "ui": "@/components/ui", "utils": "@/lib/utils", "lib": "@/lib", "hooks": "@/hooks"},
+  "tailwind": {"config": "", "css": "src/app/styles/theme.css", "baseColor": "neutral", "cssVariables": true},
+  "aliases": {"components": "@/shared", "ui": "@/shared/ui", "utils": "@/shared/lib/utils", "lib": "@/shared/lib", "hooks": "@/shared/hooks"},
   "iconLibrary": "lucide"
 }

@@ -14,15 +14,9 @@ frontend/node_modules/
 
 # Local credentials, generated files and private teaching materials
 .env.*
-!.env.example
 build/
 node_modules/
-native/macos-login/.build/
 native/core/target/
-native/windows/**/bin/
-native/windows/**/obj/
-native/windows/.vs/
-native/windows/BUAALearn.App/Workspace/
 *.sqlite*
 *.db
 *.pdf
@@ -31,6 +25,3 @@ native/windows/BUAALearn.App/Workspace/
 .coverage
 htmlcov/
 /design-qa.md
-desktop/assets/icon.png
-desktop/LICENSE
-desktop/THIRD_PARTY_NOTICES.md

@@ -203,7 +203,6 @@ async fn start_with_refinements(
             "/api/bookmarks/{id}",
             axum::routing::delete(search_service::remove),
         )
-        .route("/api/desktop/health", get(health))
         .route("/api/app/info", get(app_info))
         .route("/api/app/check-update", post(check_update))
         .route("/api/app/open-data-dir", post(open_data_dir))
@@ -448,13 +447,6 @@ async fn open_data_dir(State(state): State<Shared>) -> ApiResult {
     tauri_plugin_opener::open_path(root, None::<&str>)
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "无法打开数据目录"))?;
     Ok(Json(json!({"ok":true})))
-}
-
-async fn health(State(state): State<Shared>) -> Json<Value> {
-    Json(
-        json!({"status":"ready","version":env!("CARGO_PKG_VERSION"),"runtime":"tauri-rust",
-        "data_directory":state.data_directory}),
-    )
 }
 
 pub(crate) struct ApiError(StatusCode, &'static str);

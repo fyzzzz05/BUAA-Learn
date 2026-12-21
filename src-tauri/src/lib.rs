@@ -18,7 +18,7 @@ use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
 fn app_context() -> tauri::Context<tauri::Wry> {
-    tauri::generate_context!()
+    tauri::tauri_build_context!()
 }
 
 fn bundled_assets(context: &tauri::Context<tauri::Wry>) -> StaticAssets {
