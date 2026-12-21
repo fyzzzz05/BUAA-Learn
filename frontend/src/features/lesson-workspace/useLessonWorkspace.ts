@@ -54,6 +54,16 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
 
   // Direct links and the initially selected week take the same path as a click.
   const requestedLesson = useRef('')
+  const prevRecordingAuth = useRef(state?.auth.recording_authorized)
+  useEffect(() => {
+    const auth = state?.auth.recording_authorized
+    if (prevRecordingAuth.current !== auth) {
+      prevRecordingAuth.current = auth
+      if (auth) {
+        requestedLesson.current = ''
+      }
+    }
+  }, [state?.auth.recording_authorized])
   useEffect(() => {
     const item = lessonData?.lesson
     if (!lessonData || !item || item.id !== lessonId || item.course_id !== courseId ||
@@ -61,7 +71,11 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
         !item.has_recording || item.has_materials || lessonData.materials) return
     if (requestedLesson.current === item.id) return
     requestedLesson.current = item.id
-    void enqueueAction(lessonPath(item.id, 'open'))
+    void enqueueAction(lessonPath(item.id, 'open')).then(job => {
+      if (!job && requestedLesson.current === item.id) {
+        requestedLesson.current = ''
+      }
+    })
   }, [lessonData, courseId, lessonId, state?.auth.logged_in, state?.auth.recording_authorized, enqueueAction])
 
   // Track this lesson independently: a newer course job can finish in the same poll.
