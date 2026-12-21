@@ -332,17 +332,24 @@ pub fn extract(course: &str, lesson: &str, segments: &[Segment]) -> Vec<Clue> {
                 continue;
             }
             if !qualifies(kind, line, &lines[lo..=hi].concat()) {
-                for idx in (hi + 1)..=scan_hi {
-                    if constraint(kind, &lines[idx]) || timing(&lines[idx]).0.is_some() {
-                        hi = idx;
-                        break;
-                    }
+                if let Some((idx, _)) = lines
+                    .iter()
+                    .enumerate()
+                    .take(scan_hi + 1)
+                    .skip(hi + 1)
+                    .find(|(_, text)| constraint(kind, text) || timing(text).0.is_some())
+                {
+                    hi = idx;
                 }
-                for idx in (scan_lo..lo).rev() {
-                    if constraint(kind, &lines[idx]) || timing(&lines[idx]).0.is_some() {
-                        lo = idx;
-                        break;
-                    }
+                if let Some((idx, _)) = lines
+                    .iter()
+                    .enumerate()
+                    .take(lo)
+                    .skip(scan_lo)
+                    .rev()
+                    .find(|(_, text)| constraint(kind, text) || timing(text).0.is_some())
+                {
+                    lo = idx;
                 }
             }
             if line.chars().count() >= 18 {

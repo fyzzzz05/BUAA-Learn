@@ -134,34 +134,10 @@ struct Candidates {
 fn candidates(db: &Store, o: &str, cid: &str, lid: &str) -> Result<Option<Candidates>, ApiError> {
     let (digest, groups) = material(db, o, cid, lid, &CLUES, |m| {
         let segs = segments(&m);
-        let summary_points: Vec<Segment> = rows(&m["platform_summary"]["key_points"])
-            .iter()
-            .enumerate()
-            .filter_map(|(i, v)| {
-                let text = v.as_str()?.trim();
-                (!text.is_empty()).then(|| Segment {
-                    id: format!("kp-{i}"),
-                    start: 0.0,
-                    end: 0.0,
-                    text: text.to_owned(),
-                })
-            })
-            .collect();
-        if segs.is_empty() && summary_points.is_empty() {
+        if segs.is_empty() {
             return Ok(None);
         }
-        let mut found = extract(cid, lid, &segs);
-        if !summary_points.is_empty() {
-            for extra in extract(cid, lid, &summary_points) {
-                let duplicate = found
-                    .iter()
-                    .any(|c| c.kind == extra.kind && (c.id == extra.id || c.quote == extra.quote));
-                if !duplicate {
-                    found.push(extra);
-                }
-            }
-        }
-        Ok(Some(Arc::new(found)))
+        Ok(Some(Arc::new(extract(cid, lid, &segs))))
     })?;
     Ok(groups.map(|groups| Candidates { digest, groups }))
 }
@@ -692,11 +668,11 @@ async fn start(
             return Err(UNAUTHORIZED_OWNER);
         }
         let config = model_service::client_config(&s.data_directory, db, o)?.ok_or(NOT_READY)?;
+        let single_lesson = !filter.lesson_id.is_empty();
         let status = s.refinements.status(o)?;
-        if !automatic && status.status == "running" {
+        if !automatic && !single_lesson && status.status == "running" {
             return Ok(json!(status));
         }
-        let single_lesson = !filter.lesson_id.is_empty();
         let lessons = if let Some((_, lid)) = event {
             vec![db.get(o, Kind::Lesson, &lid)?.ok_or(MISSING)?]
         } else if single_lesson {
@@ -737,7 +713,9 @@ async fn start(
         }
         let mut runs = s.refinements.runs.lock().map_err(|_| INTERNAL)?;
         let run = runs.entry(o.into()).or_default();
-        if (automatic && jobs.is_empty()) || (!automatic && run.status.status == "running") {
+        if (automatic && jobs.is_empty())
+            || (!automatic && !single_lesson && run.status.status == "running")
+        {
             return Ok(json!(run.status));
         }
         if run.status.status != "running" {
