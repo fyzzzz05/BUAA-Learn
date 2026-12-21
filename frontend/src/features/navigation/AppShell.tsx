@@ -497,7 +497,17 @@ function ShellInner({
             {topbarExtra}
 
             {!topbarExtra && auth && (
-              auth.logged_in ? (
+              auth.logged_in && auth.recording_authorized === false ? (
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-primary wb-btn-sm"
+                  onClick={() => void login()}
+                  title={auth.message || '录播授权未完成，点击重新登录'}
+                >
+                  <LogIn size={14} aria-hidden="true" />
+                  <span>重新登录</span>
+                </button>
+              ) : auth.logged_in ? (
                 <button type="button" className="wb-btn wb-btn-secondary wb-btn-sm" onClick={() => void logout()}>
                   <span className="wb-conn-dot" aria-hidden="true" />
                   <LogOut size={14} aria-hidden="true" />

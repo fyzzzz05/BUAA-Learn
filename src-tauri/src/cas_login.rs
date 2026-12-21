@@ -202,12 +202,37 @@ impl Endpoints {
         let mut requested_cas = false;
         let mut course_id = None;
         for _ in 0..=12 {
-            let r = self.send(jar, client.get(url.clone())).ok()?;
+            let r = match self.send(jar, client.get(url.clone())) {
+                Ok(r) => r,
+                Err(_) => {
+                    eprintln!(
+                        "[buaa-login] recording grant request failed host={} path={}",
+                        url.host_str().unwrap_or_default(),
+                        url.path()
+                    );
+                    return None;
+                }
+            };
             if !r.status().is_redirection() && !r.status().is_success() {
+                eprintln!(
+                    "[buaa-login] recording grant unexpected status={} host={} path={}",
+                    r.status().as_u16(),
+                    url.host_str().unwrap_or_default(),
+                    url.path()
+                );
                 return None;
             }
             if r.status().is_redirection() {
-                url = self.location(&r, true).ok()?;
+                url = match self.location(&r, true) {
+                    Ok(next) => next,
+                    Err(_) => {
+                        eprintln!(
+                            "[buaa-login] recording grant rejected redirect from host={}",
+                            url.host_str().unwrap_or_default()
+                        );
+                        return None;
+                    }
+                };
                 if course_id.is_none() {
                     course_id = url
                         .query_pairs()
@@ -240,7 +265,7 @@ pub(crate) struct RecordingGrant {
 fn recording_cas_url(course: &Url) -> Option<Url> {
     if !sso::valid_entry(course)
         || course.host_str() != Some("classroom.msa.buaa.edu.cn")
-        || course.path() != "/coursedetail"
+        || course.path().trim_end_matches('/') != "/coursedetail"
         || !course
             .query_pairs()
             .any(|(k, v)| k == "course_id" && !v.is_empty())

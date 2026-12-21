@@ -106,7 +106,7 @@ export function LessonWorkspacePage({
   initialTime?: number | null
   onNavigate: (href: string) => void
 }) {
-  const {state, enqueueAction, notify} = useApp()
+  const {state, login, enqueueAction, notify} = useApp()
   const {courseData, loadingCourse, error, syncError, refreshCatalogue, reloadLesson, lessonData, loadingLesson} =
     useLessonWorkspace(courseId, lessonId, onNavigate)
   const [refiningClues, setRefiningClues] = useState(false)
@@ -448,7 +448,12 @@ export function LessonWorkspacePage({
           {syncError && state?.auth.logged_in && (
             <div className="wb-catalog-error" role="alert">
               <span>{syncError}</span>
-              <button type="button" className="wb-btn wb-btn-secondary wb-btn-xs" onClick={refreshCatalogue}>重试</button>
+              <div className="wb-inline-actions">
+                <button type="button" className="wb-btn wb-btn-secondary wb-btn-xs" onClick={refreshCatalogue}>重试</button>
+                {(state?.auth.recording_authorized === false || /重新登录|录播授权/.test(syncError)) && (
+                  <button type="button" className="wb-btn wb-btn-primary wb-btn-xs" onClick={() => void login()}>重新登录</button>
+                )}
+              </div>
             </div>
           )}
           {!courseData?.lessons.length ? (
