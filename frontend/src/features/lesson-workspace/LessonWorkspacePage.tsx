@@ -107,8 +107,9 @@ export function LessonWorkspacePage({
   onNavigate: (href: string) => void
 }) {
   const {state, enqueueAction, notify} = useApp()
-  const {courseData, loadingCourse, error, syncError, refreshCatalogue, lessonData, loadingLesson} =
+  const {courseData, loadingCourse, error, syncError, refreshCatalogue, reloadLesson, lessonData, loadingLesson} =
     useLessonWorkspace(courseId, lessonId, onNavigate)
+  const [refiningClues, setRefiningClues] = useState(false)
 
   const [catalogOpen, setCatalogOpen] = useState(() =>
     !lessonId || typeof window === 'undefined' || window.innerWidth > 768,
@@ -257,6 +258,49 @@ export function LessonWorkspacePage({
       platformSummary?.overview?.trim() ||
       (platformSummary?.keywords && platformSummary.keywords.length > 0),
   )
+  const clueStatus = lessonData?.clue_status
+  const cluesRefining = refiningClues || Boolean(clueStatus?.running)
+
+  useEffect(() => {
+    if (!cluesRefining || !lessonId) return
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await api<{status: string; error?: string | null}>('/clues/refine')
+        if (res.status !== 'running') {
+          setRefiningClues(false)
+          reloadLesson()
+          if (res.status === 'failed' && res.error) {
+            notify(res.error, 'danger')
+          }
+        }
+      } catch {
+        // Ignore transient poll errors.
+      }
+    }, 800)
+    return () => window.clearInterval(timer)
+  }, [cluesRefining, lessonId, reloadLesson, notify])
+
+  const triggerLessonClueRefine = useCallback(async (force = false) => {
+    if (!lessonId) return
+    setRefiningClues(true)
+    try {
+      const res = await api<{status: string; error?: string | null}>('/clues/refine', {
+        method: 'POST',
+        body: JSON.stringify({lesson_id: lessonId, force}),
+      })
+      if (res.status !== 'running') {
+        setRefiningClues(false)
+        reloadLesson()
+        if (res.status === 'failed' && res.error) {
+          notify(res.error, 'danger')
+        }
+      }
+    } catch (err) {
+      setRefiningClues(false)
+      notify(err instanceof Error ? err.message : '无法触发作业与事项提取', 'danger')
+    }
+  }, [lessonId, reloadLesson, notify])
+
   const {assignments, notices} = useMemo(() => lessonFindings(lessonData), [lessonData])
   const pdfJob = state?.jobs.find(j => j.target === lessonId && j.kind === 'slides-pdf')
   const exportingPdf = pdfJob?.status === 'running' || pdfJob?.status === 'queued'
@@ -812,44 +856,135 @@ export function LessonWorkspacePage({
                       <EmptyState
                         compact
                         icon={<ListChecks size={24} />}
-                        title={materials?.segments?.length ? '本节未提取到作业或重要事项'
-                          : busyLesson ? '正在获取课堂字幕…' : '本节暂无课堂字幕，无法提取作业与事项'}
+                        title={
+                          cluesRefining
+                            ? '正在用 AI 核对本节作业与事项…'
+                            : clueStatus?.state === 'no_subtitles'
+                              ? busyLesson
+                                ? '正在获取课堂字幕…'
+                                : '本节暂无课堂字幕，无法提取作业与事项'
+                              : clueStatus?.state === 'refine_failed'
+                                ? clueStatus.error || 'AI 核对失败，请重试'
+                                : clueStatus?.state === 'all_ignored'
+                                  ? `本节原有 ${clueStatus.ignored_count} 条线索已被忽略`
+                                  : clueStatus?.state === 'refined_empty'
+                                    ? '已核对本节字幕，未发现作业或重要事项'
+                                    : materials?.segments?.length
+                                      ? clueStatus?.model_ready
+                                        ? '本地规则未匹配到作业或事项'
+                                        : '本地规则未匹配到作业或事项（未配置模型）'
+                                      : busyLesson
+                                        ? '正在获取课堂字幕…'
+                                        : '本节暂无课堂字幕，无法提取作业与事项'
+                        }
+                        description={
+                          clueStatus?.state === 'no_subtitles' && slides.length > 0 && !busyLesson
+                            ? '当前仅从课堂字幕与智学摘要提取，暂不识别 PPT 截图文字。'
+                            : undefined
+                        }
+                        action={
+                          cluesRefining ? undefined : clueStatus?.state === 'all_ignored' ? (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-secondary wb-btn-sm"
+                              onClick={() => onNavigate('#/tasks')}
+                            >
+                              前往作业与事项恢复
+                            </button>
+                          ) : clueStatus?.state === 'no_subtitles' ? (
+                            state?.auth.logged_in && lesson.has_recording ? (
+                              <button
+                                type="button"
+                                className="wb-btn wb-btn-primary wb-btn-sm"
+                                disabled={busyLesson}
+                                onClick={() =>
+                                  void enqueueAction(
+                                    lessonPath(lesson.id, 'materials'),
+                                    '正在获取课堂材料与字幕…',
+                                  )
+                                }
+                              >
+                                <Download size={14} aria-hidden="true" />
+                                <span>获取材料</span>
+                              </button>
+                            ) : undefined
+                          ) : clueStatus?.model_ready ? (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-primary wb-btn-sm"
+                              onClick={() => void triggerLessonClueRefine(true)}
+                            >
+                              <RefreshCw size={14} aria-hidden="true" />
+                              <span>
+                                {clueStatus.state === 'refine_failed'
+                                  ? '重试 AI 提取'
+                                  : clueStatus.state === 'refined_empty'
+                                    ? '重新提取'
+                                    : '用 AI 扫描本节字幕'}
+                              </span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-secondary wb-btn-sm"
+                              onClick={() => onNavigate('#/settings')}
+                            >
+                              前往模型与设置
+                            </button>
+                          )
+                        }
                       />
                     )
                   ) : (
-                    <div className="wb-findings-grid">
-                      {[
-                        {label: '本节作业', items: assignments, empty: '未提取到明确作业。'},
-                        {label: '重要事项', items: notices, empty: '未提取到重要事项。'},
-                      ].map(({label, items, empty}) => (
-                        <section key={label} className="wb-findings-col">
-                          <h3>{label} <span className="wb-mono-num">{items.length}</span></h3>
-                          {!items.length ? <p className="wb-muted-text">{empty}</p> : (
-                            <ul>
-                              {items.map((item, idx) => (
-                                <li key={idx}>
-                                  <p>{item.text}</p>
-                                  <div className="wb-finding-foot">
-                                    {item.evidence_ids?.length ? (
-                                      <button
-                                        type="button"
-                                        className="wb-amber-pill"
-                                        onClick={() => openEvidenceSource(item.text, item.evidence_ids)}
-                                      >
-                                        {item.start !== undefined && formatClock(item.start)} 查看原话
-                                      </button>
-                                    ) : null}
-                                    {item.deadline && <span className="wb-deadline-tag">截止：{item.deadline}</span>}
-                                    {item.hint && <span className="wb-deadline-tag">{item.hint}</span>}
-                                    {item.pending && <StatusBadge tone="amber">待核对</StatusBadge>}
-                                  </div>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </section>
-                      ))}
-                    </div>
+                    <>
+                      {clueStatus?.model_ready && !clueStatus.refined && (
+                        <div className="wb-slides-bar">
+                          <span className="wb-filter-count">当前为本地规则初筛结果</span>
+                          <button
+                            type="button"
+                            className="wb-btn wb-btn-secondary wb-btn-sm"
+                            disabled={cluesRefining}
+                            onClick={() => void triggerLessonClueRefine(false)}
+                          >
+                            <RefreshCw size={13} aria-hidden="true" />
+                            <span>{cluesRefining ? 'AI 核对中…' : 'AI 核对'}</span>
+                          </button>
+                        </div>
+                      )}
+                      <div className="wb-findings-grid">
+                        {[
+                          {label: '本节作业', items: assignments, empty: '未提取到明确作业。'},
+                          {label: '重要事项', items: notices, empty: '未提取到重要事项。'},
+                        ].map(({label, items, empty}) => (
+                          <section key={label} className="wb-findings-col">
+                            <h3>{label} <span className="wb-mono-num">{items.length}</span></h3>
+                            {!items.length ? <p className="wb-muted-text">{empty}</p> : (
+                              <ul>
+                                {items.map((item, idx) => (
+                                  <li key={idx}>
+                                    <p>{item.text}</p>
+                                    <div className="wb-finding-foot">
+                                      {item.evidence_ids?.length ? (
+                                        <button
+                                          type="button"
+                                          className="wb-amber-pill"
+                                          onClick={() => openEvidenceSource(item.text, item.evidence_ids)}
+                                        >
+                                          {item.start !== undefined && formatClock(item.start)} 查看原话
+                                        </button>
+                                      ) : null}
+                                      {item.deadline && <span className="wb-deadline-tag">截止：{item.deadline}</span>}
+                                      {item.hint && <span className="wb-deadline-tag">{item.hint}</span>}
+                                      {item.pending && <StatusBadge tone="amber">待核对</StatusBadge>}
+                                    </div>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </section>
+                        ))}
+                      </div>
+                    </>
                   )}
                 </div>
               )}

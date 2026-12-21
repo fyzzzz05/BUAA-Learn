@@ -3109,3 +3109,83 @@ async fn save_file_endpoint_returns_501_when_host_unavailable() {
     )
     .await;
 }
+
+struct DirectScanMock;
+
+impl buaa_core::assistant::ChatCompletionClient for DirectScanMock {
+    fn complete(&self, request: Value) -> Result<Value, &'static str> {
+        let user_msg = request["messages"][1]["content"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(user_msg.contains("seg-0") || user_msg.contains("第五题"));
+        Ok(json!({
+            "choices": [{
+                "message": {
+                    "content": json!({
+                        "clues": [{
+                            "kind": "homework",
+                            "title": "完成第五题需求建模",
+                            "due_hint": "2026-05-08",
+                            "date_ambiguous": false,
+                            "segment_ids": ["seg-0"]
+                        }]
+                    }).to_string()
+                }
+            }]
+        }))
+    }
+}
+
+#[tokio::test]
+async fn lesson_clue_status_and_single_lesson_direct_scan_work() {
+    let s = Server::with_model(true, Some(Arc::new(DirectScanMock))).await;
+    {
+        let mut db = s.auth.db.lock().unwrap();
+        // Legacy/malformed segment without id/end and without rule keywords
+        db.put(
+            "a",
+            Kind::Material,
+            "1",
+            &json!({
+                "id": "1",
+                "course_id": "c",
+                "segments": [{"start": 10.0, "text": "回去把第五题顺手完善一下"}]
+            }),
+        )
+        .unwrap();
+    }
+    let before = s.get("/api/lessons/1").await;
+    assert_eq!(before["clues"], json!([]));
+    assert_eq!(before["clue_status"]["state"], "rule_empty");
+
+    // Configure model and trigger single-lesson direct AI scan
+    s.write_json(
+        Method::PUT,
+        "/api/model",
+        json!({"base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5"}),
+        200,
+    )
+    .await;
+    let started = s
+        .write_json(
+            Method::POST,
+            "/api/clues/refine",
+            json!({"lesson_id": "1", "force": true}),
+            200,
+        )
+        .await;
+    assert_eq!(started["status"], "running");
+
+    for _ in 0..100 {
+        if s.refinements.finished("a") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let after = s.get("/api/lessons/1").await;
+    assert_eq!(after["clue_status"]["state"], "refined");
+    assert_eq!(after["clue_status"]["refined"], true);
+    assert_eq!(rows(&after["clues"]).len(), 1);
+    assert_eq!(after["clues"][0]["title"], "完成第五题需求建模");
+    assert_eq!(after["clues"][0]["start"], 10.0);
+}

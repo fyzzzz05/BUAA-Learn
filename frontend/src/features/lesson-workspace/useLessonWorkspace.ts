@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react'
+import {useCallback, useEffect, useRef, useState} from 'react'
 import {api} from '@/app/api'
 import {lessonPath} from '@/app/learningApi'
 import {courseHref} from '@/app/router'
@@ -29,6 +29,9 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
   }, [courseData, courseId, lessonId, owner, onNavigate])
 
   const [lessonRevision, setLessonRevision] = useState(0)
+  const reloadLesson = useCallback(() => {
+    setLessonRevision(n => n + 1)
+  }, [])
   useEffect(() => {
     setLessonData(prev => prev?.lesson.id === lessonId ? prev : null)
     if (!lessonId) return
@@ -79,5 +82,5 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
     reloadCourse()
   }, [fetched, reloadCourse])
 
-  return {lessonData, loadingLesson, courseData, loadingCourse, error, syncError, refreshCatalogue}
+  return {lessonData, loadingLesson, courseData, loadingCourse, error, syncError, refreshCatalogue, reloadLesson}
 }
