@@ -7,6 +7,17 @@ export interface AppInfo {
   can_pick_save_path?: boolean
 }
 
+export interface AppUpdateDownloadState {
+  status: 'idle' | 'downloading' | 'verifying' | 'ready' | 'error'
+  version: string | null
+  asset_name: string | null
+  downloaded_bytes: number
+  total_bytes: number | null
+  progress: number | null
+  error: string | null
+  install_mode: 'installer' | 'dmg' | 'browser'
+}
+
 export interface AppUpdate {
   current_version: string
   update_available: boolean
@@ -14,6 +25,11 @@ export interface AppUpdate {
   release_url: string
   download_url: string | null
   asset_name: string | null
+  size?: number | null
+  sha256?: string | null
+  install_mode?: 'installer' | 'dmg' | 'browser'
+  can_download_in_app?: boolean
+  download_state?: AppUpdateDownloadState
   notes: string
 }
 

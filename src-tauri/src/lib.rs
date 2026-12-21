@@ -83,6 +83,10 @@ pub fn run() {
                 save_host: Some(Arc::new(NativeSaveHost(app.handle().clone()))),
                 #[cfg(not(desktop))]
                 save_host: None,
+                #[cfg(desktop)]
+                update_host: Some(Arc::new(NativeUpdateHost(app.handle().clone()))),
+                #[cfg(not(desktop))]
+                update_host: None,
             };
             #[cfg(target_os = "windows")]
             let secrets = Arc::new(secrets::OsSecrets);
@@ -377,6 +381,37 @@ impl bridge::SaveFileHost for NativeSaveHost {
                 .into_path()
                 .map(Some)
                 .map_err(|_| "无法解析所选导出路径".into()),
+        }
+    }
+}
+
+#[cfg(desktop)]
+struct NativeUpdateHost(tauri::AppHandle);
+
+#[cfg(desktop)]
+impl bridge::UpdateInstallHost for NativeUpdateHost {
+    fn launch_installer(&self, path: &std::path::Path) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            std::process::Command::new(path)
+                .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+                .spawn()
+                .map_err(|_| "无法启动 Windows 安装向导".to_owned())?;
+            let app = self.0.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                app.exit(0);
+            });
+            Ok(())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = &self.0;
+            tauri_plugin_opener::open_path(path, None::<&str>)
+                .map_err(|_| "无法打开安装包镜像".to_owned())
         }
     }
 }
