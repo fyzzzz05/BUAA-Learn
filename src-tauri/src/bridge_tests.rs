@@ -2271,6 +2271,8 @@ async fn regression_course_counts_follow_local_catalogue() {
             &[
                 json!({"kind":"course","id":"c","body":{"lesson_count":0,"recording_count":0}}),
                 json!({"kind":"course","id":"d","body":{"id":"d","semester":"term"}}),
+                json!({"kind":"course","id":"stale","body":{"id":"stale","semester":"term","lesson_count":0,"recording_count":0}}),
+                json!({"kind":"course","id":"empty_synced","body":{"id":"empty_synced","semester":"term","lesson_count":0,"recording_count":0,"synced_at":"2026-12-20T00:00:00Z"}}),
             ],
         )
         .unwrap();
@@ -2282,6 +2284,11 @@ async fn regression_course_counts_follow_local_catalogue() {
     assert_eq!(course["lesson_count"], 3);
     assert_eq!(s.get("/api/courses/c").await["course"], *course);
     assert!(courses.iter().find(|c| c["id"] == "d").unwrap()["recording_count"].is_null());
+    assert!(courses.iter().find(|c| c["id"] == "stale").unwrap()["recording_count"].is_null());
+    assert_eq!(
+        courses.iter().find(|c| c["id"] == "empty_synced").unwrap()["recording_count"],
+        0
+    );
 }
 
 #[tokio::test]

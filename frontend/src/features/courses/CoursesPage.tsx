@@ -12,7 +12,9 @@ export function CoursesPage({onNavigate}: {onNavigate: (href: string) => void}) 
   const courses = state?.courses ?? []
   const syncing = Boolean(
     state?.jobs.some(
-      j => (j.kind === 'sync' || j.kind === 'recordings') && (j.status === 'queued' || j.status === 'running'),
+      j =>
+        (j.kind === 'sync' || j.kind === 'course-sync' || j.kind === 'batch-fetch') &&
+        (j.status === 'queued' || j.status === 'running'),
     ),
   )
 
