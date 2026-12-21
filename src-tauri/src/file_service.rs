@@ -177,6 +177,7 @@ pub(super) fn routes() -> Router<Shared> {
     Router::new()
         .route("/api/library", get(list))
         .route("/api/library/{id}", get(download))
+        .route("/api/files/save", post(save_as))
 }
 
 struct Entry {
@@ -263,12 +264,188 @@ async fn list(State(s): State<Shared>) -> ApiResult {
     .await
     .map(Json)
 }
-async fn download(State(s): State<Shared>, Path(id): Path<String>) -> Result<Response, ApiError> {
+async fn resolve_library(s: Shared, id: String) -> Result<(disk::File, String), ApiError> {
     let root = s.data_directory.clone();
-    let (file, name) = read_account(s, move |db, o| {
+    read_account(s, move |db, o| {
         let entry = entries(&root, db, o, Some(&id))?.pop().ok_or(MISSING)?;
         Ok((open(&entry.path)?, text(&entry.info["filename"]).to_owned()))
     })
-    .await?;
+    .await
+}
+
+async fn download(State(s): State<Shared>, Path(id): Path<String>) -> Result<Response, ApiError> {
+    let (file, name) = resolve_library(s, id).await?;
     send(file, &name)
+}
+
+#[derive(Deserialize)]
+struct SaveRequest {
+    source: String,
+}
+
+fn decode_segment(raw: &str) -> Result<String, ApiError> {
+    let decoded = percent_decode_str(raw)
+        .decode_utf8()
+        .map_err(|_| MISSING)?
+        .into_owned();
+    if decoded.is_empty()
+        || decoded == "."
+        || decoded == ".."
+        || decoded.contains(['/', '\\', '\0'])
+    {
+        return Err(MISSING);
+    }
+    Ok(decoded)
+}
+
+async fn resolve_source(s: Shared, source: &str) -> Result<(disk::File, String), ApiError> {
+    let trimmed = source.trim();
+    if !trimmed.starts_with("/api/")
+        || trimmed.contains(['?', '#', '\\', '\0'])
+        || trimmed.starts_with("//")
+    {
+        return Err(MISSING);
+    }
+    let parts: Vec<&str> = trimmed.trim_start_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["api", "library", id] => resolve_library(s, decode_segment(id)?).await,
+        ["api", "courses", course_id, "pack", "download", artifact_id] => {
+            pack_service::resolve_download(
+                s,
+                decode_segment(course_id)?,
+                decode_segment(artifact_id)?,
+            )
+            .await
+        }
+        ["api", "lessons", lesson_id, "transcript.txt"] => {
+            lesson_service::resolve_download(
+                s,
+                decode_segment(lesson_id)?,
+                lesson_service::Download::Transcript,
+            )
+            .await
+        }
+        ["api", "lessons", lesson_id, "export"] => {
+            lesson_service::resolve_download(
+                s,
+                decode_segment(lesson_id)?,
+                lesson_service::Download::Notes,
+            )
+            .await
+        }
+        ["api", "lessons", lesson_id, "slides", "pdf"] => {
+            lesson_slides::resolve_download(s, decode_segment(lesson_id)?).await
+        }
+        _ => Err(MISSING),
+    }
+}
+
+fn copy_to_destination(mut source: disk::File, dest: &FilePath) -> Result<(), ApiError> {
+    if dest.is_dir() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "请选择具体文件保存位置，不能覆盖文件夹",
+        ));
+    }
+    let dir = dest.parent().filter(|p| p.is_dir()).ok_or(ApiError(
+        StatusCode::BAD_REQUEST,
+        "所选导出目录不可用，请重新选择位置",
+    ))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "无法写入所选导出位置，请检查文件夹权限",
+        )
+    })?;
+    io::copy(&mut source, tmp.as_file_mut()).map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "写入导出文件失败，请检查磁盘空间后重试",
+        )
+    })?;
+    tmp.as_file().sync_all().map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "写入导出文件失败，请稍后重试",
+        )
+    })?;
+    tmp.persist(dest).map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "无法保存至所选路径，请检查文件是否正被占用",
+        )
+    })?;
+    Ok(())
+}
+
+async fn save_as(
+    State(s): State<Shared>,
+    input: Result<Json<SaveRequest>, JsonRejection>,
+) -> ApiResult {
+    let Some(host) = s.save_host.clone() else {
+        return Err(ApiError(
+            StatusCode::NOT_IMPLEMENTED,
+            "当前平台不支持选择导出位置",
+        ));
+    };
+    let req = input?.0;
+    let (file, suggested_name) = resolve_source(s.clone(), &req.source).await?;
+    let initial_dir = {
+        let store = s.store.lock().map_err(|_| INTERNAL)?;
+        store
+            .get_setting("export_preferences")
+            .ok()
+            .and_then(|v| v["last_dir"].as_str().map(PathBuf::from))
+            .filter(|p| p.is_dir())
+    };
+    let store = s.store.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<Value, ApiError> {
+        let picked = host
+            .pick_save_path(&suggested_name, initial_dir.as_deref())
+            .map_err(|_| {
+                ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "无法打开导出位置选择窗口",
+                )
+            })?;
+        let Some(dest) = picked else {
+            return Ok(json!({"saved": false, "cancelled": true}));
+        };
+        copy_to_destination(file, &dest)?;
+        let parent_dir = dest.parent().map(FilePath::to_path_buf);
+        if let Some(dir) = parent_dir.as_deref().and_then(FilePath::to_str) {
+            if let Ok(db) = store.lock() {
+                let mut prefs = db
+                    .get_setting("export_preferences")
+                    .ok()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                prefs["last_dir"] = json!(dir);
+                let _ = db.set_setting("export_preferences", &prefs);
+            }
+        }
+        let saved_name = dest
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&suggested_name)
+            .to_owned();
+        let saved_dir = parent_dir
+            .as_deref()
+            .and_then(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .or_else(|| p.to_str())
+            })
+            .unwrap_or_default()
+            .to_owned();
+        Ok(json!({
+            "saved": true,
+            "cancelled": false,
+            "filename": saved_name,
+            "directory": saved_dir
+        }))
+    })
+    .await
+    .map_err(|_| INTERNAL)??;
+    Ok(Json(result))
 }

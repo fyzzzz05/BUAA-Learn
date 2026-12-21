@@ -76,9 +76,18 @@ pub enum StaticAssets {
     Bundled(HashMap<String, Bytes>),
 }
 
+pub trait SaveFileHost: Send + Sync {
+    fn pick_save_path(
+        &self,
+        suggested_name: &str,
+        initial_dir: Option<&std::path::Path>,
+    ) -> Result<Option<PathBuf>, String>;
+}
+
 pub struct BridgeConfig {
     pub data_directory: PathBuf,
     pub assets: StaticAssets,
+    pub save_host: Option<Arc<dyn SaveFileHost>>,
 }
 
 impl BridgeConfig {
@@ -88,6 +97,7 @@ impl BridgeConfig {
             assets: StaticAssets::Directory(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../frontend/webview"),
             ),
+            save_host: None,
         }
     }
 }
@@ -117,6 +127,7 @@ struct Bridge {
     assistant_runs: assistant_service::Runs,
     refinements: Arc<clues_service::Refinements>,
     pack_runs: Mutex<HashMap<(String, String), Value>>,
+    save_host: Option<Arc<dyn SaveFileHost>>,
 }
 
 type Shared = Arc<Bridge>;
@@ -172,6 +183,7 @@ async fn start_with_refinements(
         assistant_runs: Default::default(),
         refinements,
         pack_runs: Mutex::new(HashMap::new()),
+        save_host: config.save_host,
     });
     analysis_service::listen(&state, events);
     daily_service::timer(Arc::downgrade(&state));
@@ -417,11 +429,12 @@ async fn static_file(State(state): State<Shared>, uri: Uri) -> Result<Response, 
     Ok(([(header::CONTENT_TYPE, mime.to_string())], bytes).into_response())
 }
 
-async fn app_info() -> Json<Value> {
+async fn app_info(State(state): State<Shared>) -> Json<Value> {
     Json(json!({
         "version":env!("CARGO_PKG_VERSION"), "runtime":"tauri",
         "platform":std::env::consts::OS, "arch":crate::updates::arch(),
-        "can_open_data_dir":cfg!(desktop)
+        "can_open_data_dir":cfg!(desktop),
+        "can_pick_save_path":state.save_host.is_some()
     }))
 }
 

@@ -563,12 +563,13 @@ pub(super) async fn export(
     .map_err(|_| INTERNAL)?
     .map(Json)
 }
-pub(super) async fn download(
-    State(s): State<Shared>,
-    Path((id, aid)): Path<(String, String)>,
-) -> Result<Response, ApiError> {
+pub(super) async fn resolve_download(
+    s: Shared,
+    id: String,
+    aid: String,
+) -> Result<(disk::File, String), ApiError> {
     let root = s.data_directory.clone();
-    let (file, name) = read_account(s, move |db, o| {
+    read_account(s, move |db, o| {
         db.get(o, Kind::Course, &id)?.ok_or(MISSING)?;
         let meta = db
             .get(o, Kind::Meta, &format!("pack_artifact:{aid}"))?
@@ -580,7 +581,13 @@ pub(super) async fn download(
         let path = file_service::pack_path(&root, o, &id, &aid, name)?;
         Ok((file_service::open(&path)?, name.to_owned()))
     })
-    .await?;
+    .await
+}
+pub(super) async fn download(
+    State(s): State<Shared>,
+    Path((id, aid)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let (file, name) = resolve_download(s, id, aid).await?;
     file_service::send(file, &name)
 }
 

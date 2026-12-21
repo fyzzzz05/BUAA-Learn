@@ -4,6 +4,7 @@ export interface AppInfo {
   platform: string
   arch: string
   can_open_data_dir: boolean
+  can_pick_save_path?: boolean
 }
 
 export interface AppUpdate {

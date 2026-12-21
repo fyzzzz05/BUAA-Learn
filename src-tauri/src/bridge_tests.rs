@@ -1351,7 +1351,7 @@ async fn app_routes_require_local_auth_and_writes_require_local_header() {
     assert_eq!(
         info,
         json!({"version":env!("CARGO_PKG_VERSION"),"runtime":"tauri",
-            "platform":std::env::consts::OS,"arch":crate::updates::arch(),"can_open_data_dir":cfg!(desktop)})
+            "platform":std::env::consts::OS,"arch":crate::updates::arch(),"can_open_data_dir":cfg!(desktop),"can_pick_save_path":false})
     );
 }
 
@@ -3018,4 +3018,151 @@ async fn polling_keeps_every_active_job_and_bounds_history_per_owner() {
         .iter()
         .all(|j| j["id"].as_str().unwrap().starts_with("a-")));
     assert_eq!(response["jobs"], s.get("/api/state").await["jobs"]);
+}
+
+#[derive(Default)]
+struct MockSaveHost {
+    next_path: Mutex<Option<PathBuf>>,
+    seen_names: Mutex<Vec<String>>,
+    seen_dirs: Mutex<Vec<Option<PathBuf>>>,
+}
+
+impl SaveFileHost for MockSaveHost {
+    fn pick_save_path(
+        &self,
+        suggested_name: &str,
+        initial_dir: Option<&std::path::Path>,
+    ) -> Result<Option<PathBuf>, String> {
+        self.seen_names.lock().unwrap().push(suggested_name.into());
+        self.seen_dirs
+            .lock()
+            .unwrap()
+            .push(initial_dir.map(std::path::Path::to_path_buf));
+        Ok(self.next_path.lock().unwrap().take())
+    }
+}
+
+#[tokio::test]
+async fn save_file_endpoint_picks_destination_remembers_dir_and_handles_cancel() {
+    let dir = TempDir::new().unwrap();
+    let mut store = Store::open(&dir.path().join("buaa.sqlite3")).unwrap();
+    store
+        .set_setting("profile", &json!({"owner":"a","name":"测试同学"}))
+        .unwrap();
+    store
+        .put(
+            "a",
+            Kind::Course,
+            "c",
+            &json!({"id":"c","name":"软件工程","semester":"s"}),
+        )
+        .unwrap();
+    store
+        .put(
+            "a",
+            Kind::Lesson,
+            "1",
+            &json!({"id":"1","course_id":"c","title":"第一讲","date":"2026-05-01","has_recording":true}),
+        )
+        .unwrap();
+    store
+        .put(
+            "a",
+            Kind::Material,
+            "1",
+            &json!({
+                "id": "1",
+                "course_id": "c",
+                "segments": [{"id":"s1","start":0.0,"end":5.0,"text":"本周作业周五前提交"}]
+            }),
+        )
+        .unwrap();
+
+    let save_host = Arc::new(MockSaveHost::default());
+    let mut config = BridgeConfig::new(dir.path().to_owned());
+    config.save_host = Some(save_host.clone());
+    let auth = AuthManager::restore_from_store(
+        store,
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(MockHost::default()),
+        Arc::new(|| Ok(Box::new(Recording::default()))),
+    );
+    let handle = start_bridge(config, auth).await.unwrap();
+    let client = Client::builder().no_proxy().build().unwrap();
+    let cookie = format!("{SESSION}={}", handle.session_token);
+    let url = |p: &str| format!("http://{}{p}", handle.addr);
+
+    let info: Value = client
+        .get(url("/api/app/info"))
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(info["can_pick_save_path"], true);
+
+    let export_dir = TempDir::new().unwrap();
+    let target_file = export_dir.path().join("custom-transcript.txt");
+    *save_host.next_path.lock().unwrap() = Some(target_file.clone());
+
+    let res = client
+        .post(url("/api/files/save"))
+        .header(header::COOKIE, &cookie)
+        .header("X-BUAA-Local", "1")
+        .json(&json!({"source": "/api/lessons/1/transcript.txt"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["saved"], true);
+    assert_eq!(body["cancelled"], false);
+    assert_eq!(body["filename"], "custom-transcript.txt");
+    let written = std::fs::read_to_string(&target_file).unwrap();
+    assert!(written.contains("本周作业周五前提交"));
+
+    // Second call with cancelled dialog remembers previous directory and returns cancelled=true
+    let res = client
+        .post(url("/api/files/save"))
+        .header(header::COOKIE, &cookie)
+        .header("X-BUAA-Local", "1")
+        .json(&json!({"source": "/api/lessons/1/transcript.txt"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let cancelled: Value = res.json().await.unwrap();
+    assert_eq!(cancelled["saved"], false);
+    assert_eq!(cancelled["cancelled"], true);
+    let seen_dirs = save_host.seen_dirs.lock().unwrap().clone();
+    assert_eq!(seen_dirs.len(), 2);
+    assert_eq!(seen_dirs[0], None);
+    assert_eq!(seen_dirs[1].as_deref(), Some(export_dir.path()));
+
+    // Disallowed source path is rejected
+    let bad = client
+        .post(url("/api/files/save"))
+        .header(header::COOKIE, &cookie)
+        .header("X-BUAA-Local", "1")
+        .json(&json!({"source": "/etc/passwd"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 404);
+}
+
+#[tokio::test]
+async fn save_file_endpoint_returns_501_when_host_unavailable() {
+    let s = Server::start(true).await;
+    let info = s.get("/api/app/info").await;
+    assert_eq!(info["can_pick_save_path"], false);
+    s.write_json(
+        Method::POST,
+        "/api/files/save",
+        json!({"source": "/api/lessons/1/transcript.txt"}),
+        501,
+    )
+    .await;
 }
