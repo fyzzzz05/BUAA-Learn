@@ -164,14 +164,14 @@ impl SyncService {
                 let (range_start, range_end) =
                     if let Some((cal_start, cal_weeks)) = crate::bridge::teaching_calendar(&term) {
                         let start = chrono::NaiveDate::parse_from_str(cal_start, "%Y-%m-%d")
-                            .unwrap_or(today - chrono::Duration::weeks(16));
+                            .unwrap_or(today - chrono::Duration::weeks(22));
                         let end = start + chrono::Duration::weeks(cal_weeks + 2)
                             - chrono::Duration::days(1);
                         (start, end)
                     } else {
                         (
-                            today - chrono::Duration::weeks(16),
-                            today + chrono::Duration::weeks(20),
+                            today - chrono::Duration::weeks(22),
+                            today + chrono::Duration::weeks(22),
                         )
                     };
                 // Fetch in 28-day windows to avoid SPOC queryRlData range or row truncation.
