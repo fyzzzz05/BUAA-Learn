@@ -11,7 +11,6 @@ pub enum FetchReason {
 pub(crate) struct MaterialEvent {
     pub owner: String,
     pub lesson: String,
-    pub reason: FetchReason,
 }
 #[derive(Clone)]
 pub(super) struct MaterialService {
@@ -73,7 +72,6 @@ impl MaterialService {
             let _ = sender.send(MaterialEvent {
                 owner: o.to_owned(),
                 lesson: id,
-                reason,
             });
         }
         Ok(())

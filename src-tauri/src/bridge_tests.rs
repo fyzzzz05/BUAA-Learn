@@ -1378,7 +1378,7 @@ async fn account_state_and_lesson_materials_round_trip() {
     let course = s.get("/api/courses/c").await;
     assert_eq!(course["course"]["name"], "课程");
     assert_eq!(course["automation"], Value::Null);
-    assert_eq!(course["lessons"][0]["brief"], "笔记");
+    assert_eq!(course["lessons"][0]["brief"], "概览");
     assert_eq!(course["lessons"][1]["brief"], "概览");
     assert_eq!(
         course["lessons"][1]["keywords"],
@@ -1459,8 +1459,7 @@ async fn csrf_rejections_and_valid_writes_persist() {
             .header("X-BUAA-Local", "1")
             .json(&json!({"enabled":enabled,"auto_analyze":true,"interval_minutes":120}))
     };
-    assert_eq!(put(false).send().await.unwrap().status(), 400);
-    assert_eq!(s.get("/api/state").await["automations"], json!([]));
+    assert_eq!(put(false).send().await.unwrap().status(), 200);
     assert_eq!(put(true).send().await.unwrap().status(), 200);
     assert_eq!(s.get("/api/courses/c").await["automation"]["enabled"], true);
     let persisted = Store::open(&s.dir.path().join("test.sqlite3")).unwrap();
@@ -1470,7 +1469,7 @@ async fn csrf_rejections_and_valid_writes_persist() {
     );
     assert_eq!(
         persisted.get("a", Kind::Automation, "c").unwrap().unwrap()["auto_analyze"],
-        true
+        false
     );
 }
 
@@ -2784,30 +2783,6 @@ async fn due_and_backfill() {
     );
 }
 
-async fn note_model(s: &Server) -> tokio::task::JoinHandle<()> {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let app = Router::new().route("/v1/chat/completions", post(|Json(body): Json<Value>| async move {
-            assert_eq!(body["model"], "test-notes");
-            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-            let content = if body["messages"][0]["content"].as_str().unwrap().contains("notice_indices"){
-                json!({"notice_indices":[0],"review_suggestions":[]})
-            }else{json!({"summary":"复习","topics":[{"title":"今天","summary":"复习","start_id":"s0"}],
-                "covered_until_id":"s0","assignments":[{"text":"复习课堂内容","evidence_ids":["s0"]}],
-                "notices":[{"text":"注意事项","evidence_ids":["s0"]}]})};
-            Json(json!({"choices":[{"message":{"content":content.to_string()}}]}))
-        }));
-    let mock = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    s.write_json(
-        Method::PUT,
-        "/api/model",
-        json!({"base_url":url,"model":"test-notes"}),
-        200,
-    )
-    .await;
-    mock
-}
-
 #[tokio::test]
 async fn library_is_account_scoped_and_recovers_missing_files() {
     let s = Server::start(true).await;
@@ -2930,70 +2905,38 @@ async fn native_lesson_downloads_and_diagnostics() {
 }
 
 #[tokio::test]
-async fn native_lesson_analysis_reuses_jobs_and_keeps_clue_tasks() {
+async fn timeline_analysis_route_removed_and_legacy_data_stays_readable() {
     let s = Server::start(true).await;
-    let path = "/api/lessons/1/analyze";
-    s.post(path, 400).await;
-    let model = note_model(&s).await;
-    s.auth.db.lock().unwrap().put("a",Kind::Task,"clue-task",&json!({"id":"clue-task","lesson_id":"1","source_clue_id":"clue","text":"保留","done":true})).unwrap();
-    let j = s.post(path, 202).await;
-    assert_eq!(s.post(path, 202).await["id"], j["id"]);
-    let state = s.settle().await;
-    assert_eq!(state["jobs"][0]["status"], "completed", "{}", state["jobs"]);
-    assert!(rows(&state["tasks"])
-        .iter()
-        .any(|t| t["id"] == "clue-task" && t["done"] == true));
-    assert!(rows(&state["tasks"])
-        .iter()
-        .any(|t| t["text"] == "复习课堂内容"));
-    assert!(rows(&state["notices"])
-        .iter()
-        .any(|n| n["text"] == "注意事项"));
-    let detail = s.get("/api/lessons/1").await;
-    assert_eq!(detail["analysis"]["sections"][0]["title"], "今天");
-    assert_eq!(detail["analysis"]["digest"], detail["materials"]["digest"]);
-    assert_eq!(s.get("/api/jobs").await["jobs"], state["jobs"]);
-    model.abort();
-    s.job(path, "failed").await;
-    assert_eq!(
-        s.get("/api/lessons/1").await["analysis"],
-        detail["analysis"]
-    );
-}
+    let resp = s
+        .request(Method::POST, "/api/lessons/1/analyze")
+        .header("X-BUAA-Local", "1")
+        .send()
+        .await
+        .unwrap();
+    assert!(matches!(resp.status().as_u16(), 404 | 405));
 
-#[tokio::test]
-async fn native_lesson_automation_only_runs_for_opted_in_batch() {
-    let s = Server::start(false).await;
-    s.connect("abc").await;
-    let model = note_model(&s).await;
-    s.write_json(
-        Method::PUT,
-        "/api/courses/c/automation",
-        json!({"enabled":true,"auto_analyze":true}),
-        200,
-    )
-    .await;
-    s.write_json(
-        Method::POST,
-        "/api/automations/backfill",
-        json!({"course_ids":["c"]}),
-        200,
-    )
-    .await;
-    for _ in 0..100 {
-        if rows(&s.get("/api/state").await["jobs"])
-            .iter()
-            .any(|j| j["kind"] == "analyze" && j["status"] == "completed")
-        {
-            model.abort();
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    // Lesson 2 has legacy analysis data; catalogue brief uses platform summary only,
+    // while legacy analysis fields remain readable without errors.
+    let detail = s.get("/api/lessons/2").await;
+    assert_eq!(detail["lesson"]["brief"], "概览");
+    assert!(rows(&detail["analysis"]["sections"])
+        .iter()
+        .any(|sec| sec["title"] == "笔记"));
+
+    // Lesson without platform summary leaves brief empty rather than falling back to legacy analysis.
+    {
+        let mut db = s.auth.db.lock().unwrap();
+        db.put(
+            "a",
+            Kind::Material,
+            "2",
+            &json!({"id":"2","course_id":"c","segments":[{"id":"s0","start":0.0,"end":1.0,"text":"课堂内容"}]}),
+        )
+        .unwrap();
     }
-    panic!(
-        "missing analysis after fetching new materials: {}",
-        s.get("/api/jobs").await
-    );
+    let updated = s.get("/api/lessons/2").await;
+    assert!(updated["lesson"].get("brief").is_none());
+    assert_eq!(updated["lesson"]["has_platform_summary"], false);
 }
 
 #[tokio::test]

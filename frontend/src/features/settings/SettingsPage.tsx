@@ -309,7 +309,7 @@ export function SettingsPage() {
 
             <div className="wb-alert wb-alert-amber">
               <AlertTriangle size={15} aria-hidden="true" />
-              <span>生成笔记或提问时，课堂文本会发送到上述模型服务，调用费用由对应服务商计费；API Key 仅保存在本机。</span>
+              <span>使用 AI 线索精修或学习助手提问时，课堂文本会发送到上述模型服务，调用费用由对应服务商计费；API Key 仅保存在本机。</span>
             </div>
 
             <div className="wb-form-actions">

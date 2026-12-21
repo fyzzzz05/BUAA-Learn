@@ -103,8 +103,8 @@ pub(super) async fn task(
 #[derive(Deserialize)]
 pub(super) struct AutomationInput {
     enabled: bool,
-    #[serde(default)]
-    auto_analyze: bool,
+    #[serde(default, rename = "auto_analyze")]
+    _auto_analyze: bool,
     interval_minutes: Option<u32>,
 }
 
@@ -115,12 +115,6 @@ pub(super) async fn automation_rule(
 ) -> ApiResult {
     account(state, move |store, owner| {
         let Json(input) = input?;
-        if !input.enabled && input.auto_analyze {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "开启自动笔记前请先开启自动获取",
-            ));
-        }
         if input.interval_minutes.unwrap_or(120) != 120 {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
@@ -135,7 +129,7 @@ pub(super) async fn automation_rule(
         let now = Utc::now();
         rule["course_id"] = json!(id);
         rule["enabled"] = json!(input.enabled);
-        rule["auto_analyze"] = json!(input.auto_analyze);
+        rule["auto_analyze"] = json!(false);
         rule["updated_at"] = json!(now);
         let timetable = daily_service::schedule(store, owner)?
             .into_iter()

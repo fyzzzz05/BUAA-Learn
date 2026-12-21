@@ -5,7 +5,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   BookOpen,
-  ChevronRight,
   Clock,
   Download,
   FileText,
@@ -16,7 +15,6 @@ import {
   PanelLeftOpen,
   Play,
   RefreshCw,
-  Sparkles,
   Timer,
   X,
 } from 'lucide-react'
@@ -26,7 +24,6 @@ import {assistantHref, courseHref} from '@/app/router'
 import type {
   TimetableData,
   LessonSummary,
-  TimelineSection,
   TranscriptSegment,
 } from '@/app/types'
 import {formatClock, formatShortDate} from '@/shared/lib/format'
@@ -55,7 +52,6 @@ interface SourceInspectorState {
 }
 
 function lessonStatusBadge(item: LessonSummary) {
-  if (item.analysis_at || item.has_analysis) return <StatusBadge tone="green">笔记已生成</StatusBadge>
   if (item.has_platform_summary) return <StatusBadge tone="amber">智学摘要</StatusBadge>
   if (item.materials_at || item.has_materials) return <StatusBadge tone="blue">材料已就绪</StatusBadge>
   if (item.has_recording) return <StatusBadge tone="blue">回放可用</StatusBadge>
@@ -125,7 +121,6 @@ export function LessonWorkspacePage({
   const [locateRequest, setLocateRequest] = useState(0)
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<LessonTab>('timeline')
-  const [timelineSource, setTimelineSource] = useState<'local' | 'platform'>('local')
   const [inspector, setInspector] = useState<SourceInspectorState | null>(null)
   const [lightboxSlide, setLightboxSlide] = useState<{url: string; title: string} | null>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -255,17 +250,13 @@ export function LessonWorkspacePage({
   }, [allSegments, analysis?.evidence])
 
   const slides = useMemo(() => materials?.slides ?? [], [materials?.slides])
-  const sections = analysis?.sections ?? []
   const platformChapters = materials?.platform_chapters ?? []
   const platformSummary = materials?.platform_summary
-  const hasLocalTimeline = Boolean(analysis?.timeline_version && sections.length > 0)
-  const hasPlatformBrief = Boolean(platformChapters.length > 0 || platformSummary)
-  const effectiveSource: 'local' | 'platform' =
-    hasLocalTimeline && (timelineSource === 'local' || !hasPlatformBrief)
-      ? 'local'
-      : hasPlatformBrief
-        ? 'platform'
-        : 'local'
+  const hasPlatformBrief = Boolean(
+    platformChapters.length > 0 ||
+      platformSummary?.overview?.trim() ||
+      (platformSummary?.keywords && platformSummary.keywords.length > 0),
+  )
   const {assignments, notices} = useMemo(() => lessonFindings(lessonData), [lessonData])
   const pdfJob = state?.jobs.find(j => j.target === lessonId && j.kind === 'slides-pdf')
   const exportingPdf = pdfJob?.status === 'running' || pdfJob?.status === 'queued'
@@ -278,16 +269,13 @@ export function LessonWorkspacePage({
         (j.status === 'queued' || j.status === 'running'),
     ),
   )
-  function openSectionSource(sec: TimelineSection) {
+  function openSectionSource(sec: {title: string; start: number; end: number}) {
     const inRange = allSegments.filter(s => s.start >= sec.start - 1 && s.end <= sec.end + 1)
-    const fallback = inRange.length
-      ? inRange
-      : allSegments.filter(s => s.id === sec.start_id || s.id === sec.end_id)
     setInspector({
       title: sec.title,
       rangeLabel: `${formatClock(sec.start)}–${formatClock(sec.end)}`,
-      segments: fallback,
-      highlightIds: new Set(fallback.slice(0, 2).map(s => s.id)),
+      segments: inRange,
+      highlightIds: new Set(inRange.slice(0, 2).map(s => s.id)),
       startTime: sec.start,
     })
   }
@@ -491,7 +479,7 @@ export function LessonWorkspacePage({
                 </div>
 
                 <div className="wb-stage-primary-actions">
-                  {allSegments.length === 0 ? (
+                  {allSegments.length === 0 && (
                     <button
                       type="button"
                       className="wb-btn wb-btn-primary"
@@ -505,21 +493,6 @@ export function LessonWorkspacePage({
                     >
                       <Download size={14} aria-hidden="true" />
                       <span>{busyLesson ? '获取中…' : '获取材料'}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="wb-btn wb-btn-primary"
-                      disabled={!state?.model.ready || busyLesson}
-                      onClick={() =>
-                        void enqueueAction(
-                          lessonPath(lesson.id, 'analyze'),
-                          '正在生成课堂时间轴笔记…',
-                        )
-                      }
-                    >
-                      <Sparkles size={14} aria-hidden="true" />
-                      <span>{busyLesson ? '整理中…' : analysis?.timeline_version ? '重新整理笔记' : '生成时间轴笔记'}</span>
                     </button>
                   )}
 
@@ -543,8 +516,8 @@ export function LessonWorkspacePage({
                   options={[
                     {
                       value: 'timeline',
-                      label: hasLocalTimeline ? '课堂时间轴' : hasPlatformBrief ? '智学课堂速览' : '课堂时间轴',
-                      count: (hasLocalTimeline ? sections.length : platformChapters.length) || undefined,
+                      label: '智学课堂速览',
+                      count: platformChapters.length || undefined,
                     },
                     ...(activeVideoUrl ? [{value: 'video' as const, label: '回放视频'}] : []),
                     {value: 'transcript', label: '原始字幕', count: allSegments.length || undefined},
@@ -570,18 +543,6 @@ export function LessonWorkspacePage({
                       <span>TXT</span>
                     </FileLink>
                   )}
-                  {analysis && (
-                    <FileLink
-                      className="wb-btn wb-btn-ghost wb-btn-xs"
-                      href={lessonFile(lesson.id, 'export')}
-                      filename={(lesson.title || lesson.id) + "-学习笔记.md"}
-                      mime="text/markdown"
-                      title={lesson.course_name + ' · ' + lesson.title}
-                    >
-                      <Download size={13} aria-hidden="true" />
-                      <span>Markdown</span>
-                    </FileLink>
-                  )}
                   {state?.auth.logged_in && lesson.has_recording && allSegments.length > 0 && (
                     <button
                       type="button"
@@ -603,35 +564,9 @@ export function LessonWorkspacePage({
             </header>
 
             <div className={`wb-stage-scroll ${showTranscript ? 'is-transcript-mode' : ''}`}>
-              {/* Tab 1: Lecture Timeline (supports both Local AI Timeline & Zhixue BUAA Smart Brief) */}
+              {/* Tab 1: Zhixue BUAA Smart Brief */}
               {activeTab === 'timeline' && (
                 <div className="wb-timeline-pane">
-                  {hasLocalTimeline && hasPlatformBrief && (
-                    <div className="wb-source-switch-bar">
-                      <span className="wb-source-switch-label">
-                        {effectiveSource === 'local'
-                          ? '来源：本地精编时间轴'
-                          : '来源：智学北航摘要（零模型费用）'}
-                      </span>
-                      <div className="wb-source-switch-pills" role="group" aria-label="切换时间轴来源">
-                        <button
-                          type="button"
-                          className={`wb-btn wb-btn-xs ${effectiveSource === 'local' ? 'wb-btn-primary' : 'wb-btn-ghost'}`}
-                          onClick={() => setTimelineSource('local')}
-                        >
-                          本地时间轴
-                        </button>
-                        <button
-                          type="button"
-                          className={`wb-btn wb-btn-xs ${effectiveSource === 'platform' ? 'wb-btn-primary' : 'wb-btn-ghost'}`}
-                          onClick={() => setTimelineSource('platform')}
-                        >
-                          智学北航摘要
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
                   {platformSummary?.keywords && platformSummary.keywords.length > 0 && (
                     <div className="wb-keywords-bar" aria-label="本讲关键词">
                       <span className="wb-keywords-title">关键词</span>
@@ -643,7 +578,7 @@ export function LessonWorkspacePage({
                     </div>
                   )}
 
-                  {effectiveSource === 'platform' && hasPlatformBrief ? (
+                  {hasPlatformBrief ? (
                     <div className="wb-platform-brief">
                       {platformSummary?.overview && (
                         <div className="wb-platform-banner">
@@ -676,9 +611,7 @@ export function LessonWorkspacePage({
                                         className={`wb-cite-pill ${isInspecting ? 'is-active' : ''}`}
                                         onClick={() =>
                                           openSectionSource({
-                                            kind: 'chapter',
                                             title: ch.title,
-                                            summary: ch.summary,
                                             start: ch.start,
                                             end: ch.end,
                                           })
@@ -697,200 +630,12 @@ export function LessonWorkspacePage({
                         </ol>
                       )}
                     </div>
-                  ) : !hasLocalTimeline && busyLesson && !allSegments.length ? (
+                  ) : busyLesson && !materials ? (
                     <div className="wb-skeleton-stack" role="status" aria-label="正在获取本节课堂材料">
                       <SkeletonBlock className="h-32 w-full" />
                       <SkeletonBlock className="h-32 w-full" />
                     </div>
-                  ) : !hasLocalTimeline ? (
-                    <EmptyState
-                      icon={<Sparkles size={26} />}
-                      title={allSegments.length ? '尚未生成课堂时间轴' : '先获取本节回放材料'}
-                      description={
-                        !state?.model.ready && allSegments.length > 0
-                          ? '前往「模型与设置」配置学习模型后，即可按讲授顺序整理课堂时间轴。'
-                          : allSegments.length > 0
-                            ? '生成笔记时会向你配置的模型服务发送课堂文本，可能产生调用费用。'
-                            : '获取课堂材料后，若有智学北航课堂摘要将自动直出，无需消耗模型额度。'
-                      }
-                      action={
-                        allSegments.length > 0 ? (
-                          state?.model.ready ? (
-                            <button
-                              type="button"
-                              className="wb-btn wb-btn-primary"
-                              disabled={busyLesson}
-                              onClick={() =>
-                                void enqueueAction(
-                                  lessonPath(lesson.id, 'analyze'),
-                                  '正在生成课堂时间轴笔记…',
-                                )
-                              }
-                            >
-                              <Sparkles size={14} aria-hidden="true" />
-                              <span>生成时间轴笔记</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="wb-btn wb-btn-primary"
-                              onClick={() => onNavigate('#/settings')}
-                            >
-                              前往模型与设置
-                            </button>
-                          )
-                        ) : (
-                          <button
-                            type="button"
-                            className="wb-btn wb-btn-primary"
-                            disabled={!state?.auth.logged_in || !lesson.has_recording || busyLesson}
-                            onClick={() =>
-                              void enqueueAction(
-                                lessonPath(lesson.id, 'materials'),
-                                '正在获取课堂材料…',
-                              )
-                            }
-                          >
-                            <Download size={14} aria-hidden="true" />
-                            <span>获取材料</span>
-                          </button>
-                        )
-                      }
-                    />
-                  ) : (
-                    <>
-                      {analysis?.timeline_status === 'partial' && (
-                        <div className="wb-alert wb-alert-amber">
-                          <AlertTriangle size={15} aria-hidden="true" />
-                          <span>部分时间段尚未整理完成，可结合原始字幕或回放核对。</span>
-                        </div>
-                      )}
-                      <ol className="wb-tl-feed">
-                      {sections.map((sec, idx) => {
-                        const isGap = sec.kind === 'gap'
-                        const isInspecting =
-                          inspector?.rangeLabel === `${formatClock(sec.start)}–${formatClock(sec.end)}`
-                        const kpCount = sec.knowledge_points?.length ?? 0
-                        const hwCount = sec.assignments?.length ?? 0
-                        const noticeCount = sec.notices?.length ?? 0
-                        const hasExtras = kpCount + hwCount + noticeCount > 0
-
-                        return (
-                          <li
-                            key={`${sec.start}-${idx}`}
-                            className={`wb-tl-card ${isGap ? 'is-gap' : ''} ${isInspecting ? 'is-active' : ''}`}
-                          >
-                            <div className="wb-tl-rail" aria-hidden="true">
-                              <span className="wb-tl-dot" />
-                              {idx < sections.length - 1 && <span className="wb-tl-line" />}
-                            </div>
-
-                            <div className="wb-tl-body">
-                              <div className="wb-tl-top">
-                                <time className="wb-tl-range">
-                                  {formatClock(sec.start)}–{formatClock(sec.end)}
-                                </time>
-                                {!isGap && (
-                                  <button
-                                    type="button"
-                                    className={`wb-cite-pill ${isInspecting ? 'is-active' : ''}`}
-                                    onClick={() => openSectionSource(sec)}
-                                  >
-                                    查看原文
-                                  </button>
-                                )}
-                              </div>
-
-                              <h3>{sec.title}</h3>
-                              <p>{sec.summary}</p>
-
-                              {hasExtras && (
-                                <details className="wb-tl-details">
-                                  <summary>
-                                    <ChevronRight size={14} className="wb-tl-chevron" aria-hidden="true" />
-                                    <span>
-                                      知识点 {kpCount} · 作业 {hwCount} · 事项 {noticeCount}
-                                    </span>
-                                  </summary>
-                                  <div className="wb-tl-details-body">
-                                    {kpCount > 0 && (
-                                      <div className="wb-tl-sublist">
-                                        <h4>知识点</h4>
-                                        <ul>
-                                          {sec.knowledge_points!.map((item, i) => (
-                                            <li key={i}>
-                                              <span>{item.text}</span>
-                                              {item.evidence_ids?.length ? (
-                                                <button
-                                                  type="button"
-                                                  className="wb-amber-pill"
-                                                  onClick={() => openEvidenceSource(item.text, item.evidence_ids)}
-                                                >
-                                                  原话
-                                                </button>
-                                              ) : null}
-                                            </li>
-                                          ))}
-                                        </ul>
-                                      </div>
-                                    )}
-                                    {hwCount > 0 && (
-                                      <div className="wb-tl-sublist">
-                                        <h4>作业</h4>
-                                        <ul>
-                                          {sec.assignments!.map((item, i) => (
-                                            <li key={i}>
-                                              <span>
-                                                {item.text}
-                                                {item.deadline && (
-                                                  <em className="wb-deadline-tag">截止：{item.deadline}</em>
-                                                )}
-                                              </span>
-                                              {item.evidence_ids?.length ? (
-                                                <button
-                                                  type="button"
-                                                  className="wb-amber-pill"
-                                                  onClick={() => openEvidenceSource(item.text, item.evidence_ids)}
-                                                >
-                                                  原话
-                                                </button>
-                                              ) : null}
-                                            </li>
-                                          ))}
-                                        </ul>
-                                      </div>
-                                    )}
-                                    {noticeCount > 0 && (
-                                      <div className="wb-tl-sublist">
-                                        <h4>重要事项</h4>
-                                        <ul>
-                                          {sec.notices!.map((item, i) => (
-                                            <li key={i}>
-                                              <span>{item.text}</span>
-                                              {item.evidence_ids?.length ? (
-                                                <button
-                                                  type="button"
-                                                  className="wb-amber-pill"
-                                                  onClick={() => openEvidenceSource(item.text, item.evidence_ids)}
-                                                >
-                                                  原话
-                                                </button>
-                                              ) : null}
-                                            </li>
-                                          ))}
-                                        </ul>
-                                      </div>
-                                    )}
-                                  </div>
-                                </details>
-                              )}
-                            </div>
-                          </li>
-                        )
-                      })}
-                    </ol>
-                    </>
-                  )}
+                  ) : null}
                 </div>
               )}
 
