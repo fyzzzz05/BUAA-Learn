@@ -259,12 +259,32 @@ export interface SlidesPdfStatus {
   created_at?: string
 }
 
+export interface LessonClueStatus {
+  state:
+    | 'no_subtitles'
+    | 'refining'
+    | 'refine_failed'
+    | 'all_ignored'
+    | 'refined'
+    | 'refined_empty'
+    | 'unrefined'
+    | 'rule_empty'
+  model_ready: boolean
+  raw_candidate_count: number
+  ignored_count: number
+  refined: boolean
+  running: boolean
+  error?: string | null
+  refined_at?: string | null
+}
+
 export interface LessonDetailPayload {
   lesson: LessonSummary
   materials: LessonMaterials | null
   analysis: LessonAnalysis | null
   slides_pdf: SlidesPdfStatus | null
   clues?: ClueItem[] | null
+  clue_status?: LessonClueStatus | null
 }
 
 export interface AssistantScopeLesson {

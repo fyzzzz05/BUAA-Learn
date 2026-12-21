@@ -64,6 +64,7 @@ async fn subtitles(State(s): State<Shared>, Path(id): Path<String>) -> Result<Re
 
 async fn lesson(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
     let root = state.data_directory.clone();
+    let shared = state.clone();
     read_account(state, move |store, owner| {
         let mut lesson = store
             .get(owner, Kind::Lesson, &id)?
@@ -71,13 +72,25 @@ async fn lesson(State(state): State<Shared>, Path(id): Path<String>) -> ApiResul
             .ok_or(MISSING)?;
         let materials = store.get(owner, Kind::Material, &id)?.unwrap_or_default();
         let analysis = store.get(owner, Kind::Analysis, &id)?.unwrap_or_default();
-        let pdf = lesson_slides::current(store, &root, owner, &id, &materials)?
-            .map(|(meta, _)| json!({"slide_count":meta["slide_count"],"created_at":meta["created_at"]}));
-        let clues = clues_service::for_lesson(store, owner, &id);
+        let pdf = lesson_slides::current(store, &root, owner, &id, &materials)?.map(
+            |(meta, _)| json!({"slide_count":meta["slide_count"],"created_at":meta["created_at"]}),
+        );
+        let (clues, clue_status) = match clues_service::lesson_report(&shared, store, owner, &id) {
+            Ok((clues, status)) => (Some(clues), Some(status)),
+            Err(_) => (None, None),
+        };
         enrich(&mut lesson, &analysis, &materials);
-        Ok(json!({"lesson":lesson,"materials":materials,"analysis":analysis,"slides_pdf":pdf,"clues":clues.ok()}))
+        Ok(json!({
+            "lesson": lesson,
+            "materials": materials,
+            "analysis": analysis,
+            "slides_pdf": pdf,
+            "clues": clues,
+            "clue_status": clue_status
+        }))
     })
-    .await.map(Json)
+    .await
+    .map(Json)
 }
 
 fn text(v: &Value) -> &str {
