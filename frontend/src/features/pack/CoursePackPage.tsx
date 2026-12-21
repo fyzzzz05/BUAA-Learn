@@ -23,7 +23,7 @@ import type {
   PackFormat,
 } from '@/app/types'
 import {formatShortDate} from '@/shared/lib/format'
-import {shareOrDownloadUrl} from '@/shared/lib/shareFile'
+import {formatSavedMessage, saveOrDownloadFile} from '@/shared/lib/shareFile'
 import {Checkbox} from '@/shared/ui/checkbox'
 import {SearchSelect} from '@/shared/ui/search-select'
 import {
@@ -80,7 +80,7 @@ export function CoursePackPage({
   courseId?: string
   onNavigate: (href: string) => void
 }) {
-  const {state, loading, login, enqueueAction, notify, refresh} = useApp()
+  const {state, appInfo, loading, login, enqueueAction, notify, refresh} = useApp()
   const courses = state?.courses ?? []
 
   const selectedCourseId = useMemo(() => {
@@ -113,24 +113,35 @@ export function CoursePackPage({
   const handledRunIdRef = useRef<string | null>(null)
   const loadSeqRef = useRef(0)
 
+  const canPickSavePath = Boolean(appInfo?.can_pick_save_path)
+
   const triggerDownload = useCallback(
     async (url: string, filename: string, format: PackFormat, title: string) => {
-      const outcome = await shareOrDownloadUrl(
-        url,
-        filename,
-        MIME_BY_FORMAT[format] || 'application/octet-stream',
-        title,
-      )
-      if (outcome === 'fallback') {
-        const anchor = document.createElement('a')
-        anchor.href = url
-        anchor.download = filename
-        document.body.appendChild(anchor)
-        anchor.click()
-        anchor.remove()
+      try {
+        const outcome = await saveOrDownloadFile(
+          url,
+          filename,
+          MIME_BY_FORMAT[format] || 'application/octet-stream',
+          title,
+          canPickSavePath,
+        )
+        if (outcome.status === 'saved') {
+          notify(formatSavedMessage(outcome, filename), 'success')
+        } else if (outcome.status === 'fallback') {
+          const anchor = document.createElement('a')
+          anchor.href = url
+          anchor.download = filename
+          document.body.appendChild(anchor)
+          anchor.click()
+          anchor.remove()
+        }
+        return outcome.status
+      } catch (err) {
+        notify(err instanceof Error ? err.message : '保存资料包失败', 'danger')
+        return 'error' as const
       }
     },
-    [],
+    [canPickSavePath, notify],
   )
 
   const loadCoursePack = useCallback(async (id: string, silent = false) => {
@@ -193,13 +204,17 @@ export function CoursePackPage({
             notify(result.message || '自上次导出以来没有新增或变更课次', 'default')
           } else if (result?.download_url && result.filename) {
             const fmt: PackFormat = result.filename.endsWith('.pdf') ? 'pdf' : 'zip'
-            notify(`已导出 ${result.included_lessons} 讲（${result.filename}）`, 'success')
-            await triggerDownload(
+            const outcome = await triggerDownload(
               result.download_url,
               result.filename,
               fmt,
               selectedCourse?.name || 'BUAA Learn 资料包',
             )
+            if (outcome === 'fallback' || outcome === 'shared') {
+              notify(`已导出 ${result.included_lessons} 讲（${result.filename}）`, 'success')
+            } else if (outcome === 'cancelled') {
+              notify('已生成资料包，可随时点击「下载上次」选择保存位置', 'default')
+            }
           }
           await loadCoursePack(selectedCourseId, true)
         } else if (

@@ -14,6 +14,8 @@ use std::sync::Arc;
 use bridge::{BridgeConfig, StaticAssets};
 use buaa_core::store::Store;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(desktop)]
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
@@ -54,12 +56,14 @@ fn open_external_if_allowed(handle: &tauri::AppHandle, target: &Url) {
 pub fn run() {
     let context = app_context();
     let assets = bundled_assets(&context);
-    tauri::Builder::default()
-        .plugin(
-            tauri_plugin_opener::Builder::new()
-                .open_js_links_on_click(false)
-                .build(),
-        )
+    let builder = tauri::Builder::default().plugin(
+        tauri_plugin_opener::Builder::new()
+            .open_js_links_on_click(false)
+            .build(),
+    );
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_dialog::init());
+    builder
         .setup(move |app| {
             let data_directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_directory)?;
@@ -75,6 +79,10 @@ pub fn run() {
             let config = BridgeConfig {
                 data_directory: data_directory.canonicalize()?,
                 assets,
+                #[cfg(desktop)]
+                save_host: Some(Arc::new(NativeSaveHost(app.handle().clone()))),
+                #[cfg(not(desktop))]
+                save_host: None,
             };
             #[cfg(target_os = "windows")]
             let secrets = Arc::new(secrets::OsSecrets);
@@ -334,6 +342,41 @@ impl auth::LoginHost for NativeLogin {
     fn close_login(&self) {
         if let Ok(w) = self.window() {
             let _ = w.destroy();
+        }
+    }
+}
+
+#[cfg(desktop)]
+struct NativeSaveHost(tauri::AppHandle);
+
+#[cfg(desktop)]
+impl bridge::SaveFileHost for NativeSaveHost {
+    fn pick_save_path(
+        &self,
+        suggested_name: &str,
+        initial_dir: Option<&std::path::Path>,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        let mut dialog = self.0.dialog().file().set_file_name(suggested_name);
+        if let Some(dir) = initial_dir.filter(|d| d.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some((_, ext)) = suggested_name.rsplit_once('.') {
+            let label = match ext {
+                "zip" => "ZIP 压缩包",
+                "pdf" => "PDF 文档",
+                "txt" => "文本文件",
+                "md" => "Markdown 文档",
+                _ => "导出文件",
+            };
+            dialog = dialog.add_filter(label, &[ext]);
+        }
+        let picked = dialog.blocking_save_file();
+        match picked {
+            None => Ok(None),
+            Some(file_path) => file_path
+                .into_path()
+                .map(Some)
+                .map_err(|_| "无法解析所选导出路径".into()),
         }
     }
 }

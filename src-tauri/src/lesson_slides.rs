@@ -160,12 +160,12 @@ pub(super) async fn export(
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
-pub(super) async fn download(
-    State(s): State<Shared>,
-    Path(id): Path<String>,
-) -> Result<Response, ApiError> {
+pub(super) async fn resolve_download(
+    s: Shared,
+    id: String,
+) -> Result<(std::fs::File, String), ApiError> {
     let root = s.data_directory.clone();
-    let (file, name) = read_account(s, move |db, o| {
+    read_account(s, move |db, o| {
         let l = db.get(o, Kind::Lesson, &id)?.ok_or(MISSING)?;
         let m = db.get(o, Kind::Material, &id)?.ok_or(MISSING)?;
         let (_, path) = current(db, &root, o, &id, &m)?.ok_or(MISSING)?;
@@ -175,6 +175,13 @@ pub(super) async fn download(
         let name = file_service::slide_filename(&course, text(&l["title"]));
         Ok((file_service::open(&path)?, name))
     })
-    .await?;
+    .await
+}
+
+pub(super) async fn download(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let (file, name) = resolve_download(s, id).await?;
     file_service::send(file, &name)
 }

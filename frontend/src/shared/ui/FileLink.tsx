@@ -1,5 +1,6 @@
 import type {ReactNode} from 'react'
-import {shareOrDownloadUrl} from '@/shared/lib/shareFile'
+import {useApp} from '@/app/store'
+import {formatSavedMessage, saveOrDownloadFile} from '@/shared/lib/shareFile'
 
 export function FileLink({href, filename, mime, title, className, children, label}: {
   href: string
@@ -10,14 +11,25 @@ export function FileLink({href, filename, mime, title, className, children, labe
   children: ReactNode
   label?: string
 }) {
+  const {appInfo, notify} = useApp()
+  const canPickSavePath = Boolean(appInfo?.can_pick_save_path)
+
   return (
     <a className={className} href={href} download aria-label={label}
       onClick={event => {
-        if (window.innerWidth > 768) return
+        if (!canPickSavePath && window.innerWidth > 768) return
         event.preventDefault()
-        void shareOrDownloadUrl(href, filename, mime, title).then(result => {
-          if (result === 'fallback') window.location.assign(href)
-        })
+        void saveOrDownloadFile(href, filename, mime, title, canPickSavePath)
+          .then(result => {
+            if (result.status === 'saved') {
+              notify(formatSavedMessage(result, filename), 'success')
+            } else if (result.status === 'fallback') {
+              window.location.assign(href)
+            }
+          })
+          .catch(err => {
+            notify(err instanceof Error ? err.message : '导出文件失败', 'danger')
+          })
       }}>
       {children}
     </a>

@@ -169,7 +169,7 @@ fn render_notes(title: &str, a: &Value) -> Result<String, ApiError> {
 }
 
 #[derive(Clone, Copy)]
-enum Download {
+pub(super) enum Download {
     Transcript,
     Notes,
 }
@@ -179,7 +179,11 @@ async fn transcript(State(s): State<Shared>, Path(id): Path<String>) -> Result<R
 async fn notes(State(s): State<Shared>, Path(id): Path<String>) -> Result<Response, ApiError> {
     download(s, id, Download::Notes).await
 }
-async fn download(s: Shared, id: String, format: Download) -> Result<Response, ApiError> {
+pub(super) async fn resolve_download(
+    s: Shared,
+    id: String,
+    format: Download,
+) -> Result<(std::fs::File, String), ApiError> {
     let root = s.data_directory.clone();
     let Json((file, name)) = database(s, move |db, o, _| {
         if o.is_empty() {
@@ -207,5 +211,9 @@ async fn download(s: Shared, id: String, format: Download) -> Result<Response, A
         Ok((file, name))
     })
     .await?;
+    Ok((file, name))
+}
+async fn download(s: Shared, id: String, format: Download) -> Result<Response, ApiError> {
+    let (file, name) = resolve_download(s, id, format).await?;
     file_service::send(file, &name)
 }
