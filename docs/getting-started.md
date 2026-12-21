@@ -1,17 +1,17 @@
-# 快速上手指南（v0.4.1）
+# 快速上手指南（v0.4.2）
 
-[下载安装包（desktop-v0.4.1）](https://github.com/fyzzzz05/BUAA-Learn/releases) · [课堂学习指南](course-workspace.md)
+[下载安装包（desktop-v0.4.2）](https://github.com/fyzzzz05/BUAA-Learn/releases) · [课堂学习指南](course-workspace.md)
 
 ## 下载和安装
 
-在 [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases) 打开 `desktop-v0.4.1` 版本，在 **Assets** 中选择对应设备安装包：
+在 [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases) 打开 `desktop-v0.4.2` 版本，在 **Assets** 中选择对应设备安装包：
 
 | 平台 | 安装包 | 说明 |
 | --- | --- | --- |
-| Apple 芯片 Mac（M 系列） | `BUAA-Learn-0.4.1-mac-arm64.dmg` | 打开 `.dmg`，拖入「应用程序」 |
-| Intel 芯片 Mac | `BUAA-Learn-0.4.1-mac-x64.dmg` | 打开 `.dmg`，拖入「应用程序」 |
-| Windows 10 / 11 (x64) | `BUAA-Learn-0.4.1-win-x64.exe` | 运行安装向导完成安装 |
-| Android (arm64) | `BUAA-Learn-0.4.1-android-arm64.apk` | 在手机端允许安装未知来源应用后安装 |
+| Apple 芯片 Mac（M 系列） | `BUAA-Learn-0.4.2-mac-arm64.dmg` | 打开 `.dmg`，拖入「应用程序」 |
+| Intel 芯片 Mac | `BUAA-Learn-0.4.2-mac-x64.dmg` | 打开 `.dmg`，拖入「应用程序」 |
+| Windows 10 / 11 (x64) | `BUAA-Learn-0.4.2-win-x64.exe` | 运行安装向导完成安装 |
+| Android (arm64) | `BUAA-Learn-0.4.2-android-arm64.apk` | 在手机端允许安装未知来源应用后安装 |
 
 Mac 可从苹果菜单的「关于本机」查看芯片类型。从旧版 `v0.3.x` Electron 升级时，本机原有课堂材料、笔记与设置将保留在数据目录中。
 
@@ -40,7 +40,7 @@ Mac 可从苹果菜单的「关于本机」查看芯片类型。从旧版 `v0.3.
 
 ## 更新与本地数据
 
-- **应用更新**　桌面端可在「模型与设置 → 应用更新」检查并获取 `desktop-v0.4.1` 及后续新版本；Android 端提示新版本后可下载新版 `.apk` 覆盖安装。
+- **应用更新**　桌面端可在「模型与设置 → 应用更新」检查并获取 `desktop-v0.4.2` 及后续新版本；Android 端提示新版本后可下载新版 `.apk` 覆盖安装。
 - **本地数据目录**　所有课表缓存、课堂字幕、课件 PDF 导出与 API Key 均保留在设备本地应用目录中，不经过任何第三方中转服务器。
 
 | 遇到的问题 | 可以先检查 |
