@@ -9,6 +9,8 @@ The application code is MIT licensed. Bundled third-party assets retain their ow
 | Source Serif 4 variable fonts, regular and italic | google/fonts, ofl/sourceserif4 | `buaa_agent/static/fonts/source-serif-4-LICENSE` |
 | Lora variable font, Latin subset | `@fontsource-variable/lora` 5.3.0 | `buaa_agent/static/fonts/lora-LICENSE` |
 
+The Tauri bundle includes its own copies of the Lucide, Geist, Source Serif 4 and Arc UI licenses in [frontend/webview](frontend/webview).
+
 Chinese text uses the operating system's available sans/serif fonts. No proprietary font files are bundled.
 
 Visual composition is adapted from the [official DeepTutor overview screenshot](https://deeptutor.info/screenshots/OVERVIEW.png). DeepTutor's name, illustrated mascot and logo are not used as this application's identity. BUAA Learn is an independent, unofficial project; no affiliation or endorsement is implied. The reference screenshot and private QA captures are not distributed as runtime assets.

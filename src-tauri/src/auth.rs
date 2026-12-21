@@ -1,3 +1,5 @@
+#[path = "sync_service.rs"]
+mod sync_service;
 use crate::{
     cas_login::{CookieJar, Endpoints, PendingRecording},
     secrets::{SecretStore, StoredCredentials},
@@ -14,6 +16,12 @@ use std::{
     thread,
     time::Duration,
 };
+use sync_service::recover_interrupted_state;
+pub(crate) use sync_service::{batch_state, Batch, SyncService, Work};
+#[path = "material_service.rs"]
+mod material_service;
+use material_service::MaterialService;
+pub(crate) use material_service::{FetchReason, MaterialEvent};
 use url::Url;
 
 pub trait LoginHost: Send + Sync {
@@ -104,54 +112,10 @@ impl State {
         self.active.as_ref().is_some_and(|x| Arc::ptr_eq(x, a))
     }
 }
-#[derive(Default, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Batch {
-    pub scope: Option<String>,
-    pub lesson_ids: Vec<String>,
-    pub start_date: Option<chrono::NaiveDate>,
-    pub end_date: Option<chrono::NaiveDate>,
-    pub retry_failed_only: bool,
-}
-impl Batch {
-    pub fn valid(&self) -> bool {
-        match self.scope.as_deref().unwrap_or("all") {
-            "all" => true,
-            "selected" => !self.lesson_ids.is_empty(),
-            "date_range" => matches!((self.start_date,self.end_date),(Some(a),Some(b)) if a<=b),
-            _ => false,
-        }
-    }
-    fn matches(&self, l: &Value) -> bool {
-        match self.scope.as_deref() {
-            Some("daily") => field(l, "date")
-                .get(..10)
-                .and_then(|v| v.parse::<chrono::NaiveDate>().ok())
-                .is_none_or(|d| Some(d) >= self.start_date),
-            Some("selected") => self.lesson_ids.iter().any(|id| id == field(l, "lesson_id")),
-            Some("date_range") => field(l, "date")
-                .get(..10)
-                .and_then(|s| s.parse().ok())
-                .is_some_and(|d: chrono::NaiveDate| {
-                    self.start_date <= Some(d) && Some(d) <= self.end_date
-                }),
-            _ => true,
-        }
-    }
-}
-pub enum Work {
-    Timetable,
-    Batch(String, Batch, std::path::PathBuf, String),
-    Sync,
-    Course(String),
-    Materials(String),
-    OpenLesson(String),
-}
 pub struct AuthManager {
     state: Mutex<State>,
     pub db: Db,
     pub(crate) vault: crate::password::Vault,
-    pub(crate) material_events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>>,
     host: Arc<dyn LoginHost>,
     secrets: Arc<dyn SecretStore>,
     factory: Factory,
@@ -202,7 +166,6 @@ impl AuthManager {
             state: Mutex::new(state),
             db: Arc::new(Mutex::new(store)),
             vault: Default::default(),
-            material_events: Mutex::new(None),
             host,
             secrets,
             factory,
@@ -306,7 +269,7 @@ impl AuthManager {
         match self.verify(n, p) {
             Ok(()) => {
                 self.host.close_login();
-                let _ = self.enqueue(Work::Sync);
+                let _ = sync_service::initial_sync(self);
             }
             Err(msg) => {
                 if self.abort(n, msg) {
@@ -421,7 +384,7 @@ impl AuthManager {
         if close {
             self.host.close_login();
         }
-        self.enqueue(Work::Sync)?;
+        sync_service::initial_sync(self)?;
         Ok(())
     }
     fn commit_login(
@@ -508,116 +471,84 @@ impl AuthManager {
         let c: StoredCredentials = serde_json::from_value(s.credentials()).map_err(|_| STORAGE)?;
         self.secrets.save(owner, &c).map_err(|_| STORAGE)
     }
-    pub fn enqueue(self: &Arc<Self>, work: Work) -> Result<Value, &'static str> {
-        let active = {
-            let s = self.state.lock().unwrap();
-            let a = s.active.clone().ok_or(if s.message == EXPIRED {
-                EXPIRED
-            } else {
-                "请先登录北航统一身份认证"
-            })?;
-            if matches!(&work, Work::Batch(_,_,_,owner) if owner!=&a.owner) {
-                return Err("账户已切换，请重试");
-            }
-            let authorized = match &work {
-                Work::Sync | Work::Timetable | Work::Course(_) => true,
-                Work::Batch(..) => s.can_fetch_course(),
-                Work::Materials(_) | Work::OpenLesson(_) => s.recording,
-            };
-            if !authorized {
-                return Err(if s.message == RECORDING {
-                    RECORDING
-                } else {
-                    "录播授权未完成，请重新登录"
-                });
-            }
-            a
-        };
-        let id = crate::bridge::token();
-        let (kind, target) = match &work {
-            Work::Sync => ("sync", ""),
-            Work::Timetable => ("timetable-sync", ""),
-            Work::Batch(c, ..) => ("batch-fetch", c.as_str()),
-            Work::Course(c) => ("course-sync", c.as_str()),
-            Work::Materials(l) | Work::OpenLesson(l) => ("materials", l.as_str()),
-        };
-        let now = chrono::Utc::now();
-        let job = json!({"id":id,"created_at":now,"updated_at":now,"kind":kind,"target":target,"status":"queued","message":"等待同步"});
-        let mut db = self.db.lock().unwrap();
-        if matches!(kind, "course-sync" | "materials" | "batch-fetch") {
-            if let Some(job) = db
-                .list(&active.owner, Kind::Job)
-                .map_err(|_| "无法读取任务")?
-                .into_iter()
-                .find(|j| {
-                    j["target"] == target
-                        && j["kind"] == kind
-                        && matches!(field(j, "status"), "queued" | "running")
-                })
-            {
-                return if kind == "batch-fetch" {
-                    Err("课程正在获取中")
-                } else {
-                    Ok(job)
-                };
-            }
+    fn authorize_work(&self, work: &Work) -> Result<Arc<Active>, &'static str> {
+        let s = self.state.lock().unwrap();
+        let a = s.active.clone().ok_or(if s.message == EXPIRED {
+            EXPIRED
+        } else {
+            "请先登录北航统一身份认证"
+        })?;
+        if matches!(work, Work::Batch(_,_,_,owner) if owner!=&a.owner) {
+            return Err("账户已切换，请重试");
         }
-        db.put(&active.owner, Kind::Job, &id, &job)
-            .map_err(|_| "无法保存同步任务")?;
-        drop(db);
-        let this = self.clone();
-        let mut record = job.clone();
-        thread::spawn(move || {
-            let mut session = active.session.lock().unwrap();
-            record["status"] = "running".into();
-            record["message"] = "正在同步".into();
-            let _ = this
-                .db
-                .lock()
-                .unwrap()
-                .put(&active.owner, Kind::Job, &id, &record);
-            use crate::bridge::daily_service;
-            let daily = match &work {
-                Work::Batch(c, b, ..)
-                    if matches!(b.scope.as_deref(), Some("daily" | "backfill")) =>
-                {
-                    Some((
-                        c.clone(),
-                        daily_service::before(&this.db.lock().unwrap(), &active.owner, c),
-                    ))
-                }
-                _ => None,
-            };
-            let result = this.run(&active, &mut session, work);
-            if let Some((c, old)) = daily {
-                let _ = daily_service::completed(
-                    &mut this.db.lock().unwrap(),
-                    &active.owner,
-                    &c,
-                    old,
-                    matches!(result, Err(EXPIRED | RECORDING)),
-                );
-            }
-            let (status, msg) = match result {
-                Ok(()) => ("completed", "同步完成"),
-                Err(m) => ("failed", m),
-            };
-            record["updated_at"] = json!(chrono::Utc::now());
-            record["status"] = status.into();
-            record["message"] = msg.into();
-            let _ = this
-                .db
-                .lock()
-                .unwrap()
-                .put(&active.owner, Kind::Job, &id, &record);
-        });
-        Ok(job)
+        let authorized = match work {
+            Work::Sync | Work::Timetable | Work::Course(_) => true,
+            Work::Batch(..) => s.can_fetch_course(),
+            Work::Materials(..) => s.recording,
+        };
+        if !authorized {
+            return Err(if s.message == RECORDING {
+                RECORDING
+            } else {
+                "录播授权未完成，请重新登录"
+            });
+        }
+        Ok(a)
     }
-    fn run(&self, a: &Arc<Active>, session: &mut Session, work: Work) -> Result<(), &'static str> {
+    fn is_current(&self, active: &Arc<Active>) -> bool {
+        self.state.lock().unwrap().current(active)
+    }
+
+    fn recording_id(
+        &self,
+        a: &Arc<Active>,
+        s: &mut Session,
+        id: &str,
+        task_id: &str,
+    ) -> Result<String, Error> {
+        let sig = s.recording_signature(id, task_id)?;
+        self.checkpoint(a, s)?;
+        let entry = build_recording_entry_url(&sig).map_err(|_| Error::InvalidResponse)?;
+        // The first courses seen at sign-in may have no recording entry.
+        // Retry with the selected course without holding the state lock over I/O.
+        let resolved = if !s.credentials()["recording"].is_string() {
+            let mut pending = {
+                let mut state = self.state.lock().unwrap();
+                if !state.current(a) {
+                    return Err(Error::LoginRequired);
+                }
+                state.pending_recording.take().ok_or(Error::RecordingAuth)?
+            };
+            let grant = pending.authorize(entry.clone());
+            let mut state = self.state.lock().unwrap();
+            if !state.current(a) {
+                return Err(Error::LoginRequired);
+            }
+            let Some(grant) = grant else {
+                state.pending_recording = Some(pending);
+                return Err(Error::RecordingAuth);
+            };
+            s.set_recording_token(grant.token)?;
+            grant.course_id
+        } else {
+            None
+        };
+        Ok(match resolved {
+            Some(id) => id,
+            None => (self.factory)()?.recording_id(entry)?,
+        })
+    }
+
+    fn with_session(
+        &self,
+        a: &Arc<Active>,
+        session: &mut Session,
+        execute: impl FnOnce(&mut Session) -> Result<(), Error>,
+    ) -> Result<(), &'static str> {
         if !self.state.lock().unwrap().current(a) {
             return Err(EXPIRED);
         }
-        let result = self.sync(a, session, work);
+        let result = execute(session);
         let mut s = self.state.lock().unwrap();
         if !s.current(a) {
             return Err(EXPIRED);
@@ -681,559 +612,14 @@ impl AuthManager {
         self.persist_rotation(&mut state, a, session)
             .map_err(|_| Error::InvalidResponse)
     }
-    fn sync(&self, a: &Arc<Active>, s: &mut Session, w: Work) -> Result<(), Error> {
-        let o = &a.owner;
-        let invalid = |_| Error::InvalidResponse;
-        let now = chrono::Utc::now();
-        let opening_lesson = matches!(w, Work::OpenLesson(_));
-        let records = match w {
-            Work::Batch(id, b, root, _) => return self.batch(a, s, &id, b, root),
-            Work::Timetable => {
-                let term = s
-                    .semesters()?
-                    .into_iter()
-                    .next()
-                    .ok_or(Error::InvalidResponse)?;
-                self.checkpoint(a, s)?;
-                let today = (now + chrono::Duration::hours(8)).date_naive();
-                let rows = s.schedule(
-                    &(today - chrono::Duration::weeks(22)).to_string(),
-                    &(today + chrono::Duration::weeks(22)).to_string(),
-                )?;
-                vec![
-                    json!({"kind":"meta","id":"semester","body":{"id":term,"synced_at":now}}),
-                    json!({"kind":"meta","id":"semester_schedule","body":{"semester":term,"rows":rows,"synced_at":now}}),
-                ]
-            }
-            Work::Sync => {
-                let term = s
-                    .semesters()?
-                    .into_iter()
-                    .next()
-                    .ok_or(Error::InvalidResponse)?;
-                self.checkpoint(a, s)?;
-                let courses = s.courses(&term)?;
-                self.checkpoint(a, s)?;
-                let today = (now + chrono::Duration::hours(8)).date_naive();
-                let schedule = s.schedule(
-                    &(today - chrono::Duration::days(7)).to_string(),
-                    &(today + chrono::Duration::days(21)).to_string(),
-                )?;
-                let mut records = vec![
-                    json!({"kind":"meta","id":"semester","body":{"id":term,"synced_at":now}}),
-                    json!({"kind":"meta","id":"schedule","body":{"semester":term,"rows":schedule,"synced_at":now}}),
-                ];
-                records.extend(
-                    courses
-                        .into_iter()
-                        .map(|c| json!({"kind":"course","id":c.id,"body":c})),
-                );
-                records
-            }
-            Work::Course(id) => {
-                let c = self
-                    .db
-                    .lock()
-                    .unwrap()
-                    .get(o, Kind::Course, &id)
-                    .map_err(invalid)?
-                    .ok_or(Error::InvalidResponse)?;
-                let sig = s.recording_signature(&id, field(&c, "task_id"))?;
-                self.checkpoint(a, s)?;
-                let entry = build_recording_entry_url(&sig).map_err(|_| Error::InvalidResponse)?;
-                // The first courses seen at sign-in may have no recording entry.
-                // Retry with the selected course without holding the state lock over I/O.
-                let resolved = if !s.credentials()["recording"].is_string() {
-                    let mut pending = {
-                        let mut state = self.state.lock().unwrap();
-                        if !state.current(a) {
-                            return Err(Error::LoginRequired);
-                        }
-                        state.pending_recording.take().ok_or(Error::RecordingAuth)?
-                    };
-                    let grant = pending.authorize(entry.clone());
-                    let mut state = self.state.lock().unwrap();
-                    if !state.current(a) {
-                        return Err(Error::LoginRequired);
-                    }
-                    let Some(grant) = grant else {
-                        state.pending_recording = Some(pending);
-                        return Err(Error::RecordingAuth);
-                    };
-                    s.set_recording_token(grant.token)?;
-                    grant.course_id
-                } else {
-                    None
-                };
-                let rid = match resolved {
-                    Some(id) => id,
-                    None => (self.factory)()?.recording_id(entry)?,
-                };
-                let lessons = s.catalogue(&rid)?;
-                let mut records = vec![
-                    json!({"kind":"course","id":id,"body":{"recording_id":rid,"recording_count":lessons.iter().filter(|l|l.has_recording).count(),"lesson_count":lessons.len(),"synced_at":now}}),
-                ];
-                for l in lessons {
-                    let mut body = json!(l);
-                    body["course_id"] = json!(id);
-                    body["course_name"] = c["name"].clone();
-                    if l.recording_course_id.is_empty() {
-                        body["recording_course_id"] = json!(rid);
-                    }
-                    if let Some(t) =
-                        chrono::DateTime::from_timestamp(l.start_at, 0).filter(|_| l.start_at > 0)
-                    {
-                        body["date"] = json!(t
-                            .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap())
-                            .to_rfc3339())
-                    }
-                    records.push(json!({"kind":"lesson","id":l.id,"body":body}));
-                }
-                records
-            }
-            Work::Materials(id) | Work::OpenLesson(id) => {
-                if opening_lesson
-                    && self
-                        .db
-                        .lock()
-                        .unwrap()
-                        .get(o, Kind::Material, &id)
-                        .map_err(invalid)?
-                        .is_some()
-                {
-                    return Ok(());
-                }
-                let l = self
-                    .db
-                    .lock()
-                    .unwrap()
-                    .get(o, Kind::Lesson, &id)
-                    .map_err(invalid)?
-                    .ok_or(Error::InvalidResponse)?;
-                let rid = field(&l, "recording_course_id");
-                let course = field(&l, "course_id");
-                if l["has_recording"] != true || rid.is_empty() {
-                    return Err(Error::MissingMaterials);
-                }
-                let mut m = json!(s.materials_with_duration(
-                    rid,
-                    &id,
-                    l["duration_seconds"].as_f64().unwrap_or_default()
-                )?);
-                m["course_id"] = json!(course);
-                m["recording_course_id"] = json!(rid);
-                self.db
-                    .lock()
-                    .unwrap()
-                    .save_materials(o, course, &id, &m)
-                    .map_err(invalid)?;
-                // Selecting a lesson must never opt the student into model calls.
-                if opening_lesson {
-                    return Ok(());
-                }
-                // Batch workers use this same path. Never wait for a model or runtime here.
-                if let Ok(events) = self.material_events.lock() {
-                    if let Some(sender) = events.as_ref() {
-                        let _ = sender.send((o.to_owned(), id));
-                    }
-                }
-                return Ok(());
-            }
-        };
-        self.db
-            .lock()
-            .unwrap()
-            .merge_school_records(o, &records)
-            .map_err(invalid)
-    }
 }
-fn recover_interrupted_state(store: &mut Store, owner: &str) {
-    let now = json!(chrono::Utc::now());
-    if let Ok(jobs) = store.list(owner, Kind::Job) {
-        for mut job in jobs {
-            if matches!(field(&job, "status"), "running" | "queued") {
-                let id = field(&job, "id").to_owned();
-                if !id.is_empty() {
-                    job["status"] = "failed".into();
-                    job["message"] = "应用重启，上次任务已中断，可重新触发".into();
-                    job["updated_at"] = now.clone();
-                    let _ = store.put(owner, Kind::Job, &id, &job);
-                }
-            }
-        }
-    }
-    if let Ok(courses) = store.list(owner, Kind::Course) {
-        for course in courses {
-            let cid = field(&course, "id");
-            if cid.is_empty() {
-                continue;
-            }
-            let key = format!("batch_fetch:{cid}");
-            if let Ok(Some(prev)) = store.get(owner, Kind::Meta, &key) {
-                let has_fetching = prev["lessons"]
-                    .as_array()
-                    .is_some_and(|rows| rows.iter().any(|r| r["status"] == "fetching"));
-                if prev["status"] == "running" || has_fetching {
-                    if let Ok(mut current) = batch_state(store, owner, cid) {
-                        if let Some(items) = current["lessons"].as_array_mut() {
-                            for item in items.iter_mut() {
-                                if item["status"] == "fetching" {
-                                    item["status"] = "pending".into();
-                                }
-                            }
-                            let settled = snapshot(cid, items, false, &prev["error"], now.clone());
-                            let _ = store.put(owner, Kind::Meta, &key, &settled);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
 }
 
-fn inventory(l: &Value, m: &Value) -> Value {
-    let any = |key: &str| m[key].as_array().is_some_and(|v| !v.is_empty());
-    let transcript = any("segments");
-    let slides = any("slides");
-    let chapters = any("platform_chapters");
-    let summary = m["platform_summary"]
-        .as_object()
-        .is_some_and(|x| !x.is_empty());
-    let mut missing = vec![];
-    if !transcript {
-        missing.push("原文")
-    }
-    if !summary && !chapters {
-        missing.push("智学摘要或章节")
-    }
-    if !slides {
-        missing.push("课件")
-    }
-    let (status, msg) = if l["has_recording"] != true || field(l, "recording_course_id").is_empty()
-    {
-        ("no_recording", "暂无录播".into())
-    } else if missing.is_empty() {
-        ("ready", String::new())
-    } else if transcript || slides || summary || chapters {
-        ("partial", format!("暂无{}", missing.join("、")))
-    } else {
-        ("pending", String::new())
-    };
-    json!({"lesson_id":l["id"],"date":l["date"],"title":l["title"],"status":status,"message":msg,"has_transcript":transcript,"has_summary":summary,"has_chapters":chapters,"has_slides":slides})
-}
-fn snapshot(id: &str, items: &[Value], running: bool, error: &Value, updated: Value) -> Value {
-    let count = |status: &str| items.iter().filter(|l| l["status"] == status).count();
-    let pending = count("pending") + count("fetching");
-    let status = if running {
-        "running"
-    } else if !error.is_null() || count("partial") + count("failed") + pending > 0 {
-        "partial"
-    } else {
-        "completed"
-    };
-    json!({"course_id":id,"lessons":items,"total":items.len(),"status":status,"completed":count("ready"),"partial":count("partial"),"failed":count("failed"),"no_recording":count("no_recording"),"pending":pending,"error":error,"updated_at":updated})
-}
-pub fn batch_state(db: &Store, o: &str, id: &str) -> Result<Value, buaa_core::store::StoreError> {
-    let prev = db
-        .get(o, Kind::Meta, &format!("batch_fetch:{id}"))?
-        .unwrap_or_default();
-    let mut items = Vec::new();
-    for l in db
-        .list(o, Kind::Lesson)?
-        .into_iter()
-        .filter(|v| v["course_id"] == id)
-    {
-        let lid = field(&l, "id");
-        let m = db.get(o, Kind::Material, lid)?.unwrap_or_default();
-        let mut item = inventory(&l, &m);
-        if let Some(old) = prev["lessons"]
-            .as_array()
-            .and_then(|v| v.iter().find(|x| x["lesson_id"] == lid))
-        {
-            if item["status"] != "no_recording"
-                && (old["status"] == "fetching"
-                    || (old["status"] == "failed" && item["status"] != "ready")
-                    || (item["status"] == "pending"
-                        && matches!(field(old, "status"), "partial" | "no_recording")))
-            {
-                item["status"] = old["status"].clone();
-                item["message"] = old["message"].clone();
-            }
-        }
-        items.push(item);
-    }
-    items.sort_by(|a, b| {
-        (field(a, "date"), field(a, "lesson_id")).cmp(&(field(b, "date"), field(b, "lesson_id")))
-    });
-    Ok(snapshot(
-        id,
-        &items,
-        prev["status"] == "running",
-        &prev["error"],
-        prev["updated_at"].clone(),
-    ))
-}
 impl AuthManager {
     pub fn can_fetch_course(&self, owner: &str) -> bool {
         let state = self.state.lock().unwrap();
         state.active.as_ref().is_some_and(|a| a.owner == owner) && state.can_fetch_course()
-    }
-    pub fn run_batch_sync(
-        &self,
-        owner: &str,
-        id: &str,
-        b: Batch,
-        root: std::path::PathBuf,
-    ) -> Result<(), &'static str> {
-        let active = {
-            let s = self.state.lock().unwrap();
-            let a = s.active.clone().ok_or(if s.message == EXPIRED {
-                EXPIRED
-            } else {
-                "请先登录北航统一身份认证"
-            })?;
-            if owner != a.owner {
-                return Err("账户已切换，请重试");
-            }
-            if !s.can_fetch_course() {
-                return Err(if s.message == RECORDING {
-                    RECORDING
-                } else {
-                    "录播授权未完成，请重新登录"
-                });
-            }
-            a
-        };
-        let mut session = active.session.lock().unwrap();
-        self.run(
-            &active,
-            &mut session,
-            Work::Batch(id.into(), b, root, active.owner.clone()),
-        )
-    }
-    fn batch(
-        &self,
-        a: &Arc<Active>,
-        s: &mut Session,
-        id: &str,
-        b: Batch,
-        root: std::path::PathBuf,
-    ) -> Result<(), Error> {
-        let o = &a.owner;
-        let invalid = |_| Error::InvalidResponse;
-        let load = || -> Result<Vec<Value>, Error> {
-            Ok(
-                batch_state(&self.db.lock().unwrap(), o, id).map_err(invalid)?["lessons"]
-                    .as_array()
-                    .unwrap()
-                    .clone(),
-            )
-        };
-        let save = |items: &[Value], running, error| {
-            self.db
-                .lock()
-                .unwrap()
-                .put(
-                    o,
-                    Kind::Meta,
-                    &format!("batch_fetch:{id}"),
-                    &snapshot(id, items, running, &error, json!(chrono::Utc::now())),
-                )
-                .map_err(invalid)
-        };
-        let mut items = load()?;
-        save(&items, true, Value::Null)?;
-        if items.is_empty()
-            || !s.credentials()["recording"].is_string()
-            || matches!(b.scope.as_deref(), Some("daily" | "backfill"))
-        {
-            if let Err(e) = self.sync(a, s, Work::Course(id.into())) {
-                save(&items, false, json!(reason(&e)))?;
-                return Err(e);
-            }
-            items = load()?;
-        }
-        let mut targets = vec![];
-        let mut cached = vec![];
-        for (i, item) in items.iter_mut().enumerate() {
-            if item["status"] == "fetching" {
-                item["status"] = "pending".into()
-            }
-            if matches!(b.scope.as_deref(), Some("daily" | "backfill"))
-                && (item["has_transcript"] == true
-                    || item["has_slides"] == true
-                    || item["has_summary"] == true
-                    || item["has_chapters"] == true)
-            {
-                continue;
-            }
-            if b.matches(item)
-                && !b.retry_failed_only
-                && item["has_slides"] == true
-                && matches!(field(item, "status"), "ready" | "partial")
-            {
-                cached.push(field(item, "lesson_id").to_owned());
-            }
-            if !b.matches(item)
-                || item["status"] == "no_recording"
-                || (item["status"] != "failed"
-                    && (b.retry_failed_only
-                        || item["has_transcript"] == true
-                        || item["has_slides"] == true))
-            {
-                continue;
-            }
-            item["status"] = "pending".into();
-            item["message"] = "".into();
-            targets.push(i);
-        }
-        save(&items, true, Value::Null)?;
-        if !targets.is_empty() {
-            self.checkpoint(a, s)?;
-            let creds = s.credentials();
-            let portal_token = field(&creds, "token").to_owned();
-            let role = field(&creds, "role").to_owned();
-            let recording = creds["recording"].as_str().map(str::to_owned);
-            let shared_items = Mutex::new(items);
-            let shared_cached = Mutex::new(cached);
-            let fatal_error: Mutex<Option<Error>> = Mutex::new(None);
-            let aborted = std::sync::atomic::AtomicBool::new(false);
-            let cursor = std::sync::atomic::AtomicUsize::new(0);
-            let worker_count = targets.len().min(4);
-            std::thread::scope(|scope| {
-                for _ in 0..worker_count {
-                    scope.spawn(|| {
-                        let Ok(transport) = (self.factory)() else {
-                            return;
-                        };
-                        let Ok(mut worker_session) = Session::new(
-                            Client(transport),
-                            portal_token.clone(),
-                            String::new(),
-                            role.clone(),
-                        ) else {
-                            return;
-                        };
-                        if let Some(rec) = &recording {
-                            if worker_session.set_recording_token(rec.clone()).is_err() {
-                                return;
-                            }
-                        }
-                        loop {
-                            if aborted.load(std::sync::atomic::Ordering::Acquire) {
-                                break;
-                            }
-                            let pos = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(&i) = targets.get(pos) else {
-                                break;
-                            };
-                            let lid = {
-                                let mut guard = shared_items.lock().unwrap();
-                                let lid = field(&guard[i], "lesson_id").to_owned();
-                                guard[i]["status"] = "fetching".into();
-                                guard[i]["message"] = "".into();
-                                let _ = save(&guard, true, Value::Null);
-                                lid
-                            };
-                            if !self.state.lock().unwrap().current(a) {
-                                aborted.store(true, std::sync::atomic::Ordering::Release);
-                                let mut guard = shared_items.lock().unwrap();
-                                guard[i]["status"] = "pending".into();
-                                let mut err_slot = fatal_error.lock().unwrap();
-                                if err_slot.is_none() {
-                                    *err_slot = Some(Error::LoginRequired);
-                                }
-                                break;
-                            }
-                            let result =
-                                self.sync(a, &mut worker_session, Work::Materials(lid.clone()));
-                            match result {
-                                Ok(()) => {
-                                    let loaded = {
-                                        let db = self.db.lock().unwrap();
-                                        match (
-                                            db.get(o, Kind::Lesson, &lid),
-                                            db.get(o, Kind::Material, &lid),
-                                        ) {
-                                            (Ok(Some(lesson)), Ok(Some(material))) => {
-                                                Some((lesson, material))
-                                            }
-                                            _ => None,
-                                        }
-                                    };
-                                    let mut guard = shared_items.lock().unwrap();
-                                    if let Some((lesson, material)) = loaded {
-                                        guard[i] = inventory(&lesson, &material);
-                                        if guard[i]["status"] == "pending" {
-                                            guard[i]["status"] = "partial".into();
-                                            guard[i]["message"] = "暂无课堂材料".into();
-                                        }
-                                        if guard[i]["has_slides"] == true {
-                                            shared_cached.lock().unwrap().push(lid);
-                                        }
-                                    }
-                                    let _ = save(&guard, true, Value::Null);
-                                }
-                                Err(e @ (Error::LoginRequired | Error::RecordingAuth)) => {
-                                    aborted.store(true, std::sync::atomic::Ordering::Release);
-                                    let mut guard = shared_items.lock().unwrap();
-                                    guard[i]["status"] = "pending".into();
-                                    let mut err_slot = fatal_error.lock().unwrap();
-                                    if err_slot.is_none() {
-                                        *err_slot = Some(e);
-                                    }
-                                    break;
-                                }
-                                Err(e) => {
-                                    let mut guard = shared_items.lock().unwrap();
-                                    guard[i]["status"] = if matches!(e, Error::MissingMaterials) {
-                                        "partial"
-                                    } else {
-                                        "failed"
-                                    }
-                                    .into();
-                                    guard[i]["message"] = message(e).into();
-                                    let _ = save(&guard, true, Value::Null);
-                                }
-                            }
-                        }
-                    });
-                }
-            });
-            items = shared_items.into_inner().unwrap();
-            cached = shared_cached.into_inner().unwrap();
-            if let Some(e) = fatal_error.into_inner().unwrap() {
-                for item in &mut items {
-                    if item["status"] == "fetching" {
-                        item["status"] = "pending".into();
-                    }
-                }
-                save(&items, false, json!(reason(&e)))?;
-                return Err(e);
-            }
-        }
-        // Mark material fetch complete immediately so Light/ExamReview packs are ready;
-        // cache PPT images concurrently in the background without blocking batch completion.
-        save(&items, false, Value::Null)?;
-        if !cached.is_empty() {
-            let db = self.db.clone();
-            let owner = o.to_owned();
-            let state_ref = self.state.lock().unwrap().current(a);
-            if state_ref {
-                thread::spawn(move || {
-                    for lid in cached {
-                        let material = db.lock().unwrap().get(&owner, Kind::Material, &lid);
-                        if let Ok(Some(m)) = material {
-                            crate::bridge::pack_service::cache_slides(&root, &owner, &m);
-                        }
-                    }
-                });
-            }
-        }
-        Ok(())
     }
 }

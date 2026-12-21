@@ -381,7 +381,9 @@ export function AutomationsPage() {
           >
             <div>
               <strong>有 {dirtyIds.length} 门课程的待保存更改</strong>
-              <span>保存后按课表从上课次日起每 2 小时检查新回放</span>
+              <span>{dirtyIds.some(id => changes[id]?.auto_analyze)
+                ? '自动笔记会将新获取的字幕发送给已配置的模型，补齐历史课次也可能产生费用'
+                : '保存后按课表从上课次日起每 2 小时检查新回放'}</span>
             </div>
             <div className="wb-floating-save-actions">
               <button

@@ -1,5 +1,7 @@
 import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react'
 import {api} from './api'
+import {visibleTasks} from '@/shared/lib/findings'
+import {isActive, sameJobs} from './jobPolling'
 import type {AppInfo, AppStatePayload, AppUpdate, JobItem} from './types'
 import {readStorage, writeStorage} from '@/shared/lib/format'
 import {
@@ -75,9 +77,10 @@ export function AppProvider({children}: {children: ReactNode}) {
   const refresh = useCallback(async () => {
     try {
       const next = await api<AppStatePayload>('/state')
+      next.tasks = visibleTasks(next.tasks)
       // Detect newly finished jobs for gentle feedback
       const running = new Set(
-        next.jobs.filter(j => j.status === 'queued' || j.status === 'running').map(j => j.id),
+        next.jobs.filter(isActive).map(j => j.id),
       )
       for (const prevId of prevActiveIds.current) {
         if (!running.has(prevId)) {
@@ -150,19 +153,38 @@ export function AppProvider({children}: {children: ReactNode}) {
     }
   }, [checkAppUpdate])
 
-  // Smart polling only while auth is waiting or jobs are active
-  const shouldPoll = Boolean(
-    state?.auth.state === 'waiting' ||
-    state?.jobs.some(j => j.status === 'queued' || j.status === 'running'),
-  )
+  const owner = state?.auth.profile?.owner
+  const jobs = state?.jobs
+  const waiting = state?.auth.state === 'waiting'
+  const native = appInfo?.runtime === 'tauri'
 
   useEffect(() => {
-    if (!shouldPoll) return
-    const timer = window.setInterval(() => {
-      void refresh()
-    }, 1800)
-    return () => window.clearInterval(timer)
-  }, [shouldPoll, refresh])
+    if (!waiting && !jobs?.some(isActive)) return
+    const controller = new AbortController()
+    let timer: number
+    const poll = async () => {
+      if (native && owner && jobs && !waiting) {
+        try {
+          const next = await api<{owner: string; jobs: JobItem[]}>('/jobs', {signal: controller.signal})
+          if (controller.signal.aborted) return
+          if (next.owner === owner && sameJobs(jobs, next.jobs)) {
+            setState(prev => prev?.jobs === jobs && prev.auth.profile?.owner === owner
+              ? {...prev, jobs: next.jobs} : prev)
+            return
+          }
+        } catch {
+          if (controller.signal.aborted) return
+        }
+      }
+      // Full refresh on a new result, account change, or when the old server is in use.
+      if (!await refresh() && !controller.signal.aborted) timer = window.setTimeout(poll, 1800)
+    }
+    timer = window.setTimeout(poll, 1800)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [native, owner, waiting, jobs, refresh])
 
   // Global Cmd/Ctrl+K shortcut
   useEffect(() => {

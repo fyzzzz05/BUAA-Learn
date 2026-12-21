@@ -3447,7 +3447,7 @@ details[open] > summary .wb-tl-chevron {
   pointer-events: none;
 }
 .wb-toast {
-  pointer-events: auto;
+  pointer-events: none;
   display: inline-flex;
   align-items: center;
   gap: 9px;
@@ -3466,6 +3466,7 @@ details[open] > summary .wb-tl-chevron {
   background: #8a2c2c;
 }
 .wb-toast-close {
+  pointer-events: auto;
   border: 0;
   background: transparent;
   color: rgba(255, 255, 255, 0.72);
@@ -6436,4 +6437,51 @@ details[open] > summary .wb-tl-chevron {
   .wb-spin {
     animation: none;
   }
+}
+
+.wb-library-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.wb-library-tools > * { max-width: 100%; overflow-x: auto; }
+.wb-library-tools .wb-input {
+  width: min(100%, 280px);
+  padding: 8px 12px;
+  font-size: 14px;
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  border-radius: 9px;
+  outline: none;
+}
+.wb-library-tools .wb-input:focus { background: var(--wb-brand-soft); }
+.wb-library-list {
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  border-radius: 14px;
+  padding: 0 16px;
+}
+.wb-library-list li + li { border-top: 1px solid var(--wb-border-soft); }
+.wb-library-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 0;
+  color: var(--wb-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.wb-library-row > svg { color: var(--wb-brand); }
+.wb-library-row strong { color: var(--wb-ink); font-size: 15px; }
+.wb-library-text {
+  padding: 18px;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  background: var(--wb-bg);
+  font: inherit;
+  line-height: 1.85;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

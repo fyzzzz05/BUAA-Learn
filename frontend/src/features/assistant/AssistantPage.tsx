@@ -1,3 +1,4 @@
+import {SlidePreview} from '@/shared/ui/SlidePreview'
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {AnimatePresence, motion} from 'motion/react'
 import {
@@ -1276,42 +1277,7 @@ export function AssistantPage({
           </div>
         )}
       </SlideOverDrawer>
-      {/* Slide Lightbox */}
-      <AnimatePresence>
-        {lightboxSlide && (
-          <>
-            <motion.div
-              className="wb-cmd-backdrop"
-              initial={{opacity: 0}}
-              animate={{opacity: 1}}
-              exit={{opacity: 0}}
-              onClick={() => setLightboxSlide(null)}
-            />
-            <motion.div
-              role="dialog"
-              aria-modal="true"
-              aria-label={lightboxSlide.title}
-              className="wb-slide-lightbox"
-              initial={{opacity: 0, scale: 0.96}}
-              animate={{opacity: 1, scale: 1}}
-              exit={{opacity: 0, scale: 0.96}}
-            >
-              <div className="wb-slide-lightbox-bar">
-                <span>{lightboxSlide.title}</span>
-                <button
-                  type="button"
-                  className="wb-icon-btn"
-                  onClick={() => setLightboxSlide(null)}
-                  aria-label="关闭大图"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-              <img src={lightboxSlide.url} alt={lightboxSlide.title} />
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
+      <SlidePreview slide={lightboxSlide} onClose={() => setLightboxSlide(null)} />
     </div>
   )
 }

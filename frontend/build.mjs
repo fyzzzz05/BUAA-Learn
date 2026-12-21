@@ -2,10 +2,10 @@ import {build} from 'esbuild'
 import {execFileSync} from 'node:child_process'
 import {copyFile} from 'node:fs/promises'
 
-// Unified React 19 + TypeScript SPA bundle for Web & Electron desktop
+// React + TypeScript bundle for the native Tauri WebView
 await build({
   entryPoints: ['src/app/main.tsx'],
-  outfile: '../buaa_agent/static/app.js',
+  outfile: 'webview/app.js',
   bundle: true,
   format: 'esm',
   platform: 'browser',
@@ -23,13 +23,13 @@ execFileSync(
     '-i',
     'src/app/styles/theme.css',
     '-o',
-    '../buaa_agent/static/app.css',
+    'webview/app.css',
     '--minify',
   ],
   {stdio: 'inherit'},
 )
 
-await copyFile('src/shared/ui/arc/LICENSE', '../buaa_agent/static/LICENSE-UIArc.txt')
+await copyFile('src/shared/ui/arc/LICENSE', 'webview/LICENSE-UIArc.txt')
 
 if (!process.argv.includes('--desktop-only')) {
   await build({

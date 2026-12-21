@@ -103,6 +103,11 @@ export interface AutomationRule {
 }
 
 export interface TaskItem {
+  start?: number
+  source_quote?: string
+  source_kind?: string
+  source_clue_id?: string
+  source_starts?: number[]
   id: string
   course_id: string
   course_name: string
@@ -116,6 +121,7 @@ export interface TaskItem {
 }
 
 export interface NoticeItem {
+  source_starts?: number[]
   text: string
   lesson_id: string
   course_id: string

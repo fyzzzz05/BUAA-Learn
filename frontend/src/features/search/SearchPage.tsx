@@ -1,3 +1,4 @@
+import {SlidePreview} from '@/shared/ui/SlidePreview'
 import {useCallback, useEffect, useMemo, useRef, useState, type ReactNode} from 'react'
 import {
   ArrowUpRight,
@@ -706,32 +707,7 @@ export function SearchPage({
         </div>
       )}
 
-      {previewSlide && (
-        <div
-          className="wb-slide-lightbox"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setPreviewSlide(null)}
-        >
-          <div className="wb-slide-lightbox-inner" onClick={e => e.stopPropagation()}>
-            <div className="wb-slide-lightbox-head">
-              <span>
-                {previewSlide.title}
-                {previewSlide.time !== undefined ? ` · ${formatClock(previewSlide.time)}` : ''}
-              </span>
-              <button
-                type="button"
-                className="wb-icon-btn"
-                aria-label="关闭大图"
-                onClick={() => setPreviewSlide(null)}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <img src={previewSlide.url} alt="" />
-          </div>
-        </div>
-      )}
+      <SlidePreview slide={previewSlide} onClose={() => setPreviewSlide(null)} />
     </div>
   )
 }

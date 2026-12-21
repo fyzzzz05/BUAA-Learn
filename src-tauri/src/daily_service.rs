@@ -345,7 +345,7 @@ async fn dispatch(s: Shared, body: Option<Result<Json<Backfill>, JsonRejection>>
             s.data_directory.clone(),
             text(&selection["owner"]).into(),
         );
-        if s.auth.enqueue(work).is_ok() {
+        if s.sync.enqueue(work).is_ok() {
             queued.push(cid)
         } else {
             skipped.push(cid.clone())
