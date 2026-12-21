@@ -86,7 +86,12 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
     if (!ownerChanged && !cooledDown) return
     lastAutoTimetableSyncAt = now
     lastAutoTimetableSyncOwner = ownerKey
-    void enqueueAction('/timetable/sync', undefined, {silent: true})
+    void enqueueAction('/timetable/sync', undefined, {silent: true}).then(job => {
+      if (!job) {
+        autoSyncedOwnerRef.current = null
+        lastAutoTimetableSyncAt = 0
+      }
+    })
   }, [loggedIn, ownerKey, syncing, syncingTerm, enqueueAction])
 
   const view = useMemo(
@@ -449,7 +454,22 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
                     })}
 
                     {timedEntries.filter(e => visibleDates.includes(e.date)).length === 0 && (
-                      <div className="wb-tt-week-empty">第 {view.week} 周暂无已排课程</div>
+                      <div className="wb-tt-week-empty">
+                        <span>
+                          {viewMode === 'weekdays' && weekendCount > 0
+                            ? `第 ${view.week} 周工作日无排课，周末有 ${weekendCount} 节课`
+                            : `第 ${view.week} 周暂无已排课程`}
+                        </span>
+                        {viewMode === 'weekdays' && weekendCount > 0 && (
+                          <button
+                            type="button"
+                            className="wb-btn wb-btn-secondary wb-btn-sm"
+                            onClick={() => setViewMode('full')}
+                          >
+                            显示周末课程
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>

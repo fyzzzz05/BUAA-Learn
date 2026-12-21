@@ -22,6 +22,7 @@ mod lesson_service;
 mod lesson_slides;
 #[path = "model_service.rs"]
 mod model_service;
+pub(crate) use catalogue_service::teaching_calendar;
 use catalogue_service::{apply_lesson_counts, timetable, with_teaching_calendar};
 #[path = "assistant_service.rs"]
 mod assistant_service;

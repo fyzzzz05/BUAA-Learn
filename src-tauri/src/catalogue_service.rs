@@ -1,17 +1,59 @@
 //! One timetable and lesson catalogue for Today, courses and automation.
 use super::*;
-pub(super) fn with_teaching_calendar(mut data: Value, semester: &Value) -> Value {
-    if data["start"].is_string() && data["weeks"].is_number() {
-        return data;
+use chrono::{Datelike, NaiveDate};
+
+pub(crate) fn teaching_calendar(semester_id: &str) -> Option<(&'static str, i64)> {
+    match semester_id {
+        "2025-20261" => Some(("2025-09-01", 19)),
+        "2025-20262" => Some(("2026-03-02", 18)),
+        "2025-20263" => Some(("2026-07-06", 8)),
+        "2026-20271" => Some(("2026-09-07", 19)),
+        "2026-20272" => Some(("2027-03-01", 18)),
+        "2026-20273" => Some(("2027-07-05", 8)),
+        _ => None,
     }
-    let (start, weeks) = match semester["id"].as_str() {
-        Some("2026-20271") => ("2026-09-07", 19),
-        Some("2026-20272") => ("2027-03-01", 18),
-        Some("2026-20273") => ("2027-07-05", 8),
-        _ => return data,
-    };
-    data["start"] = json!(start);
-    data["weeks"] = json!(weeks);
+}
+
+fn parse_date(raw: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d").ok()
+}
+
+pub(super) fn with_teaching_calendar(mut data: Value, semester: &Value) -> Value {
+    let row_dates: Vec<NaiveDate> = rows(&data["rows"])
+        .iter()
+        .filter_map(|r| r["date"].as_str().and_then(parse_date))
+        .collect();
+    let mut start = data["start"].as_str().and_then(parse_date);
+    let mut weeks = data["weeks"].as_i64().filter(|w| *w > 0);
+    if start.is_none() || weeks.is_none() {
+        if let Some((cal_start, cal_weeks)) = semester["id"].as_str().and_then(teaching_calendar) {
+            start = parse_date(cal_start);
+            weeks = Some(cal_weeks);
+        } else if let (Some(&min_d), Some(&max_d)) =
+            (row_dates.iter().min(), row_dates.iter().max())
+        {
+            let monday =
+                min_d - chrono::Duration::days(min_d.weekday().num_days_from_monday() as i64);
+            let span_weeks = ((max_d - monday).num_days() / 7 + 1).clamp(1, 26);
+            start = Some(monday);
+            weeks = Some(span_weeks);
+        }
+    }
+    if let (Some(start_date), Some(mut week_count)) = (start, weeks) {
+        // Extend semester weeks when classes are scheduled past the nominal end
+        // (e.g. week 20 makeup/exam sessions), bounded to avoid cross-term noise.
+        if let Some(&max_d) = row_dates.iter().max() {
+            let days_from_start = (max_d - start_date).num_days();
+            if days_from_start >= 0 {
+                let needed = days_from_start / 7 + 1;
+                if needed > week_count && needed <= 26 {
+                    week_count = needed;
+                }
+            }
+        }
+        data["start"] = json!(start_date.to_string());
+        data["weeks"] = json!(week_count);
+    }
     data
 }
 
@@ -29,17 +71,27 @@ pub(super) fn timetable(
     if let Some(mut cached) = store.get(owner, Kind::Meta, "semester_schedule")? {
         if cached["semester"] == semester["id"] && cached["rows"].is_array() {
             // The rolling sync may have fresher dates than the last full term sync.
-            // Replace whole days (including parallel classes), retaining other weeks.
+            // Replace the whole rolling window (when recorded) or touched dates, retaining other weeks.
             if schedule["semester"] == semester["id"] && synced(schedule) > synced(&cached) {
                 let fresh = rows(&schedule["rows"]);
-                let dates: std::collections::HashSet<_> =
-                    fresh.iter().filter_map(|r| r["date"].as_str()).collect();
+                let win_start = schedule["window_start"].as_str();
+                let win_end = schedule["window_end"].as_str();
                 let current = cached["rows"].as_array_mut().unwrap();
-                current.retain(|row| {
-                    !row["date"]
-                        .as_str()
-                        .is_some_and(|date| dates.contains(date))
-                });
+                if let (Some(start), Some(end)) = (win_start, win_end) {
+                    current.retain(|row| {
+                        !row["date"]
+                            .as_str()
+                            .is_some_and(|date| date >= start && date <= end)
+                    });
+                } else {
+                    let dates: std::collections::HashSet<_> =
+                        fresh.iter().filter_map(|r| r["date"].as_str()).collect();
+                    current.retain(|row| {
+                        !row["date"]
+                            .as_str()
+                            .is_some_and(|date| dates.contains(date))
+                    });
+                }
                 current.extend_from_slice(fresh);
                 current.sort_by(|a, b| a["date"].as_str().cmp(&b["date"].as_str()));
             }

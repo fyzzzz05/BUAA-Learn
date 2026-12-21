@@ -3196,3 +3196,29 @@ async fn lesson_clue_status_and_single_lesson_direct_scan_work() {
     assert_eq!(after["clues"][0]["title"], "完成第五题需求建模");
     assert_eq!(after["clues"][0]["start"], 10.0);
 }
+
+#[test]
+fn teaching_calendar_extends_late_semester_weeks_and_handles_unknown_terms() {
+    // 2026-20271 starts 2026-09-07 (nominal 19 weeks -> ends 2027-01-17).
+    // A class scheduled in week 20 (2027-01-21) must extend weeks to 20 instead of being hidden.
+    let late = with_teaching_calendar(
+        json!({"rows": [
+            {"date": "2026-09-08", "name": "商法"},
+            {"date": "2027-01-21", "name": "商法"}
+        ]}),
+        &json!({"id": "2026-20271"}),
+    );
+    assert_eq!(late["start"], "2026-09-07");
+    assert_eq!(late["weeks"], 20);
+
+    // An unknown future term derives start Monday and span weeks from its rows.
+    let future = with_teaching_calendar(
+        json!({"rows": [
+            {"date": "2028-09-05", "name": "商法"},
+            {"date": "2028-12-28", "name": "商法"}
+        ]}),
+        &json!({"id": "2028-20291"}),
+    );
+    assert_eq!(future["start"], "2028-09-04");
+    assert_eq!(future["weeks"], 17);
+}

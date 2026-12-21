@@ -161,10 +161,50 @@ impl SyncService {
                     .ok_or(Error::InvalidResponse)?;
                 self.auth.checkpoint(a, s)?;
                 let today = (now + chrono::Duration::hours(8)).date_naive();
-                let rows = s.schedule(
-                    &(today - chrono::Duration::weeks(22)).to_string(),
-                    &(today + chrono::Duration::weeks(22)).to_string(),
-                )?;
+                let (range_start, range_end) =
+                    if let Some((cal_start, cal_weeks)) = crate::bridge::teaching_calendar(&term) {
+                        let start = chrono::NaiveDate::parse_from_str(cal_start, "%Y-%m-%d")
+                            .unwrap_or(today - chrono::Duration::weeks(22));
+                        let end = start + chrono::Duration::weeks(cal_weeks + 2)
+                            - chrono::Duration::days(1);
+                        (start, end)
+                    } else {
+                        (
+                            today - chrono::Duration::weeks(22),
+                            today + chrono::Duration::weeks(22),
+                        )
+                    };
+                // Fetch in 28-day windows to avoid SPOC queryRlData range or row truncation.
+                let start_str = range_start.to_string();
+                let end_str = range_end.to_string();
+                let mut rows = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                let mut cursor = range_start;
+                while cursor <= range_end {
+                    self.auth.checkpoint(a, s)?;
+                    let chunk_end = (cursor + chrono::Duration::days(27)).min(range_end);
+                    let chunk = s.schedule(&cursor.to_string(), &chunk_end.to_string())?;
+                    for row in chunk {
+                        if !row.date.is_empty()
+                            && (row.date.as_str() < start_str.as_str()
+                                || row.date.as_str() > end_str.as_str())
+                        {
+                            continue;
+                        }
+                        let key = (
+                            row.date.clone(),
+                            row.time.clone(),
+                            row.course_id.clone(),
+                            row.name.clone(),
+                            row.room.clone(),
+                        );
+                        if seen.insert(key) {
+                            rows.push(row);
+                        }
+                    }
+                    cursor = chunk_end + chrono::Duration::days(1);
+                }
+                rows.sort_by(|a, b| a.date.cmp(&b.date));
                 vec![
                     json!({"kind":"meta","id":"semester","body":{"id":term,"synced_at":now}}),
                     json!({"kind":"meta","id":"semester_schedule","body":{"semester":term,"rows":rows,"synced_at":now}}),
@@ -180,13 +220,12 @@ impl SyncService {
                 let courses = s.courses(&term)?;
                 self.auth.checkpoint(a, s)?;
                 let today = (now + chrono::Duration::hours(8)).date_naive();
-                let schedule = s.schedule(
-                    &(today - chrono::Duration::days(7)).to_string(),
-                    &(today + chrono::Duration::days(21)).to_string(),
-                )?;
+                let win_start = (today - chrono::Duration::days(7)).to_string();
+                let win_end = (today + chrono::Duration::days(21)).to_string();
+                let schedule = s.schedule(&win_start, &win_end)?;
                 let mut records = vec![
                     json!({"kind":"meta","id":"semester","body":{"id":term,"synced_at":now}}),
-                    json!({"kind":"meta","id":"schedule","body":{"semester":term,"rows":schedule,"synced_at":now}}),
+                    json!({"kind":"meta","id":"schedule","body":{"semester":term,"window_start":win_start,"window_end":win_end,"rows":schedule,"synced_at":now}}),
                 ];
                 records.extend(
                     courses
