@@ -347,31 +347,34 @@ fn copy_to_destination(mut source: disk::File, dest: &FilePath) -> Result<(), Ap
             "请选择具体文件保存位置，不能覆盖文件夹",
         ));
     }
-    let parent = dest.parent().filter(|p| p.is_dir());
-    if let Some(dir) = parent {
-        if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(dir) {
-            if io::copy(&mut source, tmp.as_file_mut()).is_ok()
-                && tmp.as_file().sync_all().is_ok()
-                && tmp.persist(dest).is_ok()
-            {
-                return Ok(());
-            }
-            let _ = io::Seek::seek(&mut source, io::SeekFrom::Start(0));
-        }
-    }
-    let mut target = disk::File::create(dest).map_err(|_| {
+    let dir = dest.parent().filter(|p| p.is_dir()).ok_or(ApiError(
+        StatusCode::BAD_REQUEST,
+        "所选导出目录不可用，请重新选择位置",
+    ))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| {
         ApiError(
             StatusCode::INTERNAL_SERVER_ERROR,
             "无法写入所选导出位置，请检查文件夹权限",
         )
     })?;
-    io::copy(&mut source, &mut target).map_err(|_| {
+    io::copy(&mut source, tmp.as_file_mut()).map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "写入导出文件失败，请检查磁盘空间后重试",
+        )
+    })?;
+    tmp.as_file().sync_all().map_err(|_| {
         ApiError(
             StatusCode::INTERNAL_SERVER_ERROR,
             "写入导出文件失败，请稍后重试",
         )
     })?;
-    let _ = target.sync_all();
+    tmp.persist(dest).map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "无法保存至所选路径，请检查文件是否正被占用",
+        )
+    })?;
     Ok(())
 }
 
