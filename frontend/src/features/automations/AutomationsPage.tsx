@@ -321,8 +321,14 @@ export function AutomationsPage() {
                         {isDirty && <StatusBadge tone="amber">待保存</StatusBadge>}
                       </div>
                       <p>
-                        {[course.teachers || course.code, course.recording_count == null
-                          ? '尚未同步课次' : `${course.recording_count} 节回放`]
+                        {[
+                          course.teachers || course.code,
+                          course.recording_count == null
+                            ? '尚未同步课次'
+                            : course.recording_count > 0
+                              ? `${course.recording_count} 节回放`
+                              : '暂无回放',
+                        ]
                           .filter(Boolean)
                           .join(' · ')}
                       </p>

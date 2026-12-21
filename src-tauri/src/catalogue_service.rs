@@ -84,6 +84,17 @@ pub(super) fn apply_lesson_counts(courses: &mut [Value], lessons: &[Value]) {
         if let Some((total, recordings)) = course["id"].as_str().and_then(|id| counts.get(id)) {
             course["lesson_count"] = json!(total);
             course["recording_count"] = json!(recordings);
+        } else {
+            let synced = course["synced_at"]
+                .as_str()
+                .or_else(|| course["lessons_synced_at"].as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            if !synced {
+                if let Some(obj) = course.as_object_mut() {
+                    obj.remove("lesson_count");
+                    obj.remove("recording_count");
+                }
+            }
         }
     }
 }
