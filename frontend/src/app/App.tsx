@@ -7,6 +7,7 @@ import {LoginScreen} from '@/features/auth/LoginScreen'
 import {TodayPage} from '@/features/today/TodayPage'
 import {TimetablePage} from '@/features/timetable/TimetablePage'
 import {CoursesPage} from '@/features/courses/CoursesPage'
+import {LibraryPage} from '@/features/library/LibraryPage'
 import {CoursePackPage} from '@/features/pack/CoursePackPage'
 import {SearchPage} from '@/features/search/SearchPage'
 import {LessonWorkspacePage} from '@/features/lesson-workspace/LessonWorkspacePage'
@@ -61,6 +62,7 @@ const PAGE_TITLES: Record<string, string> = {
   search: '全学期搜索',
   assistant: '学习助手',
   courses: '本学期课程',
+  library: '学习空间',
   pack: 'AI 资料包',
   tasks: '作业与事项',
   automations: '课程自动化',
@@ -129,6 +131,8 @@ function RoutedApp() {
           <SearchPage initialQuery={route.query} onNavigate={navigate} />
         ) : route.page === 'courses' ? (
           <CoursesPage onNavigate={navigate} />
+        ) : route.page === 'library' ? (
+          <LibraryPage key={state?.auth.profile.owner} />
         ) : route.page === 'pack' ? (
           <CoursePackPage courseId={route.courseId} onNavigate={navigate} />
         ) : route.page === 'course' && route.courseId ? (

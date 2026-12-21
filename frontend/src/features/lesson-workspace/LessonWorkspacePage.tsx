@@ -1,4 +1,5 @@
-import {memo, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
+import {SlidePreview} from '@/shared/ui/SlidePreview'
+import {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {AnimatePresence, motion} from 'motion/react'
 import {
   AlertTriangle,
@@ -24,14 +25,12 @@ import {useApp} from '@/app/store'
 import {assistantHref, courseHref} from '@/app/router'
 import type {
   TimetableData,
-  LessonDetailPayload,
   LessonSummary,
-  SlideItem,
   TimelineSection,
   TranscriptSegment,
 } from '@/app/types'
-import {formatClock, formatShortDate, readStorage, writeStorage} from '@/shared/lib/format'
-import {shareOrDownloadUrl} from '@/shared/lib/shareFile'
+import {formatClock, formatShortDate} from '@/shared/lib/format'
+import {FileLink} from '@/shared/ui/FileLink'
 import {
   EmptyState,
   SegmentedTabs,
@@ -40,8 +39,9 @@ import {
 } from '@/shared/ui/workbench'
 import {lessonWeek} from './catalogue'
 import {lessonFindings} from './findings'
-import {useCourseCatalogue} from './useCourseCatalogue'
-import {bindCompanionAudio} from './companionAudio'
+import {useLessonWorkspace} from './useLessonWorkspace'
+import {ReplayVideo, SlidesGridView} from './LessonMedia'
+import {lessonPath, lessonFile} from '@/app/learningApi'
 import {TranscriptView} from './TranscriptView'
 
 type LessonTab = 'timeline' | 'video' | 'transcript' | 'slides' | 'findings'
@@ -53,142 +53,6 @@ interface SourceInspectorState {
   highlightIds: Set<string>
   startTime?: number
 }
-
-const SLIDES_BATCH = 32
-
-function ReplayVideo({
-  videoRef,
-  src,
-  companionUrl,
-  subtitleTrackUrl,
-  captionsEnabled = true,
-  seekTime,
-  playOnSeek,
-  onPlaybackError,
-}: {
-  videoRef: RefObject<HTMLVideoElement | null>
-  src: string
-  companionUrl?: string
-  subtitleTrackUrl: string
-  captionsEnabled?: boolean
-  seekTime?: number | null
-  playOnSeek?: boolean
-  onPlaybackError: (failed: boolean) => void
-}) {
-  useLayoutEffect(() => {
-    const video = videoRef.current!
-    const unbind = companionUrl ? bindCompanionAudio(video, companionUrl) : undefined
-    return () => {
-      video.pause()
-      unbind?.()
-    }
-  }, [videoRef, src, companionUrl])
-
-  const syncCaptions = useCallback(() => {
-    const track = videoRef.current?.querySelector('track')?.track
-    if (track) track.mode = captionsEnabled ? 'showing' : 'hidden'
-  }, [videoRef, captionsEnabled])
-
-  useLayoutEffect(syncCaptions, [syncCaptions, subtitleTrackUrl])
-
-  return (
-    <video
-      ref={videoRef}
-      src={src}
-      preload="metadata"
-      controls
-      playsInline
-      onError={() => onPlaybackError(true)}
-      onLoadedMetadata={({currentTarget: video}) => {
-        onPlaybackError(false)
-        syncCaptions()
-        if (seekTime != null) {
-          video.currentTime = seekTime
-          if (playOnSeek) void video.play().catch(() => {})
-        }
-      }}
-    >
-      {subtitleTrackUrl && (
-        <track
-          key={subtitleTrackUrl}
-          kind="subtitles"
-          srcLang="zh"
-          label="课堂字幕"
-          src={subtitleTrackUrl}
-          default
-          onLoad={syncCaptions}
-        />
-      )}
-    </video>
-  )
-}
-
-const SlidesGridView = memo(function SlidesGridView({
-  slides,
-  onSelect,
-}: {
-  slides: SlideItem[]
-  onSelect: (slide: {url: string; title: string}) => void
-}) {
-  const [visibleCount, setVisibleCount] = useState(SLIDES_BATCH)
-  const sentinelRef = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    setVisibleCount(SLIDES_BATCH)
-  }, [slides])
-
-  useEffect(() => {
-    const sentinel = sentinelRef.current
-    if (!sentinel || visibleCount >= slides.length) return
-    if (typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver(
-      entries => {
-        if (entries.some(e => e.isIntersecting)) {
-          setVisibleCount(prev => Math.min(slides.length, prev + SLIDES_BATCH))
-        }
-      },
-      {rootMargin: '500px 0px'},
-    )
-    observer.observe(sentinel)
-    return () => observer.disconnect()
-  }, [visibleCount, slides.length])
-
-  const visibleSlides = useMemo(() => slides.slice(0, visibleCount), [slides, visibleCount])
-
-  return (
-    <>
-      <div className="wb-slides-grid">
-        {visibleSlides.map((slide, idx) => {
-          const url = slide.image_url || slide.url || slide.path || ''
-          const stamp = slide.time ?? slide.start
-          const label = stamp !== undefined ? `第 ${idx + 1} 张 · ${formatClock(stamp)}` : `第 ${idx + 1} 张`
-          return (
-            <button
-              key={slide.id || idx}
-              type="button"
-              className="wb-slide-card"
-              onClick={() => url && onSelect({url, title: label})}
-            >
-              {url && <img src={url} alt={label} loading="lazy" decoding="async" />}
-              <span>{label}</span>
-            </button>
-          )
-        })}
-      </div>
-      {visibleCount < slides.length && (
-        <div ref={sentinelRef} className="wb-transcript-sentinel">
-          <button
-            type="button"
-            className="wb-transcript-load-more"
-            onClick={() => setVisibleCount(prev => Math.min(slides.length, prev + SLIDES_BATCH))}
-          >
-            加载更多截图（{visibleCount} / {slides.length}）
-          </button>
-        </div>
-      )}
-    </>
-  )
-})
 
 function lessonStatusBadge(item: LessonSummary) {
   if (item.analysis_at || item.has_analysis) return <StatusBadge tone="green">笔记已生成</StatusBadge>
@@ -246,10 +110,9 @@ export function LessonWorkspacePage({
   initialTime?: number | null
   onNavigate: (href: string) => void
 }) {
-  const {state, rememberCourse, enqueueAction, notify} = useApp()
-  const {courseData, loadingCourse, error, syncError, refreshCatalogue, reloadCourse} = useCourseCatalogue(courseId)
-  const [lessonData, setLessonData] = useState<LessonDetailPayload | null>(null)
-  const [loadingLesson, setLoadingLesson] = useState(false)
+  const {state, enqueueAction, notify} = useApp()
+  const {courseData, loadingCourse, error, syncError, refreshCatalogue, lessonData, loadingLesson} =
+    useLessonWorkspace(courseId, lessonId, onNavigate)
 
   const [catalogOpen, setCatalogOpen] = useState(() =>
     !lessonId || typeof window === 'undefined' || window.innerWidth > 768,
@@ -268,43 +131,10 @@ export function LessonWorkspacePage({
   const videoRef = useRef<HTMLVideoElement>(null)
   const transcriptVideoRef = useRef<HTMLVideoElement>(null)
 
-  const owner = state?.auth.profile?.owner || 'local'
-
-  useEffect(() => {
-    rememberCourse(courseId)
-  }, [courseId, rememberCourse])
-
-  useEffect(() => {
-    if (lessonId || !courseData?.lessons.length) return
-    const last = readStorage<string>(`buaa-last-lesson:${owner}:${courseId}`, '')
-    const target = courseData.lessons.find(l => l.id === last)
-      ?? courseData.lessons.find(l => l.has_recording)
-      ?? courseData.lessons[0]
-    onNavigate(courseHref(courseId, target.id))
-  }, [courseData, courseId, lessonId, owner, onNavigate])
-
-  const [lessonRevision, setLessonRevision] = useState(0)
   useEffect(() => {
     setInspector(null)
-    setLessonData(prev => prev?.lesson.id === lessonId ? prev : null)
-    if (!lessonId) return
-    const controller = new AbortController()
-    setLoadingLesson(true)
-    api<LessonDetailPayload>(`/lessons/${encodeURIComponent(lessonId)}`, {signal: controller.signal})
-      .then(detail => {
-        if (controller.signal.aborted) return
-        setLessonData(detail)
-        setVideoPlaybackError(false)
-        writeStorage(`buaa-last-lesson:${owner}:${courseId}`, lessonId)
-      })
-      .catch(err => {
-        if (!controller.signal.aborted) notify(err instanceof Error ? err.message : '无法加载课次详情', 'danger')
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingLesson(false)
-      })
-    return () => controller.abort()
-  }, [courseId, lessonId, owner, notify, lessonRevision])
+    setVideoPlaybackError(false)
+  }, [lessonId, lessonData])
 
   const appliedSeekRef = useRef<string>('')
   useEffect(() => {
@@ -355,36 +185,6 @@ export function LessonWorkspacePage({
     onNavigate(courseHref(courseId, item.id))
     if (window.innerWidth <= 768) setCatalogOpen(false)
   }, [courseId, onNavigate])
-
-  // Direct links and the initially selected week take the same path as a click.
-  const requestedLesson = useRef('')
-  useEffect(() => {
-    const item = lessonData?.lesson
-    if (!lessonData || !item || item.id !== lessonId || item.course_id !== courseId ||
-        !state?.auth.logged_in || state.auth.recording_authorized === false ||
-        !item.has_recording || item.has_materials || lessonData.materials || item.has_analysis) return
-    if (requestedLesson.current === item.id) return
-    requestedLesson.current = item.id
-    void enqueueAction(`/lessons/${encodeURIComponent(item.id)}/open`)
-  }, [lessonData, courseId, lessonId, state?.auth.logged_in, state?.auth.recording_authorized, enqueueAction])
-
-  // Track this lesson independently: a newer course job can finish in the same poll.
-  const completed = state?.jobs.find(j => j.status === 'completed' && j.target === lessonId)
-  const lastCompleted = useRef(completed?.id)
-  useEffect(() => {
-    if (!completed || lastCompleted.current === completed.id) return
-    lastCompleted.current = completed.id
-    setLessonRevision(n => n + 1)
-  }, [completed])
-
-  const fetched = state?.jobs.find(j => j.status === 'completed' &&
-    j.kind === 'materials' && courseData?.lessons.some(l => l.id === j.target))
-  const lastFetched = useRef(fetched?.id)
-  useEffect(() => {
-    if (!fetched || lastFetched.current === fetched.id) return
-    lastFetched.current = fetched.id
-    reloadCourse()
-  }, [fetched, reloadCourse])
 
   const lesson = lessonData?.lesson
   const materials = lessonData?.materials
@@ -438,7 +238,7 @@ export function LessonWorkspacePage({
 
   const subtitleTrackUrl = useMemo(() => {
     if (!lesson?.id || allSegments.length === 0) return ''
-    return `/api/lessons/${encodeURIComponent(lesson.id)}/subtitles.vtt`
+    return lessonFile(lesson.id, 'subtitles.vtt')
   }, [lesson?.id, allSegments.length])
 
   useEffect(() => {
@@ -698,7 +498,7 @@ export function LessonWorkspacePage({
                       disabled={!state?.auth.logged_in || !lesson.has_recording || busyLesson}
                       onClick={() =>
                         void enqueueAction(
-                          `/lessons/${encodeURIComponent(lesson.id)}/materials`,
+                          lessonPath(lesson.id, 'materials'),
                           '正在获取课堂材料与字幕…',
                         )
                       }
@@ -713,7 +513,7 @@ export function LessonWorkspacePage({
                       disabled={!state?.model.ready || busyLesson}
                       onClick={() =>
                         void enqueueAction(
-                          `/lessons/${encodeURIComponent(lesson.id)}/analyze`,
+                          lessonPath(lesson.id, 'analyze'),
                           '正在生成课堂时间轴笔记…',
                         )
                       }
@@ -759,50 +559,28 @@ export function LessonWorkspacePage({
 
                 <div className="wb-stage-exports">
                   {allSegments.length > 0 && (
-                    <a
+                    <FileLink
                       className="wb-btn wb-btn-ghost wb-btn-xs"
-                      href={`/api/lessons/${encodeURIComponent(lesson.id)}/transcript.txt`}
-                      download
-                      onClick={e => {
-                        if (typeof window === 'undefined' || window.innerWidth > 768) return
-                        const href = `/api/lessons/${encodeURIComponent(lesson.id)}/transcript.txt`
-                        e.preventDefault()
-                        void shareOrDownloadUrl(
-                          href,
-                          `${lesson.title || lesson.id}-课堂文本.txt`,
-                          'text/plain',
-                          `${lesson.course_name} · ${lesson.title}`,
-                        ).then(outcome => {
-                          if (outcome === 'fallback') window.location.assign(href)
-                        })
-                      }}
+                      href={lessonFile(lesson.id, 'transcript.txt')}
+                      filename={(lesson.title || lesson.id) + "-课堂文本.txt"}
+                      mime="text/plain"
+                      title={lesson.course_name + ' · ' + lesson.title}
                     >
                       <FileText size={13} aria-hidden="true" />
                       <span>TXT</span>
-                    </a>
+                    </FileLink>
                   )}
                   {analysis && (
-                    <a
+                    <FileLink
                       className="wb-btn wb-btn-ghost wb-btn-xs"
-                      href={`/api/lessons/${encodeURIComponent(lesson.id)}/export`}
-                      download
-                      onClick={e => {
-                        if (typeof window === 'undefined' || window.innerWidth > 768) return
-                        const href = `/api/lessons/${encodeURIComponent(lesson.id)}/export`
-                        e.preventDefault()
-                        void shareOrDownloadUrl(
-                          href,
-                          `${lesson.title || lesson.id}-学习笔记.md`,
-                          'text/markdown',
-                          `${lesson.course_name} · ${lesson.title}`,
-                        ).then(outcome => {
-                          if (outcome === 'fallback') window.location.assign(href)
-                        })
-                      }}
+                      href={lessonFile(lesson.id, 'export')}
+                      filename={(lesson.title || lesson.id) + "-学习笔记.md"}
+                      mime="text/markdown"
+                      title={lesson.course_name + ' · ' + lesson.title}
                     >
                       <Download size={13} aria-hidden="true" />
                       <span>Markdown</span>
-                    </a>
+                    </FileLink>
                   )}
                   {state?.auth.logged_in && lesson.has_recording && allSegments.length > 0 && (
                     <button
@@ -811,7 +589,7 @@ export function LessonWorkspacePage({
                       disabled={busyLesson}
                       onClick={() =>
                         void enqueueAction(
-                          `/lessons/${encodeURIComponent(lesson.id)}/materials`,
+                          lessonPath(lesson.id, 'materials'),
                           '正在刷新课堂材料…',
                         )
                       }
@@ -944,7 +722,7 @@ export function LessonWorkspacePage({
                               disabled={busyLesson}
                               onClick={() =>
                                 void enqueueAction(
-                                  `/lessons/${encodeURIComponent(lesson.id)}/analyze`,
+                                  lessonPath(lesson.id, 'analyze'),
                                   '正在生成课堂时间轴笔记…',
                                 )
                               }
@@ -968,7 +746,7 @@ export function LessonWorkspacePage({
                             disabled={!state?.auth.logged_in || !lesson.has_recording || busyLesson}
                             onClick={() =>
                               void enqueueAction(
-                                `/lessons/${encodeURIComponent(lesson.id)}/materials`,
+                                lessonPath(lesson.id, 'materials'),
                                 '正在获取课堂材料…',
                               )
                             }
@@ -1236,23 +1014,16 @@ export function LessonWorkspacePage({
                     <span className="wb-filter-count">共 {slides.length} 张课件截图</span>
                     <div className="wb-slides-actions">
                       {slidesPdf && (
-                        <a
+                        <FileLink
                           className="wb-btn wb-btn-primary wb-btn-sm"
-                          href={`/api/lessons/${encodeURIComponent(lesson.id)}/slides/pdf`}
-                          download
-                          onClick={e => {
-                            if (window.innerWidth > 768) return
-                            e.preventDefault()
-                            const href = e.currentTarget.href
-                            void shareOrDownloadUrl(href, `${lesson.title}-去重课件.pdf`, 'application/pdf', lesson.title)
-                              .then(outcome => {
-                                if (outcome === 'fallback') window.location.assign(href)
-                              })
-                          }}
+                          href={lessonFile(lesson.id, 'slides/pdf')}
+                          filename={(lesson.title || lesson.id) + "-去重课件.pdf"}
+                          mime="application/pdf"
+                          title={lesson.course_name + ' · ' + lesson.title}
                         >
                           <Download size={14} aria-hidden="true" />
                           <span>下载去重 PDF · {slidesPdf.slide_count} 页</span>
-                        </a>
+                        </FileLink>
                       )}
                       <button
                         type="button"
@@ -1260,7 +1031,7 @@ export function LessonWorkspacePage({
                         disabled={!slides.length || busyLesson}
                         onClick={() =>
                           void enqueueAction(
-                            `/lessons/${encodeURIComponent(lesson.id)}/slides/export`,
+                            lessonPath(lesson.id, 'slides/export'),
                             '正在按画面去重并生成 PDF…',
                           )
                         }
@@ -1430,42 +1201,7 @@ export function LessonWorkspacePage({
         )}
       </AnimatePresence>
 
-      {/* Slide Lightbox */}
-      <AnimatePresence>
-        {lightboxSlide && (
-          <>
-            <motion.div
-              className="wb-cmd-backdrop"
-              initial={{opacity: 0}}
-              animate={{opacity: 1}}
-              exit={{opacity: 0}}
-              onClick={() => setLightboxSlide(null)}
-            />
-            <motion.div
-              role="dialog"
-              aria-modal="true"
-              aria-label={lightboxSlide.title}
-              className="wb-slide-lightbox"
-              initial={{opacity: 0, scale: 0.96}}
-              animate={{opacity: 1, scale: 1}}
-              exit={{opacity: 0, scale: 0.96}}
-            >
-              <div className="wb-slide-lightbox-bar">
-                <span>{lightboxSlide.title}</span>
-                <button
-                  type="button"
-                  className="wb-icon-btn"
-                  onClick={() => setLightboxSlide(null)}
-                  aria-label="关闭大图"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-              <img src={lightboxSlide.url} alt={lightboxSlide.title} />
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
+      <SlidePreview slide={lightboxSlide} onClose={() => setLightboxSlide(null)} />
     </div>
   )
 }

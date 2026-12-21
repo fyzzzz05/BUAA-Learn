@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import {api} from '@/app/api'
+import {visibleNotices} from '@/shared/lib/findings'
 import {courseHref} from '@/app/router'
 import {useApp} from '@/app/store'
 import type {ClueItem, ClueKind, ClueRefineStatus, CluesResponse, ClueStatus} from '@/app/types'
@@ -199,8 +200,8 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
 
   const filteredNotices = useMemo(
     () =>
-      notices.filter(n => (courseFilter === 'all' ? true : n.course_id === courseFilter)),
-    [notices, courseFilter],
+      visibleNotices(notices, confirmedNoticeClues).filter(n => (courseFilter === 'all' ? true : n.course_id === courseFilter)),
+    [notices, courseFilter, confirmedNoticeClues],
   )
 
   const handlePatchClue = useCallback(

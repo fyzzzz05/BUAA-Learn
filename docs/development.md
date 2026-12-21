@@ -2,7 +2,19 @@
 
 [系统架构](architecture.md) · [课程问答开发](replay-agent-development.md) · [Tauri 跨平台构建](desktop.md)
 
-## 从源码运行
+## 运行 Tauri 原生版
+
+安装 Node.js 24、稳定版 Rust 和[平台构建工具](desktop.md)。从仓库根目录运行以下命令。
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run build -- --desktop-only
+npx --yes "@tauri-apps/cli@^2" dev
+```
+
+原生版使用本机回环服务和系统应用数据目录。需要隔离测试时，使用 `src-tauri/src/bridge_tests.rs` 中的临时数据库、模拟校园接口和本地模型。
+
+## 运行旧版 Python 服务
 
 需要 Python 3.11+。默认使用已安装的 Google Chrome 完成学校登录。仓库包含现成的前端构建产物，直接运行时可以先跳过前端构建。
 
@@ -19,7 +31,7 @@ buaa-agent
 
 启动后打开 <http://127.0.0.1:8765>。如果端口被占用，可以运行 `buaa-agent --port 8766`。没有 Chrome 时，可运行 `python -m playwright install chromium`，并设置 `BUAA_BROWSER_CHANNEL=chromium`。已有 Edge 时可将浏览器通道设为 `msedge`。
 
-## 环境变量
+## 旧版 Python 环境变量
 
 日常配置模型可用应用里的「模型与设置」。需要通过文件配置时，从仓库根目录的 [`.env.example`](../.env.example) 复制一份 `.env.local`，填写后重启。已经设置的系统环境变量优先于文件。
 
@@ -36,7 +48,7 @@ buaa-agent
 
 ## 修改前端
 
-界面入口在 [`buaa_agent/static/`](../buaa_agent/static/)。React 和 TypeScript 组件源文件在 [`frontend/src/`](../frontend/src/)，构建产物写入前者。修改组件后，可以用和桌面 CI 一致的 Node.js 24 从仓库根目录运行下面的命令。
+当前版本的 React 源文件位于 [`frontend/src/`](../frontend/src/)，产物写入 [`frontend/webview/`](../frontend/webview/)。旧版页面独立保留在 [`buaa_agent/static/`](../buaa_agent/static/)。修改组件后，可以用和桌面 CI 一致的 Node.js 24 从仓库根目录运行下面的命令。
 
 ```sh
 npm --prefix frontend ci
@@ -51,6 +63,10 @@ npm --prefix frontend run build -- --desktop-only
 在仓库根目录按改动选择检查。
 
 ```sh
+cargo test --locked --manifest-path native/core/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml --features custom-protocol
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 python -m pytest -q
 python -m ruff check buaa_agent tests
 npm --prefix frontend run typecheck

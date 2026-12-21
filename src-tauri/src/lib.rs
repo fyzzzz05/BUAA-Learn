@@ -146,11 +146,11 @@ fn bundled_frontend_includes_uncompressed_spa_entry_points() {
         .contains("/app.js"));
     assert_eq!(
         &files["app.js"][..],
-        include_bytes!("../../buaa_agent/static/app.js")
+        include_bytes!("../../frontend/webview/app.js")
     );
     assert_eq!(
         &files["app.css"][..],
-        include_bytes!("../../buaa_agent/static/app.css")
+        include_bytes!("../../frontend/webview/app.css")
     );
 }
 

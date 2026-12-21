@@ -153,7 +153,7 @@ pub(super) fn scan(db: &Store, o: &str, states: &Value, f: Filter) -> Result<Val
     let mut refined = 0;
     let mut unrefined = 0;
     let cache = refinements(db, o)?;
-    let settings = assistant_service::settings(db, o)?;
+    let settings = model_service::settings(db, o)?;
     let model = settings["model"].as_str().unwrap_or_default().trim();
     let courses = db.list(o, Kind::Course)?;
     let lessons = match &f.lesson_id {
@@ -220,7 +220,7 @@ pub(super) async fn list(State(s): State<Shared>, Query(f): Query<Filter>) -> Ap
     read_account(s.clone(), move |db, o| {
         let mut result = scan(db, o, &states(db, o)?, f)?;
         result["refinement"]["model_ready"] =
-            json!(assistant_service::client_config(&s.data_directory, db, o)?.is_some());
+            json!(model_service::client_config(&s.data_directory, db, o)?.is_some());
         result["refinement"]["running"] = json!(s.refinements.status(o)?.status == "running");
         Ok(result)
     })
@@ -307,6 +307,8 @@ fn update(db: &mut Store, o: &str, id: &str, e: Edit, t: Option<Task>) -> Result
             ] {
                 task[field] = clue[field].clone()
             }
+            task["source_quote"] = clue["quote"].clone();
+            task["source_kind"] = clue["kind"].clone();
             writes.push(json!({"kind":"task","id":tid,"body":task}));
             Some(task)
         }
@@ -435,16 +437,8 @@ pub(super) async fn refine_start(
     start(s, input.map(|j| j.0).map_err(|_| INVALID), None).await
 }
 
-pub(super) fn listen(s: &Shared) {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    *s.auth.material_events.lock().unwrap() = Some(tx);
-    let weak = Arc::downgrade(s);
-    tokio::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            let Some(state) = weak.upgrade() else { break };
-            let _ = start(state, Ok(Refine::default()), Some(event)).await;
-        }
-    });
+pub(super) async fn refine_material(state: Shared, owner: String, lesson: String) {
+    let _ = start(state, Ok(Refine::default()), Some((owner, lesson))).await;
 }
 
 impl Run {
@@ -530,8 +524,7 @@ async fn start(
         if event.as_ref().is_some_and(|(owner, _)| owner != o) {
             return Err(UNAUTHORIZED_OWNER);
         }
-        let config =
-            assistant_service::client_config(&s.data_directory, db, o)?.ok_or(NOT_READY)?;
+        let config = model_service::client_config(&s.data_directory, db, o)?.ok_or(NOT_READY)?;
         let status = s.refinements.status(o)?;
         if !automatic && status.status == "running" {
             return Ok(json!(status));
@@ -620,7 +613,7 @@ async fn refine_one(s: &Shared, owner: &str, job: Job) -> Result<(), &'static st
         if o != expected {
             return Err(UNAUTHORIZED_OWNER);
         }
-        let config = assistant_service::client_config(&root, db, o)?
+        let config = model_service::client_config(&root, db, o)?
             .filter(|c| c.model == job.key.model)
             .ok_or(NOT_READY)?;
         let context = job.context(db, o)?;
@@ -647,7 +640,7 @@ async fn refine_one(s: &Shared, owner: &str, job: Job) -> Result<(), &'static st
     let expected = owner.to_owned();
     let _ = account(s.clone(), move |db, o| {
         if o != expected
-            || assistant_service::settings(db, o)?["model"]
+            || model_service::settings(db, o)?["model"]
                 .as_str()
                 .unwrap_or_default()
                 .trim()

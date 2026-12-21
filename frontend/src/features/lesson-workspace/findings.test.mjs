@@ -37,3 +37,11 @@ test('saved findings survive without subtitles and the same source is not repeat
     assert.deepEqual(lessonFindings({...lesson, analysis, clues: [homework]}).assignments, [saved])
   }
 })
+
+test('legacy notice links to its quote without repeating it', () => {
+  const saved = {text: '下周三期末考试'}
+  const clue = {...homework, kind: 'exam', quote: '注意，下周三期末考试，带好学生证。'}
+  const result = lessonFindings({...lesson, analysis: {notices: [saved]}, clues: [clue]})
+  assert.deepEqual(result.notices, [{...saved, start: 0, evidence_ids: ['s0']}])
+  assert.equal(saved.start, undefined)
+})

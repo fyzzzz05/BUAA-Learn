@@ -4,7 +4,9 @@
 
 ## 本地开发环境准备
 
-### 1. 后端（Python 3.11+）
+当前发布版使用 Tauri、React 和 Rust。原生环境准备和启动命令见[本地开发指南](docs/development.md)。仓库也保留旧版服务的独立验证流程。
+
+### 1. 旧版后端（Python 3.11+）
 
 ```bash
 python3 -m venv .venv
@@ -18,7 +20,7 @@ python -m pip install -e ".[dev,replay]"
 python -m buaa_agent --port 8765
 ```
 
-### 2. 前端（Node.js 22+ / React 19 + TypeScript + Tailwind CSS v4）
+### 2. 前端（Node.js 24 / React 19 + TypeScript + Tailwind CSS v4）
 
 ```bash
 cd frontend
@@ -27,9 +29,9 @@ npm run typecheck
 npm run build -- --desktop-only
 ```
 
-构建产物会输出到 `buaa_agent/static/`，刷新本地服务页面即可预览。
+原生构建输出到 `frontend/webview/`，与前端源码一起提交。旧版 Python 服务使用 `buaa_agent/static/`。
 
-### 3. 桌面端测试（Electron）
+### 3. 旧版桌面端测试（Electron）
 
 ```bash
 cd desktop
@@ -42,7 +44,12 @@ npm test
 在发起 Pull Request 之前，请确认以下命令全部通过：
 
 ```bash
-# 后端代码风格与单元测试
+# 原生后端
+cargo test --locked --manifest-path native/core/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml --features custom-protocol
+
+# Python 代码风格与单元测试
 ruff check buaa_agent tests
 python -m pytest -q
 
