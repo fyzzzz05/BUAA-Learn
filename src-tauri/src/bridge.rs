@@ -84,10 +84,15 @@ pub trait SaveFileHost: Send + Sync {
     ) -> Result<Option<PathBuf>, String>;
 }
 
+pub trait UpdateInstallHost: Send + Sync {
+    fn launch_installer(&self, path: &std::path::Path) -> Result<(), String>;
+}
+
 pub struct BridgeConfig {
     pub data_directory: PathBuf,
     pub assets: StaticAssets,
     pub save_host: Option<Arc<dyn SaveFileHost>>,
+    pub update_host: Option<Arc<dyn UpdateInstallHost>>,
 }
 
 impl BridgeConfig {
@@ -98,6 +103,7 @@ impl BridgeConfig {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../frontend/webview"),
             ),
             save_host: None,
+            update_host: None,
         }
     }
 }
@@ -127,6 +133,8 @@ struct Bridge {
     refinements: Arc<clues_service::Refinements>,
     pack_runs: Mutex<HashMap<(String, String), Value>>,
     save_host: Option<Arc<dyn SaveFileHost>>,
+    update_host: Option<Arc<dyn UpdateInstallHost>>,
+    updates: Arc<crate::updates::UpdateManager>,
 }
 
 type Shared = Arc<Bridge>;
@@ -182,6 +190,8 @@ async fn start_with_refinements(
         refinements,
         pack_runs: Mutex::new(HashMap::new()),
         save_host: config.save_host,
+        update_host: config.update_host,
+        updates: Arc::new(crate::updates::UpdateManager::default()),
     });
     analysis_service::listen(&state, events);
     daily_service::timer(Arc::downgrade(&state));
@@ -215,6 +225,10 @@ async fn start_with_refinements(
         )
         .route("/api/app/info", get(app_info))
         .route("/api/app/check-update", post(check_update))
+        .route("/api/app/update/status", get(update_status))
+        .route("/api/app/update/download", post(update_download))
+        .route("/api/app/update/cancel", post(update_cancel))
+        .route("/api/app/update/install", post(update_install))
         .route("/api/app/open-data-dir", post(open_data_dir))
         .route("/api/state", get(app_state))
         .route(
@@ -436,11 +450,61 @@ async fn app_info(State(state): State<Shared>) -> Json<Value> {
     }))
 }
 
-async fn check_update() -> ApiResult {
-    crate::updates::check()
+async fn check_update(State(state): State<Shared>) -> ApiResult {
+    crate::updates::check(&state.updates, &state.data_directory)
         .await
         .map(Json)
         .map_err(|msg| ApiError(StatusCode::BAD_GATEWAY, msg))
+}
+
+async fn update_status(State(state): State<Shared>) -> Json<Value> {
+    Json(state.updates.status())
+}
+
+async fn update_download(State(state): State<Shared>) -> ApiResult {
+    if !state.updates.has_target() {
+        crate::updates::check(&state.updates, &state.data_directory)
+            .await
+            .map_err(|msg| ApiError(StatusCode::BAD_GATEWAY, msg))?;
+    }
+    state
+        .updates
+        .start_download(state.data_directory.clone())
+        .map(Json)
+        .map_err(|msg| ApiError(StatusCode::BAD_REQUEST, msg))
+}
+
+async fn update_cancel(State(state): State<Shared>) -> Json<Value> {
+    Json(state.updates.cancel())
+}
+
+async fn update_install(State(state): State<Shared>) -> ApiResult {
+    let Some(host) = state.update_host.clone() else {
+        return Err(ApiError(
+            StatusCode::NOT_IMPLEMENTED,
+            "当前平台暂不支持应用内拉起安装程序",
+        ));
+    };
+    let updates = state.updates.clone();
+    let root = state.data_directory.clone();
+    tokio::task::spawn_blocking(move || {
+        let path = updates
+            .verified_installer(&root)
+            .map_err(|msg| ApiError(StatusCode::BAD_REQUEST, msg))?;
+        host.launch_installer(&path).map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "无法启动安装程序，请尝试在浏览器下载",
+            )
+        })?;
+        Ok(json!({
+            "ok": true,
+            "install_mode": crate::updates::install_mode(std::env::consts::OS)
+        }))
+    })
+    .await
+    .map_err(|_| INTERNAL)?
+    .map(Json)
 }
 
 async fn open_data_dir(State(state): State<Shared>) -> ApiResult {
