@@ -1,7 +1,7 @@
 import {api} from './api'
 
-type LessonAction = 'open' | 'materials' | 'analyze' | 'slides/export'
-type LessonFile = 'subtitles.vtt' | 'transcript.txt' | 'export' | 'slides/pdf'
+type LessonAction = 'open' | 'materials' | 'slides/export'
+type LessonFile = 'subtitles.vtt' | 'transcript.txt' | 'slides/pdf'
 
 export function lessonPath(id: string, action?: LessonAction) {
   return '/lessons/' + encodeURIComponent(id) + (action ? '/' + action : '')

@@ -55,7 +55,7 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
     const item = lessonData?.lesson
     if (!lessonData || !item || item.id !== lessonId || item.course_id !== courseId ||
         !state?.auth.logged_in || state.auth.recording_authorized === false ||
-        !item.has_recording || item.has_materials || lessonData.materials || item.has_analysis) return
+        !item.has_recording || item.has_materials || lessonData.materials) return
     if (requestedLesson.current === item.id) return
     requestedLesson.current = item.id
     void enqueueAction(lessonPath(item.id, 'open'))
@@ -71,7 +71,7 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
   }, [completed])
 
   const fetched = state?.jobs.find(j => j.status === 'completed' &&
-    (j.kind === 'materials' || j.kind === 'analyze') && courseData?.lessons.some(l => l.id === j.target))
+    j.kind === 'materials' && courseData?.lessons.some(l => l.id === j.target))
   const lastFetched = useRef(fetched?.id)
   useEffect(() => {
     if (!fetched || lastFetched.current === fetched.id) return

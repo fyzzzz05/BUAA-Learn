@@ -8,10 +8,6 @@ pub(super) fn routes() -> Router<Shared> {
         .route("/api/lessons/{lesson_id}/subtitles.vtt", get(subtitles))
         .route("/api/lessons/{lesson_id}/transcript.txt", get(transcript))
         .route("/api/lessons/{lesson_id}/export", get(notes))
-        .route(
-            "/api/lessons/{lesson_id}/analyze",
-            post(analysis_service::analyze),
-        )
 }
 fn timestamp(seconds: f64) -> String {
     let ms = (seconds * 1000.).round() as u64;

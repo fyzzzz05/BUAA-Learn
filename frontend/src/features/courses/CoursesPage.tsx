@@ -75,7 +75,7 @@ export function CoursesPage({onNavigate}: {onNavigate: (href: string) => void}) 
           title="还没有本学期课程"
           description={
             state?.auth.logged_in
-              ? '同步学校课程目录后，即可按课程整理课堂时间轴与复习材料。'
+              ? '同步学校课程目录后，即可按课程查看智学课堂速览与复习材料。'
               : '登录北航统一身份认证以拉取本学期课程列表。'
           }
           action={

@@ -98,15 +98,13 @@ fn titles<'a>(items: impl Iterator<Item = &'a Value>) -> String {
 }
 
 pub(super) fn enrich(lesson: &mut Value, analysis: &Value, material: &Value) {
-    let mut sections = rows(&analysis["sections"])
-        .iter()
-        .filter(|s| s["kind"] != "gap")
-        .peekable();
     let chapters = rows(&material["platform_chapters"]);
     let summary = &material["platform_summary"];
-    let brief = if sections.peek().is_some() {
-        titles(sections)
-    } else if let Some(text) = summary["overview"].as_str().filter(|s| !s.is_empty()) {
+    let overview = summary["overview"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let brief = if let Some(text) = overview {
         text.chars().take(80).collect()
     } else {
         titles(chapters.iter())
@@ -114,6 +112,8 @@ pub(super) fn enrich(lesson: &mut Value, analysis: &Value, material: &Value) {
     let keywords = rows(&summary["keywords"])
         .iter()
         .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .take(4)
         .collect::<Vec<_>>();
     if !brief.is_empty() {
@@ -123,7 +123,7 @@ pub(super) fn enrich(lesson: &mut Value, analysis: &Value, material: &Value) {
         lesson["keywords"] = json!(keywords);
     }
     lesson["has_platform_summary"] =
-        json!(!chapters.is_empty() || summary.as_object().is_some_and(|o| !o.is_empty()));
+        json!(!chapters.is_empty() || overview.is_some() || !keywords.is_empty());
     lesson["has_materials"] = json!(!material.is_null());
     lesson["has_analysis"] = json!(!analysis.is_null());
     if lesson["duration"].is_null() && lesson["duration_seconds"].is_number() {
