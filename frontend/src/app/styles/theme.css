@@ -3401,14 +3401,21 @@ details[open] > summary .wb-tl-chevron {
   text-align: center;
 }
 
-.wb-slide-lightbox {
+.wb-slide-lightbox-viewport {
   position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+  inset: 0;
   z-index: 95;
-  width: min(1040px, 94vw);
-  max-height: 90vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  pointer-events: none;
+}
+.wb-slide-lightbox {
+  position: relative;
+  pointer-events: auto;
+  width: min(1040px, calc(100vw - 40px));
+  max-height: calc(100dvh - 40px);
   border-radius: 16px;
   background: var(--wb-surface);
   border: 1px solid var(--wb-border-strong);
@@ -3416,23 +3423,46 @@ details[open] > summary .wb-tl-chevron {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  outline: none;
+}
+.wb-slide-lightbox:focus-visible {
+  background: var(--wb-surface);
 }
 .wb-slide-lightbox-bar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 11px 16px;
   background: #faf9f6;
   border-bottom: 1px solid var(--wb-border);
   font-size: 13px;
   font-weight: 600;
 }
-.wb-slide-lightbox img {
-  width: 100%;
-  max-height: calc(90vh - 54px);
-  object-fit: contain;
+.wb-slide-lightbox-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-slide-lightbox-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 12px;
   background: #faf9f6;
+  overflow: hidden;
+}
+.wb-slide-lightbox-stage img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 116px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
 }
 
 /* Toasts */
@@ -6241,10 +6271,16 @@ details[open] > summary .wb-tl-chevron {
     gap: 10px;
     font-size: 11px;
   }
+  .wb-slide-lightbox-viewport {
+    padding: 8px;
+  }
   .wb-slide-lightbox {
     width: calc(100vw - 16px);
-    max-height: 88dvh;
+    max-height: calc(100dvh - 16px);
     border-radius: 12px;
+  }
+  .wb-slide-lightbox-stage img {
+    max-height: calc(100dvh - 88px);
   }
   .wb-tasks-toolbar {
     flex-direction: column;
