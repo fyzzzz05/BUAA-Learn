@@ -38,6 +38,18 @@ fn bundled_assets(context: &tauri::Context<tauri::Wry>) -> StaticAssets {
     StaticAssets::Bundled(files)
 }
 
+fn open_external_if_allowed(handle: &tauri::AppHandle, target: &Url) {
+    if updates::external_link(target) || sso::is_school_host(target) {
+        let app = handle.clone();
+        let link = target.to_string();
+        std::thread::spawn(move || {
+            if app.opener().open_url(link, None::<&str>).is_err() {
+                eprintln!("[external] 无法打开系统浏览器");
+            }
+        });
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = app_context();
@@ -83,19 +95,16 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             let download_origin = origin.clone();
             app.manage(handle.shutdown);
-            let handle = app.handle().clone();
+            let nav_handle = app.handle().clone();
+            let new_window_handle = app.handle().clone();
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .on_navigation(move |target| {
-                    if updates::external_link(target) {
-                        let app = handle.clone();
-                        let link = target.to_string();
-                        std::thread::spawn(move || {
-                            if app.opener().open_url(link, None::<&str>).is_err() {
-                                eprintln!("[updates] 无法打开系统浏览器");
-                            }
-                        });
-                    }
+                    open_external_if_allowed(&nav_handle, target);
                     target.origin() == origin
+                })
+                .on_new_window(move |target, _| {
+                    open_external_if_allowed(&new_window_handle, &target);
+                    tauri::webview::NewWindowResponse::Deny
                 });
             #[cfg(desktop)]
             let window = window.title("BUAA Learn").inner_size(1200.0, 800.0);

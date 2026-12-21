@@ -8,6 +8,14 @@ use url::Url;
 
 const API: &str = "https://api.github.com/repos/fyzzzz05/BUAA-Learn/releases?per_page=30";
 const ROOT: &str = "https://github.com/fyzzzz05/BUAA-Learn/releases";
+const PROJECT_LINKS: &[&str] = &[
+    "https://github.com/fyzzzz05/BUAA-Learn",
+    "https://github.com/fyzzzz05/BUAA-Learn/issues/new/choose",
+    "https://github.com/fyzzzz05/BUAA-Learn/blob/main/CHANGELOG.md",
+    "https://github.com/fyzzzz05/BUAA-Learn/releases",
+    "https://fyzzzz05.github.io/BUAA-Learn/",
+    "https://fyzzzz05.github.io/BUAA-Learn",
+];
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const NETWORK: &str = "无法获取 GitHub 发布信息，请稍后重试。";
 const INVALID: &str = "GitHub 发布信息格式异常。";
@@ -57,9 +65,12 @@ fn installer(v: &Version, suffix: &str) -> (String, String) {
     (name, url)
 }
 
-// The WebView stays on loopback. Only open this repository's exact tag or
-// this device's installer in the system browser, never arbitrary feed links.
+// The WebView stays on loopback. Only open this repository's exact project
+// pages, release tags, or this device's installer in the system browser.
 pub fn external_link(url: &Url) -> bool {
+    if PROJECT_LINKS.contains(&url.as_str()) {
+        return true;
+    }
     let Some(path) = url.as_str().strip_prefix(ROOT) else {
         return false;
     };
@@ -311,6 +322,29 @@ mod tests {
             assert!(!external_link(
                 &Url::parse(&format!("{ROOT}/{path}")).unwrap()
             ));
+        }
+        for url in [
+            "https://github.com/fyzzzz05/BUAA-Learn",
+            "https://github.com/fyzzzz05/BUAA-Learn/issues/new/choose",
+            "https://github.com/fyzzzz05/BUAA-Learn/blob/main/CHANGELOG.md",
+            "https://github.com/fyzzzz05/BUAA-Learn/releases",
+            "https://fyzzzz05.github.io/BUAA-Learn/",
+        ] {
+            assert!(
+                external_link(&Url::parse(url).unwrap()),
+                "should allow {url}"
+            );
+        }
+        for url in [
+            "https://github.com/fyzzzz05/BUAA-Learn/issues/new/choose?template=evil",
+            "https://github.com/fyzzzz05/BUAA-Learn/settings",
+            "https://fyzzzz05.github.io/other/",
+            "http://fyzzzz05.github.io/BUAA-Learn/",
+        ] {
+            assert!(
+                !external_link(&Url::parse(url).unwrap()),
+                "should reject {url}"
+            );
         }
         assert!(external_link(
             &Url::parse(&format!("{ROOT}/tag/desktop-v0.4.0")).unwrap()
