@@ -319,6 +319,7 @@ struct Inner {
     target: Option<UpdateTarget>,
     state: DownloadState,
     cancel: Option<Arc<AtomicBool>>,
+    generation: u64,
 }
 
 #[derive(Default)]
@@ -390,6 +391,10 @@ fn cleanup_old_updates(dir: &Path, keep_name: &str) {
 }
 
 impl UpdateManager {
+    pub fn has_target(&self) -> bool {
+        self.inner.lock().is_ok_and(|g| g.target.is_some())
+    }
+
     pub fn status(&self) -> Value {
         self.inner
             .lock()
@@ -429,9 +434,10 @@ impl UpdateManager {
             if let Some(flag) = &guard.cancel {
                 flag.store(true, Ordering::SeqCst);
             }
+            guard.generation = guard.generation.wrapping_add(1);
+            guard.cancel = None;
             if guard.state.status == "downloading" || guard.state.status == "verifying" {
-                guard.state.status = "idle";
-                guard.state.error = None;
+                guard.state = DownloadState::default();
             }
             return guard.state.to_json();
         }
@@ -442,7 +448,7 @@ impl UpdateManager {
         if install_mode(std::env::consts::OS) == "browser" {
             return Err("当前平台请通过浏览器下载安装包");
         }
-        let (target, cancel_flag) = {
+        let (target, cancel_flag, generation) = {
             let mut guard = self.inner.lock().map_err(|_| "更新状态异常")?;
             if guard.state.status == "downloading" || guard.state.status == "verifying" {
                 return Ok(guard.state.to_json());
@@ -468,6 +474,8 @@ impl UpdateManager {
                 return Ok(guard.state.to_json());
             }
             let cancel = Arc::new(AtomicBool::new(false));
+            guard.generation = guard.generation.wrapping_add(1);
+            let generation = guard.generation;
             guard.cancel = Some(cancel.clone());
             guard.state = DownloadState {
                 status: "downloading",
@@ -477,13 +485,17 @@ impl UpdateManager {
                 total_bytes: target.size,
                 error: None,
             };
-            (target, cancel)
+            (target, cancel, generation)
         };
 
         let manager = Arc::clone(self);
         tokio::spawn(async move {
-            let outcome = download_and_verify(&manager, &data_dir, &target, &cancel_flag).await;
+            let outcome =
+                download_and_verify(&manager, &data_dir, &target, &cancel_flag, generation).await;
             if let Ok(mut guard) = manager.inner.lock() {
+                if guard.generation != generation {
+                    return;
+                }
                 guard.cancel = None;
                 match outcome {
                     Ok(total) => {
@@ -534,11 +546,12 @@ async fn download_and_verify(
     data_dir: &Path,
     target: &UpdateTarget,
     cancel: &AtomicBool,
+    generation: u64,
 ) -> Result<u64, DownloadErr> {
     let dir = updates_dir(data_dir).map_err(DownloadErr::Failed)?;
     cleanup_old_updates(&dir, &target.asset_name);
     let final_path = dir.join(&target.asset_name);
-    let part_path = dir.join(format!("{}.part", target.asset_name));
+    let part_path = dir.join(format!("{}.{generation}.part", target.asset_name));
     let _ = disk::remove_file(&part_path);
 
     let parsed = Url::parse(&target.download_url).map_err(|_| DownloadErr::Failed(INVALID))?;
@@ -554,13 +567,19 @@ async fn download_and_verify(
         .and_then(|r| r.error_for_status())
         .map_err(|_| DownloadErr::Failed("下载安装包失败，请检查网络或改用浏览器下载"))?;
 
+    if cancel.load(Ordering::SeqCst) {
+        return Err(DownloadErr::Cancelled);
+    }
+
     let total_bytes = target.size.or(resp.content_length());
     if let Some(total) = total_bytes {
         if total > MAX_INSTALLER_BYTES {
             return Err(DownloadErr::Failed("安装包体积超出限制"));
         }
         if let Ok(mut g) = manager.inner.lock() {
-            g.state.total_bytes = Some(total);
+            if g.generation == generation {
+                g.state.total_bytes = Some(total);
+            }
         }
     }
 
@@ -592,12 +611,22 @@ async fn download_and_verify(
         }
         hasher.update(&chunk);
         if let Ok(mut g) = manager.inner.lock() {
-            g.state.downloaded_bytes = downloaded;
+            if g.generation == generation {
+                g.state.downloaded_bytes = downloaded;
+            }
         }
     }
 
+    if cancel.load(Ordering::SeqCst) {
+        drop(file);
+        let _ = disk::remove_file(&part_path);
+        return Err(DownloadErr::Cancelled);
+    }
+
     if let Ok(mut g) = manager.inner.lock() {
-        g.state.status = "verifying";
+        if g.generation == generation {
+            g.state.status = "verifying";
+        }
     }
     if file.sync_all().is_err() {
         drop(file);
@@ -616,6 +645,10 @@ async fn download_and_verify(
     if digest != target.sha256 {
         let _ = disk::remove_file(&part_path);
         return Err(DownloadErr::Failed("安装包 SHA-256 校验未通过，请重试"));
+    }
+    if cancel.load(Ordering::SeqCst) {
+        let _ = disk::remove_file(&part_path);
+        return Err(DownloadErr::Cancelled);
     }
     if disk::rename(&part_path, &final_path).is_err() {
         let _ = disk::remove_file(&part_path);

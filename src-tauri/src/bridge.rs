@@ -462,6 +462,11 @@ async fn update_status(State(state): State<Shared>) -> Json<Value> {
 }
 
 async fn update_download(State(state): State<Shared>) -> ApiResult {
+    if !state.updates.has_target() {
+        crate::updates::check(&state.updates, &state.data_directory)
+            .await
+            .map_err(|msg| ApiError(StatusCode::BAD_GATEWAY, msg))?;
+    }
     state
         .updates
         .start_download(state.data_directory.clone())
