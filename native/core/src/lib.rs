@@ -7,17 +7,12 @@ use thiserror::Error;
 
 pub mod analysis_pipeline;
 pub mod automation;
-pub mod automation_execution;
 pub mod clues;
 pub mod course_pack;
 pub mod extraction;
-pub mod extraction_ffi;
-pub mod ffi;
 pub mod learning;
-pub mod legacy_windows;
 pub mod materials;
 pub mod network;
-pub mod school_ffi;
 pub mod search;
 pub mod slide_image;
 pub mod slide_pdf;

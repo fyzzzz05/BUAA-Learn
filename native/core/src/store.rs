@@ -31,8 +31,6 @@ pub enum StoreError {
     InvalidAnalysis,
     #[error("课堂材料已变化，请重新生成学习笔记")]
     MaterialsChanged,
-    #[error("本地数据库版本或结构不受支持，请保留数据并更新应用")]
-    UnsupportedSchema,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -102,117 +100,6 @@ pub struct LegacyAccountPreview {
     pub conflicts_by_kind: std::collections::BTreeMap<String, usize>,
 }
 impl Store {
-    pub const WINDOWS_SCHEMA_VERSION: u32 = 1;
-    const WINDOWS_APPLICATION_ID: i64 = 0x42554141;
-
-    /// Windows workspace initialization. Existing unversioned native stores are
-    /// backed up (including WAL contents) before any schema/version change.
-    /// Hosts must hold their workspace lease and supply an unused backup path.
-    pub fn open_versioned(path: &Path, backup: &Path) -> Result<(Self, bool), StoreError> {
-        if path == backup || backup.exists() {
-            return Err(StoreError::InvalidPath);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(path)?;
-        }
-        let mut db = Connection::open(path)?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
-        let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        let application: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        if version > Self::WINDOWS_SCHEMA_VERSION
-            || (application != 0 && application != Self::WINDOWS_APPLICATION_ID)
-            || (version != 0 && application != Self::WINDOWS_APPLICATION_ID)
-        {
-            return Err(StoreError::UnsupportedSchema);
-        }
-        let tables: Vec<String> = {
-            let mut query = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?;
-            let rows = query.query_map([], |r| r.get(0))?;
-            rows.collect::<Result<_, _>>()?
-        };
-        let existing = !tables.is_empty();
-        if existing {
-            if tables != ["records", "settings"] {
-                return Err(StoreError::UnsupportedSchema);
-            }
-            for (table, expected) in [
-                (
-                    "records",
-                    vec![
-                        ("owner", 1, 1),
-                        ("kind", 1, 2),
-                        ("id", 1, 3),
-                        ("body", 1, 0),
-                        ("updated", 1, 0),
-                    ],
-                ),
-                ("settings", vec![("key", 0, 1), ("value", 1, 0)]),
-            ] {
-                let mut query = db.prepare(&format!("PRAGMA table_info({table})"))?;
-                let rows = query.query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, i32>(3)?,
-                        r.get::<_, i32>(5)?,
-                    ))
-                })?;
-                let columns = rows.collect::<Result<Vec<_>, _>>()?;
-                if columns.len() != expected.len()
-                    || columns.iter().zip(expected).any(
-                        |((name, ty, required, key), (want, req, pk))| {
-                            name != want
-                                || !ty.eq_ignore_ascii_case("TEXT")
-                                || *required != req
-                                || *key != pk
-                        },
-                    )
-                {
-                    return Err(StoreError::UnsupportedSchema);
-                }
-            }
-        } else if version != 0 || application != 0 {
-            return Err(StoreError::UnsupportedSchema);
-        }
-        let backed_up = existing && version < Self::WINDOWS_SCHEMA_VERSION;
-        if backed_up {
-            let target = backup.to_str().ok_or(StoreError::InvalidPath)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                std::fs::OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .mode(0o600)
-                    .open(backup)?;
-            }
-            #[cfg(not(unix))]
-            std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(backup)?;
-            if let Err(error) = db.execute("VACUUM INTO ?1", [target]) {
-                let _ = std::fs::remove_file(backup);
-                return Err(StoreError::Database(error));
-            }
-        }
-        if version < Self::WINDOWS_SCHEMA_VERSION {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS records(owner TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY(owner,kind,id)); CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
-            tx.pragma_update(None, "application_id", Self::WINDOWS_APPLICATION_ID)?;
-            tx.pragma_update(None, "user_version", Self::WINDOWS_SCHEMA_VERSION)?;
-            tx.commit()?;
-        }
-        db.pragma_update(None, "journal_mode", "WAL")?;
-        Ok((Self { db }, backed_up))
-    }
-
     pub fn get_setting(&self, key: &str) -> Result<Value, StoreError> {
         if key.trim().is_empty() {
             return Err(StoreError::InvalidIdentifier);
@@ -642,85 +529,8 @@ mod tests {
         ))
     }
     #[test]
-    fn windows_schema_upgrade_backs_up_wal_and_keeps_records() {
+    fn batch_rolls_back_on_invalid_record() {
         let path = temp_db();
-        let backup = temp_db();
-        let old = Store::open(&path).unwrap();
-        old.db.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
-        old.set_setting("profile", &serde_json::json!({"owner":"alice"}))
-            .unwrap();
-        let (store, created) = Store::open_versioned(&path, &backup).unwrap();
-        assert!(created);
-        assert_eq!(store.get_setting("profile").unwrap()["owner"], "alice");
-        let saved = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let version: u32 = saved
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 0);
-        let value: String = saved
-            .query_row("SELECT value FROM settings WHERE key='profile'", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert!(value.contains("alice"));
-        drop(saved);
-        drop(old);
-        drop(store);
-        let unused_backup = temp_db();
-        let (again, created) = Store::open_versioned(&path, &unused_backup).unwrap();
-        assert!(!created && !unused_backup.exists());
-        drop(again);
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_file(backup).unwrap();
-    }
-
-    #[test]
-    fn windows_schema_rejects_future_or_foreign_database_without_changes() {
-        for (version, app) in [(2, Store::WINDOWS_APPLICATION_ID), (0, 1234)] {
-            let path = temp_db();
-            let backup = temp_db();
-            let db = Connection::open(&path).unwrap();
-            db.execute_batch(
-                "CREATE TABLE protected(value TEXT); INSERT INTO protected VALUES('keep');",
-            )
-            .unwrap();
-            db.pragma_update(None, "user_version", version).unwrap();
-            db.pragma_update(None, "application_id", app).unwrap();
-            drop(db);
-            let before = std::fs::read(&path).unwrap();
-            assert!(matches!(
-                Store::open_versioned(&path, &backup),
-                Err(StoreError::UnsupportedSchema)
-            ));
-            assert_eq!(std::fs::read(&path).unwrap(), before);
-            assert!(!backup.exists());
-            std::fs::remove_file(path).unwrap();
-        }
-        let path = temp_db();
-        let backup = temp_db();
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch("CREATE TABLE unrelated(value TEXT)")
-            .unwrap();
-        drop(db);
-        assert!(matches!(
-            Store::open_versioned(&path, &backup),
-            Err(StoreError::UnsupportedSchema)
-        ));
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn windows_backup_failure_does_not_stamp_version_and_batch_rolls_back() {
-        let path = temp_db();
-        let store = Store::open(&path).unwrap();
-        let backup = temp_db().join("missing-folder.sqlite3");
-        assert!(Store::open_versioned(&path, &backup).is_err());
-        let version: u32 = store
-            .db
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 0);
-        drop(store);
         let mut store = Store::open(&path).unwrap();
         let rows = serde_json::json!([
             {"kind":"course","id":"c","body":{"value":1}},

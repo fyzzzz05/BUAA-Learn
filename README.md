@@ -118,11 +118,11 @@ cd BUAA-Learn
 
 # 1. Build the React 19 frontend
 npm --prefix frontend ci
-npm --prefix frontend run build -- --desktop-only
+npm --prefix frontend run build
 
 # 2. Run Rust core & bridge tests
-cargo test --manifest-path native/core/Cargo.toml
-cargo test --manifest-path src-tauri/Cargo.toml --features custom-protocol
+cargo test --locked --manifest-path native/core/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml --features custom-protocol
 
 # 3. Launch Tauri desktop dev preview
 npx --yes @tauri-apps/cli@^2 dev

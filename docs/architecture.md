@@ -2,7 +2,7 @@
 
 Tauri 加载 `frontend/webview` 的 React 页面，Axum 在本机回环地址提供页面和 API。业务数据保存在本地 SQLite 和应用文件目录。学校接口与模型接口分别由 Rust 客户端访问。
 
-[本地开发](development.md) · [跨平台构建](desktop.md) · [旧版 Electron 与 Python 架构](legacy-architecture.md)
+[本地开发](development.md) · [跨平台构建](desktop.md)
 
 ## 模块边界
 
@@ -33,4 +33,6 @@ Tauri 加载 `frontend/webview` 的 React 页面，Axum 在本机回环地址提
 
 修改课次操作时，同时验证 React 发出的请求和原生路由。重点覆盖生成笔记、导出 TXT 与 Markdown、停止和恢复助手任务、课件与资料包下载、跨账号隔离及丢失文件恢复。运行命令见[本地开发指南](development.md)。
 
-旧版 Python 与 Electron 继续使用 `buaa_agent/static`。构建原生页面不会更新该目录。两个运行时的测试分别执行。
+## 旧数据导入
+
+桌面应用启动时，`src-tauri/src/migration.rs` 在本地库满足导入条件时复制旧版 SQLite 和 WAL 快照，通过 `native/core/src/store/legacy.rs` 单向导入，并记录完成标记。已有账号数据不会被覆盖。运行和构建应用都只需要当前技术栈。

@@ -118,11 +118,11 @@ cd BUAA-Learn
 
 # 1. 构建 React 19 前端静态资源
 npm --prefix frontend ci
-npm --prefix frontend run build -- --desktop-only
+npm --prefix frontend run build
 
 # 2. 运行 Rust 核心与桥接测试
-cargo test --manifest-path native/core/Cargo.toml
-cargo test --manifest-path src-tauri/Cargo.toml --features custom-protocol
+cargo test --locked --manifest-path native/core/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml --features custom-protocol
 
 # 3. 启动 Tauri 桌面端开发预览
 npx --yes @tauri-apps/cli@^2 dev

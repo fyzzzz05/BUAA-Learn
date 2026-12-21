@@ -15,7 +15,8 @@ body:
       options:
         - SSO 登录与账号同步
         - 智学北航回放与材料获取
-        - 课次工作台（时间轴 / 摘要 / 导出）
+        - 课次工作台（时间轴 / 课件 / 导出）
+        - 学习空间
         - 学习助手（课程问答与出处核对）
         - 课程自动化
         - 桌面端安装与更新
@@ -31,7 +32,8 @@ body:
         - macOS (Apple Silicon / arm64)
         - macOS (Intel / x64)
         - Windows (x64)
-        - 源码运行 (Web / CLI)
+        - Android (arm64)
+        - 源码运行 (Tauri)
     validations:
       required: true
 

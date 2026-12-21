@@ -51,7 +51,7 @@ jobs:
         name: Build frontend for the embedded WebView
         run: |
           npm ci --no-audit --no-fund
-          npm run build -- --desktop-only
+          npm run build
         shell: bash
         working-directory: frontend
       - name: Typecheck release frontend
@@ -63,6 +63,7 @@ jobs:
         run: |
           cargo test --locked
           cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
       - name: Check Tauri with both protocols
         working-directory: src-tauri
         run: |
