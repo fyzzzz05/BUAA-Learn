@@ -32,14 +32,11 @@ import {
   SkeletonBlock,
   StatusBadge,
 } from '@/shared/ui/workbench'
-
-const MISSING_LABELS: Record<string, string> = {
-  no_recording: '无回放',
-  no_transcript: '无字幕',
-  no_platform_summary: '缺智学摘要',
-  no_slides: '缺课件',
-  partial_slide_images: '部分本地课件图片缺失',
-}
+import {
+  completedCourseJobKey,
+  needsOverviewReconcile,
+  resolvePackAvailability,
+} from './packState'
 
 const MIME_BY_FORMAT: Record<PackFormat, string> = {
   zip: 'application/zip',
@@ -111,6 +108,9 @@ export function CoursePackPage({
   const [lessonsOpen, setLessonsOpen] = useState(false)
   const [lessonFilterOpen, setLessonFilterOpen] = useState(false)
   const handledRunIdRef = useRef<string | null>(null)
+  const prevBatchRunningRef = useRef(false)
+  const lastCompletedJobRef = useRef<{courseId: string; key: string}>({courseId: '', key: ''})
+  const reconciledKeyRef = useRef<string>('')
   const loadSeqRef = useRef(0)
 
   const canPickSavePath = Boolean(appInfo?.can_pick_save_path)
@@ -174,22 +174,70 @@ export function CoursePackPage({
   useEffect(() => {
     if (selectedCourseId) {
       handledRunIdRef.current = null
+      prevBatchRunningRef.current = false
+      reconciledKeyRef.current = ''
       setRunState(null)
       void loadCoursePack(selectedCourseId)
     }
   }, [selectedCourseId, loadCoursePack])
 
+  const courseJobRunning = Boolean(
+    selectedCourseId &&
+      state?.jobs.some(
+        j =>
+          (j.status === 'queued' || j.status === 'running') &&
+          (j.kind === 'batch-fetch' || j.kind === 'course-sync') &&
+          j.target === selectedCourseId,
+      ),
+  )
   const pipelineRunning =
-    startingRun || runState?.status === 'running' || batch?.status === 'running'
+    startingRun || runState?.status === 'running' || batch?.status === 'running' || courseJobRunning
+
+  const completedJobKey = useMemo(
+    () => completedCourseJobKey(state?.jobs, selectedCourseId),
+    [state?.jobs, selectedCourseId],
+  )
+
+  useEffect(() => {
+    prevBatchRunningRef.current = batch?.status === 'running'
+  }, [batch?.status])
+
+  useEffect(() => {
+    if (!selectedCourseId) return
+    const prev = lastCompletedJobRef.current
+    if (prev.courseId !== selectedCourseId) {
+      lastCompletedJobRef.current = {courseId: selectedCourseId, key: completedJobKey}
+      return
+    }
+    if (!completedJobKey || prev.key === completedJobKey) return
+    lastCompletedJobRef.current = {courseId: selectedCourseId, key: completedJobKey}
+    void loadCoursePack(selectedCourseId, true)
+  }, [selectedCourseId, completedJobKey, loadCoursePack])
+
+  const reconcileKey = useMemo(
+    () => needsOverviewReconcile(overview, batch, selectedCourseId),
+    [overview, batch, selectedCourseId],
+  )
+
+  useEffect(() => {
+    if (!selectedCourseId || !reconcileKey || pipelineRunning) return
+    if (reconciledKeyRef.current === reconcileKey) return
+    reconciledKeyRef.current = reconcileKey
+    void loadCoursePack(selectedCourseId, true)
+  }, [selectedCourseId, reconcileKey, pipelineRunning, loadCoursePack])
 
   useEffect(() => {
     if (!pipelineRunning || !selectedCourseId) return
+    let cancelled = false
     const timer = window.setInterval(async () => {
       try {
         const [nextRun, nextBatch] = await Promise.all([
           api<CoursePackRunState>(`/courses/${encodeURIComponent(selectedCourseId)}/pack/run`),
           api<BatchFetchState>(`/courses/${encodeURIComponent(selectedCourseId)}/batch-fetch`),
         ])
+        if (cancelled) return
+        const batchFinished = prevBatchRunningRef.current && nextBatch.status !== 'running'
+        prevBatchRunningRef.current = nextBatch.status === 'running'
         setRunState(nextRun)
         setBatch(nextBatch)
         if (
@@ -226,12 +274,18 @@ export function CoursePackPage({
           void refresh()
           notify(nextRun.error || '资料包导出失败', 'danger')
           await loadCoursePack(selectedCourseId, true)
+        } else if (batchFinished) {
+          void refresh()
+          await loadCoursePack(selectedCourseId, true)
         }
       } catch {
         // Ignore transient poll errors.
       }
     }, 450)
-    return () => window.clearInterval(timer)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
   }, [pipelineRunning, selectedCourseId, selectedCourse?.name, loadCoursePack, notify, triggerDownload, refresh])
 
   const saveConfig = useCallback(
@@ -369,13 +423,12 @@ export function CoursePackPage({
   }
 
   const summary = overview?.summary
+  const {availableLessons, totalLessons} = resolvePackAvailability(overview, batch)
   const incrementalCount = (summary?.new_lessons || 0) + (summary?.updated_lessons || 0)
   const hasLastExport = Boolean(overview?.last_export)
   const needsFetch = Boolean(
     state?.auth.logged_in &&
-      ((summary?.total_lessons ?? 0) === 0 ||
-        (batch?.pending ?? 0) > 0 ||
-        (batch?.failed ?? 0) > 0),
+      (totalLessons === 0 || (batch?.pending ?? 0) > 0 || (batch?.failed ?? 0) > 0),
   )
 
   const hasTextSelected = Boolean(
@@ -478,8 +531,8 @@ export function CoursePackPage({
         <div className="wb-pack-course-bar-meta">
           {selectedCourse?.teachers && <span className="wb-pack-msg">{selectedCourse.teachers}</span>}
           {overview && (
-            <StatusBadge tone={(summary?.available_lessons ?? 0) > 0 ? 'blue' : 'neutral'}>
-              已就绪 {summary?.available_lessons ?? 0} / {summary?.total_lessons ?? 0} 讲
+            <StatusBadge tone={availableLessons > 0 ? 'blue' : 'neutral'}>
+              已就绪 {availableLessons} / {totalLessons} 讲
             </StatusBadge>
           )}
           {state?.auth.logged_in && (
@@ -574,11 +627,6 @@ export function CoursePackPage({
                             }}
                           />
                           <span>{row.title}</span>
-                          {row.missing.length > 0 && (
-                            <small>
-                              {row.missing.map(m => MISSING_LABELS[m] || m).join(' · ')}
-                            </small>
-                          )}
                         </label>
                       )
                     })}
@@ -650,7 +698,7 @@ export function CoursePackPage({
                   disabled={
                     pipelineRunning ||
                     !hasAnyContentSelected ||
-                    (!needsFetch && (summary?.available_lessons ?? 0) === 0) ||
+                    (!needsFetch && availableLessons === 0) ||
                     (overview.lessons.length > 0 && selectedLessonCount === 0)
                   }
                   onClick={() => void handleOneStepExport('full')}
