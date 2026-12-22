@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 mod render;
@@ -209,7 +209,7 @@ struct FileStamp {
     #[cfg(unix)]
     identity: (u64, u64, i64, i64),
 }
-fn stamp(path: &PathBuf) -> io::Result<FileStamp> {
+fn stamp(path: &Path) -> io::Result<FileStamp> {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     let m = path.symlink_metadata()?;

@@ -8,23 +8,22 @@ import pytest
 from scripts import ci_plan, release_version
 
 
-@pytest.mark.parametrize("path,tauri,native", [
-    ("docs/desktop.md", False, False),
-    ("frontend/src/course/index.ts", True, False),
-    ("frontend/src/shared/ui/input.tsx", True, True),
-    ("native/core/src/lib.rs", True, True),
-    ("native/windows/test.cs", False, True),
-    ("src-tauri/tauri.conf.json", True, False),
-    ("scripts/setup_android_ci.sh", True, False),
-    (".github/workflows/windows-native.yml", False, True),
+@pytest.mark.parametrize("path,tauri", [
+    ("docs/desktop.md", False),
+    ("frontend/src/features/courses/index.ts", True),
+    ("frontend/src/shared/ui/input.tsx", True),
+    ("native/core/src/lib.rs", True),
+    ("src-tauri/tauri.conf.json", True),
+    ("scripts/setup_android_ci.sh", True),
+    (".github/workflows/tauri-cross-platform.yml", True),
 ])
-def test_plan(path, tauri, native):
-    assert ci_plan.checks([path]) == {"tauri": tauri, "native": native}
+def test_plan(path, tauri):
+    assert ci_plan.checks([path]) == {"tauri": tauri}
 
 
 def test_release_preparation_and_trigger(tmp_path, monkeypatch):
     for path in ("src-tauri/tauri.conf.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock",
-                 "pyproject.toml", "CHANGELOG.md", "README.md", "README.zh-CN.md",
+                 "CHANGELOG.md", "README.md", "README.zh-CN.md",
                  "docs/getting-started.md", "landing/index.html"):
         target = tmp_path / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -53,7 +52,7 @@ def test_release_preparation_and_trigger(tmp_path, monkeypatch):
           "head": {"ref": "dev", "repo": {"full_name": "owner/repo"}}}
     Path("event.json").write_text(json.dumps({"pull_request": pr}))
     ci_plan.main()
-    assert Path("output").read_text().splitlines() == ["tauri=true", "native=false", "release="]
+    assert Path("output").read_text().splitlines() == ["tauri=true", "release="]
     pr["head"]["repo"]["full_name"] = "fork/repo"
     Path("event.json").write_text(json.dumps({"pull_request": pr}))
     with pytest.raises(SystemExit, match="dev"):
@@ -61,7 +60,7 @@ def test_release_preparation_and_trigger(tmp_path, monkeypatch):
     Path("event.json").write_text(json.dumps({"before": "base"}))
     ci_plan.main()
     assert Path("output").read_text().endswith(f"release={future}\n")
-    release_version.PROJECT.write_text('[project]\nversion = "0.0.1"')
+    release_version.MANIFEST.write_text('[package]\nversion = "0.0.1"')
     with pytest.raises(ValueError, match="mismatch"):
         ci_plan.main()
     with pytest.raises(ValueError, match="increase"):

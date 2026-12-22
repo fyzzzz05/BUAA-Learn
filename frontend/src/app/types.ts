@@ -4,6 +4,18 @@ export interface AppInfo {
   platform: string
   arch: string
   can_open_data_dir: boolean
+  can_pick_save_path?: boolean
+}
+
+export interface AppUpdateDownloadState {
+  status: 'idle' | 'downloading' | 'verifying' | 'ready' | 'error'
+  version: string | null
+  asset_name: string | null
+  downloaded_bytes: number
+  total_bytes: number | null
+  progress: number | null
+  error: string | null
+  install_mode: 'installer' | 'dmg' | 'browser'
 }
 
 export interface AppUpdate {
@@ -13,6 +25,11 @@ export interface AppUpdate {
   release_url: string
   download_url: string | null
   asset_name: string | null
+  size?: number | null
+  sha256?: string | null
+  install_mode?: 'installer' | 'dmg' | 'browser'
+  can_download_in_app?: boolean
+  download_state?: AppUpdateDownloadState
   notes: string
 }
 
@@ -103,6 +120,11 @@ export interface AutomationRule {
 }
 
 export interface TaskItem {
+  start?: number
+  source_quote?: string
+  source_kind?: string
+  source_clue_id?: string
+  source_starts?: number[]
   id: string
   course_id: string
   course_name: string
@@ -116,6 +138,7 @@ export interface TaskItem {
 }
 
 export interface NoticeItem {
+  source_starts?: number[]
   text: string
   lesson_id: string
   course_id: string
@@ -252,12 +275,32 @@ export interface SlidesPdfStatus {
   created_at?: string
 }
 
+export interface LessonClueStatus {
+  state:
+    | 'no_subtitles'
+    | 'refining'
+    | 'refine_failed'
+    | 'all_ignored'
+    | 'refined'
+    | 'refined_empty'
+    | 'unrefined'
+    | 'rule_empty'
+  model_ready: boolean
+  raw_candidate_count: number
+  ignored_count: number
+  refined: boolean
+  running: boolean
+  error?: string | null
+  refined_at?: string | null
+}
+
 export interface LessonDetailPayload {
   lesson: LessonSummary
   materials: LessonMaterials | null
   analysis: LessonAnalysis | null
   slides_pdf: SlidesPdfStatus | null
   clues?: ClueItem[] | null
+  clue_status?: LessonClueStatus | null
 }
 
 export interface AssistantScopeLesson {

@@ -6,6 +6,7 @@ import {
   CircleUserRound,
   Clock3,
   CornerDownLeft,
+  FolderOpen,
   Library,
   LogIn,
   LogOut,
@@ -45,6 +46,7 @@ const MAIN_NAV = [
   {id: 'today', href: '#/today', label: '今日', icon: Sun},
   {id: 'timetable', href: '#/timetable', label: '课程表', icon: CalendarDays},
   {id: 'courses', href: '#/courses', label: '本学期课程', icon: Library},
+  {id: 'library', href: '#/library', label: '学习空间', icon: FolderOpen},
   {id: 'pack', href: '#/pack', label: 'AI 资料包', icon: Package},
   {id: 'assistant', href: '#/assistant', label: '学习助手', icon: MessageCircle},
   {id: 'tasks', href: '#/tasks', label: '作业与事项', icon: NotebookPen},
@@ -495,7 +497,17 @@ function ShellInner({
             {topbarExtra}
 
             {!topbarExtra && auth && (
-              auth.logged_in ? (
+              auth.logged_in && auth.recording_authorized === false ? (
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-primary wb-btn-sm"
+                  onClick={() => void login()}
+                  title={auth.message || '录播授权未完成，点击重新登录'}
+                >
+                  <LogIn size={14} aria-hidden="true" />
+                  <span>重新登录</span>
+                </button>
+              ) : auth.logged_in ? (
                 <button type="button" className="wb-btn wb-btn-secondary wb-btn-sm" onClick={() => void logout()}>
                   <span className="wb-conn-dot" aria-hidden="true" />
                   <LogOut size={14} aria-hidden="true" />

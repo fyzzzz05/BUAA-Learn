@@ -1,10 +1,10 @@
-import {memo, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
+import {SlidePreview} from '@/shared/ui/SlidePreview'
+import {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {AnimatePresence, motion} from 'motion/react'
 import {
   AlertTriangle,
   ArrowLeft,
   BookOpen,
-  ChevronRight,
   Clock,
   Download,
   FileText,
@@ -15,7 +15,6 @@ import {
   PanelLeftOpen,
   Play,
   RefreshCw,
-  Sparkles,
   Timer,
   X,
 } from 'lucide-react'
@@ -24,14 +23,11 @@ import {useApp} from '@/app/store'
 import {assistantHref, courseHref} from '@/app/router'
 import type {
   TimetableData,
-  LessonDetailPayload,
   LessonSummary,
-  SlideItem,
-  TimelineSection,
   TranscriptSegment,
 } from '@/app/types'
-import {formatClock, formatShortDate, readStorage, writeStorage} from '@/shared/lib/format'
-import {shareOrDownloadUrl} from '@/shared/lib/shareFile'
+import {formatClock, formatShortDate} from '@/shared/lib/format'
+import {FileLink} from '@/shared/ui/FileLink'
 import {
   EmptyState,
   SegmentedTabs,
@@ -40,8 +36,9 @@ import {
 } from '@/shared/ui/workbench'
 import {lessonWeek} from './catalogue'
 import {lessonFindings} from './findings'
-import {useCourseCatalogue} from './useCourseCatalogue'
-import {bindCompanionAudio} from './companionAudio'
+import {useLessonWorkspace} from './useLessonWorkspace'
+import {ReplayVideo, SlidesGridView} from './LessonMedia'
+import {lessonPath, lessonFile} from '@/app/learningApi'
 import {TranscriptView} from './TranscriptView'
 
 type LessonTab = 'timeline' | 'video' | 'transcript' | 'slides' | 'findings'
@@ -54,144 +51,7 @@ interface SourceInspectorState {
   startTime?: number
 }
 
-const SLIDES_BATCH = 32
-
-function ReplayVideo({
-  videoRef,
-  src,
-  companionUrl,
-  subtitleTrackUrl,
-  captionsEnabled = true,
-  seekTime,
-  playOnSeek,
-  onPlaybackError,
-}: {
-  videoRef: RefObject<HTMLVideoElement | null>
-  src: string
-  companionUrl?: string
-  subtitleTrackUrl: string
-  captionsEnabled?: boolean
-  seekTime?: number | null
-  playOnSeek?: boolean
-  onPlaybackError: (failed: boolean) => void
-}) {
-  useLayoutEffect(() => {
-    const video = videoRef.current!
-    const unbind = companionUrl ? bindCompanionAudio(video, companionUrl) : undefined
-    return () => {
-      video.pause()
-      unbind?.()
-    }
-  }, [videoRef, src, companionUrl])
-
-  const syncCaptions = useCallback(() => {
-    const track = videoRef.current?.querySelector('track')?.track
-    if (track) track.mode = captionsEnabled ? 'showing' : 'hidden'
-  }, [videoRef, captionsEnabled])
-
-  useLayoutEffect(syncCaptions, [syncCaptions, subtitleTrackUrl])
-
-  return (
-    <video
-      ref={videoRef}
-      src={src}
-      preload="metadata"
-      controls
-      playsInline
-      onError={() => onPlaybackError(true)}
-      onLoadedMetadata={({currentTarget: video}) => {
-        onPlaybackError(false)
-        syncCaptions()
-        if (seekTime != null) {
-          video.currentTime = seekTime
-          if (playOnSeek) void video.play().catch(() => {})
-        }
-      }}
-    >
-      {subtitleTrackUrl && (
-        <track
-          key={subtitleTrackUrl}
-          kind="subtitles"
-          srcLang="zh"
-          label="课堂字幕"
-          src={subtitleTrackUrl}
-          default
-          onLoad={syncCaptions}
-        />
-      )}
-    </video>
-  )
-}
-
-const SlidesGridView = memo(function SlidesGridView({
-  slides,
-  onSelect,
-}: {
-  slides: SlideItem[]
-  onSelect: (slide: {url: string; title: string}) => void
-}) {
-  const [visibleCount, setVisibleCount] = useState(SLIDES_BATCH)
-  const sentinelRef = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    setVisibleCount(SLIDES_BATCH)
-  }, [slides])
-
-  useEffect(() => {
-    const sentinel = sentinelRef.current
-    if (!sentinel || visibleCount >= slides.length) return
-    if (typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver(
-      entries => {
-        if (entries.some(e => e.isIntersecting)) {
-          setVisibleCount(prev => Math.min(slides.length, prev + SLIDES_BATCH))
-        }
-      },
-      {rootMargin: '500px 0px'},
-    )
-    observer.observe(sentinel)
-    return () => observer.disconnect()
-  }, [visibleCount, slides.length])
-
-  const visibleSlides = useMemo(() => slides.slice(0, visibleCount), [slides, visibleCount])
-
-  return (
-    <>
-      <div className="wb-slides-grid">
-        {visibleSlides.map((slide, idx) => {
-          const url = slide.image_url || slide.url || slide.path || ''
-          const stamp = slide.time ?? slide.start
-          const label = stamp !== undefined ? `第 ${idx + 1} 张 · ${formatClock(stamp)}` : `第 ${idx + 1} 张`
-          return (
-            <button
-              key={slide.id || idx}
-              type="button"
-              className="wb-slide-card"
-              onClick={() => url && onSelect({url, title: label})}
-            >
-              {url && <img src={url} alt={label} loading="lazy" decoding="async" />}
-              <span>{label}</span>
-            </button>
-          )
-        })}
-      </div>
-      {visibleCount < slides.length && (
-        <div ref={sentinelRef} className="wb-transcript-sentinel">
-          <button
-            type="button"
-            className="wb-transcript-load-more"
-            onClick={() => setVisibleCount(prev => Math.min(slides.length, prev + SLIDES_BATCH))}
-          >
-            加载更多截图（{visibleCount} / {slides.length}）
-          </button>
-        </div>
-      )}
-    </>
-  )
-})
-
 function lessonStatusBadge(item: LessonSummary) {
-  if (item.analysis_at || item.has_analysis) return <StatusBadge tone="green">笔记已生成</StatusBadge>
   if (item.has_platform_summary) return <StatusBadge tone="amber">智学摘要</StatusBadge>
   if (item.materials_at || item.has_materials) return <StatusBadge tone="blue">材料已就绪</StatusBadge>
   if (item.has_recording) return <StatusBadge tone="blue">回放可用</StatusBadge>
@@ -246,10 +106,10 @@ export function LessonWorkspacePage({
   initialTime?: number | null
   onNavigate: (href: string) => void
 }) {
-  const {state, rememberCourse, enqueueAction, notify} = useApp()
-  const {courseData, loadingCourse, error, syncError, refreshCatalogue, reloadCourse} = useCourseCatalogue(courseId)
-  const [lessonData, setLessonData] = useState<LessonDetailPayload | null>(null)
-  const [loadingLesson, setLoadingLesson] = useState(false)
+  const {state, login, enqueueAction, notify} = useApp()
+  const {courseData, loadingCourse, error, syncError, refreshCatalogue, reloadLesson, lessonData, loadingLesson} =
+    useLessonWorkspace(courseId, lessonId, onNavigate)
+  const [refiningClues, setRefiningClues] = useState(false)
 
   const [catalogOpen, setCatalogOpen] = useState(() =>
     !lessonId || typeof window === 'undefined' || window.innerWidth > 768,
@@ -262,49 +122,15 @@ export function LessonWorkspacePage({
   const [locateRequest, setLocateRequest] = useState(0)
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<LessonTab>('timeline')
-  const [timelineSource, setTimelineSource] = useState<'local' | 'platform'>('local')
   const [inspector, setInspector] = useState<SourceInspectorState | null>(null)
   const [lightboxSlide, setLightboxSlide] = useState<{url: string; title: string} | null>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const transcriptVideoRef = useRef<HTMLVideoElement>(null)
 
-  const owner = state?.auth.profile?.owner || 'local'
-
-  useEffect(() => {
-    rememberCourse(courseId)
-  }, [courseId, rememberCourse])
-
-  useEffect(() => {
-    if (lessonId || !courseData?.lessons.length) return
-    const last = readStorage<string>(`buaa-last-lesson:${owner}:${courseId}`, '')
-    const target = courseData.lessons.find(l => l.id === last)
-      ?? courseData.lessons.find(l => l.has_recording)
-      ?? courseData.lessons[0]
-    onNavigate(courseHref(courseId, target.id))
-  }, [courseData, courseId, lessonId, owner, onNavigate])
-
-  const [lessonRevision, setLessonRevision] = useState(0)
   useEffect(() => {
     setInspector(null)
-    setLessonData(prev => prev?.lesson.id === lessonId ? prev : null)
-    if (!lessonId) return
-    const controller = new AbortController()
-    setLoadingLesson(true)
-    api<LessonDetailPayload>(`/lessons/${encodeURIComponent(lessonId)}`, {signal: controller.signal})
-      .then(detail => {
-        if (controller.signal.aborted) return
-        setLessonData(detail)
-        setVideoPlaybackError(false)
-        writeStorage(`buaa-last-lesson:${owner}:${courseId}`, lessonId)
-      })
-      .catch(err => {
-        if (!controller.signal.aborted) notify(err instanceof Error ? err.message : '无法加载课次详情', 'danger')
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingLesson(false)
-      })
-    return () => controller.abort()
-  }, [courseId, lessonId, owner, notify, lessonRevision])
+    setVideoPlaybackError(false)
+  }, [lessonId, lessonData])
 
   const appliedSeekRef = useRef<string>('')
   useEffect(() => {
@@ -355,36 +181,6 @@ export function LessonWorkspacePage({
     onNavigate(courseHref(courseId, item.id))
     if (window.innerWidth <= 768) setCatalogOpen(false)
   }, [courseId, onNavigate])
-
-  // Direct links and the initially selected week take the same path as a click.
-  const requestedLesson = useRef('')
-  useEffect(() => {
-    const item = lessonData?.lesson
-    if (!lessonData || !item || item.id !== lessonId || item.course_id !== courseId ||
-        !state?.auth.logged_in || state.auth.recording_authorized === false ||
-        !item.has_recording || item.has_materials || lessonData.materials || item.has_analysis) return
-    if (requestedLesson.current === item.id) return
-    requestedLesson.current = item.id
-    void enqueueAction(`/lessons/${encodeURIComponent(item.id)}/open`)
-  }, [lessonData, courseId, lessonId, state?.auth.logged_in, state?.auth.recording_authorized, enqueueAction])
-
-  // Track this lesson independently: a newer course job can finish in the same poll.
-  const completed = state?.jobs.find(j => j.status === 'completed' && j.target === lessonId)
-  const lastCompleted = useRef(completed?.id)
-  useEffect(() => {
-    if (!completed || lastCompleted.current === completed.id) return
-    lastCompleted.current = completed.id
-    setLessonRevision(n => n + 1)
-  }, [completed])
-
-  const fetched = state?.jobs.find(j => j.status === 'completed' &&
-    j.kind === 'materials' && courseData?.lessons.some(l => l.id === j.target))
-  const lastFetched = useRef(fetched?.id)
-  useEffect(() => {
-    if (!fetched || lastFetched.current === fetched.id) return
-    lastFetched.current = fetched.id
-    reloadCourse()
-  }, [fetched, reloadCourse])
 
   const lesson = lessonData?.lesson
   const materials = lessonData?.materials
@@ -438,7 +234,7 @@ export function LessonWorkspacePage({
 
   const subtitleTrackUrl = useMemo(() => {
     if (!lesson?.id || allSegments.length === 0) return ''
-    return `/api/lessons/${encodeURIComponent(lesson.id)}/subtitles.vtt`
+    return lessonFile(lesson.id, 'subtitles.vtt')
   }, [lesson?.id, allSegments.length])
 
   useEffect(() => {
@@ -455,17 +251,56 @@ export function LessonWorkspacePage({
   }, [allSegments, analysis?.evidence])
 
   const slides = useMemo(() => materials?.slides ?? [], [materials?.slides])
-  const sections = analysis?.sections ?? []
   const platformChapters = materials?.platform_chapters ?? []
   const platformSummary = materials?.platform_summary
-  const hasLocalTimeline = Boolean(analysis?.timeline_version && sections.length > 0)
-  const hasPlatformBrief = Boolean(platformChapters.length > 0 || platformSummary)
-  const effectiveSource: 'local' | 'platform' =
-    hasLocalTimeline && (timelineSource === 'local' || !hasPlatformBrief)
-      ? 'local'
-      : hasPlatformBrief
-        ? 'platform'
-        : 'local'
+  const hasPlatformBrief = Boolean(
+    platformChapters.length > 0 ||
+      platformSummary?.overview?.trim() ||
+      (platformSummary?.keywords && platformSummary.keywords.length > 0),
+  )
+  const clueStatus = lessonData?.clue_status
+  const cluesRefining = refiningClues || Boolean(clueStatus?.running)
+
+  useEffect(() => {
+    if (!cluesRefining || !lessonId) return
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await api<{status: string; error?: string | null}>('/clues/refine')
+        if (res.status !== 'running') {
+          setRefiningClues(false)
+          reloadLesson()
+          if (res.status === 'failed' && res.error) {
+            notify(res.error, 'danger')
+          }
+        }
+      } catch {
+        // Ignore transient poll errors.
+      }
+    }, 800)
+    return () => window.clearInterval(timer)
+  }, [cluesRefining, lessonId, reloadLesson, notify])
+
+  const triggerLessonClueRefine = useCallback(async (force = false) => {
+    if (!lessonId) return
+    setRefiningClues(true)
+    try {
+      const res = await api<{status: string; error?: string | null}>('/clues/refine', {
+        method: 'POST',
+        body: JSON.stringify({lesson_id: lessonId, force}),
+      })
+      if (res.status !== 'running') {
+        setRefiningClues(false)
+        reloadLesson()
+        if (res.status === 'failed' && res.error) {
+          notify(res.error, 'danger')
+        }
+      }
+    } catch (err) {
+      setRefiningClues(false)
+      notify(err instanceof Error ? err.message : '无法触发作业与事项提取', 'danger')
+    }
+  }, [lessonId, reloadLesson, notify])
+
   const {assignments, notices} = useMemo(() => lessonFindings(lessonData), [lessonData])
   const pdfJob = state?.jobs.find(j => j.target === lessonId && j.kind === 'slides-pdf')
   const exportingPdf = pdfJob?.status === 'running' || pdfJob?.status === 'queued'
@@ -478,16 +313,13 @@ export function LessonWorkspacePage({
         (j.status === 'queued' || j.status === 'running'),
     ),
   )
-  function openSectionSource(sec: TimelineSection) {
+  function openSectionSource(sec: {title: string; start: number; end: number}) {
     const inRange = allSegments.filter(s => s.start >= sec.start - 1 && s.end <= sec.end + 1)
-    const fallback = inRange.length
-      ? inRange
-      : allSegments.filter(s => s.id === sec.start_id || s.id === sec.end_id)
     setInspector({
       title: sec.title,
       rangeLabel: `${formatClock(sec.start)}–${formatClock(sec.end)}`,
-      segments: fallback,
-      highlightIds: new Set(fallback.slice(0, 2).map(s => s.id)),
+      segments: inRange,
+      highlightIds: new Set(inRange.slice(0, 2).map(s => s.id)),
       startTime: sec.start,
     })
   }
@@ -616,7 +448,12 @@ export function LessonWorkspacePage({
           {syncError && state?.auth.logged_in && (
             <div className="wb-catalog-error" role="alert">
               <span>{syncError}</span>
-              <button type="button" className="wb-btn wb-btn-secondary wb-btn-xs" onClick={refreshCatalogue}>重试</button>
+              <div className="wb-inline-actions">
+                <button type="button" className="wb-btn wb-btn-secondary wb-btn-xs" onClick={refreshCatalogue}>重试</button>
+                {(state?.auth.recording_authorized === false || /重新登录|录播授权/.test(syncError)) && (
+                  <button type="button" className="wb-btn wb-btn-primary wb-btn-xs" onClick={() => void login()}>重新登录</button>
+                )}
+              </div>
             </div>
           )}
           {!courseData?.lessons.length ? (
@@ -691,35 +528,20 @@ export function LessonWorkspacePage({
                 </div>
 
                 <div className="wb-stage-primary-actions">
-                  {allSegments.length === 0 ? (
+                  {allSegments.length === 0 && (
                     <button
                       type="button"
                       className="wb-btn wb-btn-primary"
                       disabled={!state?.auth.logged_in || !lesson.has_recording || busyLesson}
                       onClick={() =>
                         void enqueueAction(
-                          `/lessons/${encodeURIComponent(lesson.id)}/materials`,
+                          lessonPath(lesson.id, 'materials'),
                           '正在获取课堂材料与字幕…',
                         )
                       }
                     >
                       <Download size={14} aria-hidden="true" />
                       <span>{busyLesson ? '获取中…' : '获取材料'}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="wb-btn wb-btn-primary"
-                      disabled={!state?.model.ready || busyLesson}
-                      onClick={() =>
-                        void enqueueAction(
-                          `/lessons/${encodeURIComponent(lesson.id)}/analyze`,
-                          '正在生成课堂时间轴笔记…',
-                        )
-                      }
-                    >
-                      <Sparkles size={14} aria-hidden="true" />
-                      <span>{busyLesson ? '整理中…' : analysis?.timeline_version ? '重新整理笔记' : '生成时间轴笔记'}</span>
                     </button>
                   )}
 
@@ -743,8 +565,8 @@ export function LessonWorkspacePage({
                   options={[
                     {
                       value: 'timeline',
-                      label: hasLocalTimeline ? '课堂时间轴' : hasPlatformBrief ? '智学课堂速览' : '课堂时间轴',
-                      count: (hasLocalTimeline ? sections.length : platformChapters.length) || undefined,
+                      label: '智学课堂速览',
+                      count: platformChapters.length || undefined,
                     },
                     ...(activeVideoUrl ? [{value: 'video' as const, label: '回放视频'}] : []),
                     {value: 'transcript', label: '原始字幕', count: allSegments.length || undefined},
@@ -759,50 +581,16 @@ export function LessonWorkspacePage({
 
                 <div className="wb-stage-exports">
                   {allSegments.length > 0 && (
-                    <a
+                    <FileLink
                       className="wb-btn wb-btn-ghost wb-btn-xs"
-                      href={`/api/lessons/${encodeURIComponent(lesson.id)}/transcript.txt`}
-                      download
-                      onClick={e => {
-                        if (typeof window === 'undefined' || window.innerWidth > 768) return
-                        const href = `/api/lessons/${encodeURIComponent(lesson.id)}/transcript.txt`
-                        e.preventDefault()
-                        void shareOrDownloadUrl(
-                          href,
-                          `${lesson.title || lesson.id}-课堂文本.txt`,
-                          'text/plain',
-                          `${lesson.course_name} · ${lesson.title}`,
-                        ).then(outcome => {
-                          if (outcome === 'fallback') window.location.assign(href)
-                        })
-                      }}
+                      href={lessonFile(lesson.id, 'transcript.txt')}
+                      filename={(lesson.title || lesson.id) + "-课堂文本.txt"}
+                      mime="text/plain"
+                      title={lesson.course_name + ' · ' + lesson.title}
                     >
                       <FileText size={13} aria-hidden="true" />
                       <span>TXT</span>
-                    </a>
-                  )}
-                  {analysis && (
-                    <a
-                      className="wb-btn wb-btn-ghost wb-btn-xs"
-                      href={`/api/lessons/${encodeURIComponent(lesson.id)}/export`}
-                      download
-                      onClick={e => {
-                        if (typeof window === 'undefined' || window.innerWidth > 768) return
-                        const href = `/api/lessons/${encodeURIComponent(lesson.id)}/export`
-                        e.preventDefault()
-                        void shareOrDownloadUrl(
-                          href,
-                          `${lesson.title || lesson.id}-学习笔记.md`,
-                          'text/markdown',
-                          `${lesson.course_name} · ${lesson.title}`,
-                        ).then(outcome => {
-                          if (outcome === 'fallback') window.location.assign(href)
-                        })
-                      }}
-                    >
-                      <Download size={13} aria-hidden="true" />
-                      <span>Markdown</span>
-                    </a>
+                    </FileLink>
                   )}
                   {state?.auth.logged_in && lesson.has_recording && allSegments.length > 0 && (
                     <button
@@ -811,7 +599,7 @@ export function LessonWorkspacePage({
                       disabled={busyLesson}
                       onClick={() =>
                         void enqueueAction(
-                          `/lessons/${encodeURIComponent(lesson.id)}/materials`,
+                          lessonPath(lesson.id, 'materials'),
                           '正在刷新课堂材料…',
                         )
                       }
@@ -825,35 +613,9 @@ export function LessonWorkspacePage({
             </header>
 
             <div className={`wb-stage-scroll ${showTranscript ? 'is-transcript-mode' : ''}`}>
-              {/* Tab 1: Lecture Timeline (supports both Local AI Timeline & Zhixue BUAA Smart Brief) */}
+              {/* Tab 1: Zhixue BUAA Smart Brief */}
               {activeTab === 'timeline' && (
                 <div className="wb-timeline-pane">
-                  {hasLocalTimeline && hasPlatformBrief && (
-                    <div className="wb-source-switch-bar">
-                      <span className="wb-source-switch-label">
-                        {effectiveSource === 'local'
-                          ? '来源：本地精编时间轴'
-                          : '来源：智学北航摘要（零模型费用）'}
-                      </span>
-                      <div className="wb-source-switch-pills" role="group" aria-label="切换时间轴来源">
-                        <button
-                          type="button"
-                          className={`wb-btn wb-btn-xs ${effectiveSource === 'local' ? 'wb-btn-primary' : 'wb-btn-ghost'}`}
-                          onClick={() => setTimelineSource('local')}
-                        >
-                          本地时间轴
-                        </button>
-                        <button
-                          type="button"
-                          className={`wb-btn wb-btn-xs ${effectiveSource === 'platform' ? 'wb-btn-primary' : 'wb-btn-ghost'}`}
-                          onClick={() => setTimelineSource('platform')}
-                        >
-                          智学北航摘要
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
                   {platformSummary?.keywords && platformSummary.keywords.length > 0 && (
                     <div className="wb-keywords-bar" aria-label="本讲关键词">
                       <span className="wb-keywords-title">关键词</span>
@@ -865,7 +627,7 @@ export function LessonWorkspacePage({
                     </div>
                   )}
 
-                  {effectiveSource === 'platform' && hasPlatformBrief ? (
+                  {hasPlatformBrief ? (
                     <div className="wb-platform-brief">
                       {platformSummary?.overview && (
                         <div className="wb-platform-banner">
@@ -898,9 +660,7 @@ export function LessonWorkspacePage({
                                         className={`wb-cite-pill ${isInspecting ? 'is-active' : ''}`}
                                         onClick={() =>
                                           openSectionSource({
-                                            kind: 'chapter',
                                             title: ch.title,
-                                            summary: ch.summary,
                                             start: ch.start,
                                             end: ch.end,
                                           })
@@ -919,200 +679,12 @@ export function LessonWorkspacePage({
                         </ol>
                       )}
                     </div>
-                  ) : !hasLocalTimeline && busyLesson && !allSegments.length ? (
+                  ) : busyLesson && !materials ? (
                     <div className="wb-skeleton-stack" role="status" aria-label="正在获取本节课堂材料">
                       <SkeletonBlock className="h-32 w-full" />
                       <SkeletonBlock className="h-32 w-full" />
                     </div>
-                  ) : !hasLocalTimeline ? (
-                    <EmptyState
-                      icon={<Sparkles size={26} />}
-                      title={allSegments.length ? '尚未生成课堂时间轴' : '先获取本节回放材料'}
-                      description={
-                        !state?.model.ready && allSegments.length > 0
-                          ? '前往「模型与设置」配置学习模型后，即可按讲授顺序整理课堂时间轴。'
-                          : allSegments.length > 0
-                            ? '生成笔记时会向你配置的模型服务发送课堂文本，可能产生调用费用。'
-                            : '获取课堂材料后，若有智学北航课堂摘要将自动直出，无需消耗模型额度。'
-                      }
-                      action={
-                        allSegments.length > 0 ? (
-                          state?.model.ready ? (
-                            <button
-                              type="button"
-                              className="wb-btn wb-btn-primary"
-                              disabled={busyLesson}
-                              onClick={() =>
-                                void enqueueAction(
-                                  `/lessons/${encodeURIComponent(lesson.id)}/analyze`,
-                                  '正在生成课堂时间轴笔记…',
-                                )
-                              }
-                            >
-                              <Sparkles size={14} aria-hidden="true" />
-                              <span>生成时间轴笔记</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="wb-btn wb-btn-primary"
-                              onClick={() => onNavigate('#/settings')}
-                            >
-                              前往模型与设置
-                            </button>
-                          )
-                        ) : (
-                          <button
-                            type="button"
-                            className="wb-btn wb-btn-primary"
-                            disabled={!state?.auth.logged_in || !lesson.has_recording || busyLesson}
-                            onClick={() =>
-                              void enqueueAction(
-                                `/lessons/${encodeURIComponent(lesson.id)}/materials`,
-                                '正在获取课堂材料…',
-                              )
-                            }
-                          >
-                            <Download size={14} aria-hidden="true" />
-                            <span>获取材料</span>
-                          </button>
-                        )
-                      }
-                    />
-                  ) : (
-                    <>
-                      {analysis?.timeline_status === 'partial' && (
-                        <div className="wb-alert wb-alert-amber">
-                          <AlertTriangle size={15} aria-hidden="true" />
-                          <span>部分时间段尚未整理完成，可结合原始字幕或回放核对。</span>
-                        </div>
-                      )}
-                      <ol className="wb-tl-feed">
-                      {sections.map((sec, idx) => {
-                        const isGap = sec.kind === 'gap'
-                        const isInspecting =
-                          inspector?.rangeLabel === `${formatClock(sec.start)}–${formatClock(sec.end)}`
-                        const kpCount = sec.knowledge_points?.length ?? 0
-                        const hwCount = sec.assignments?.length ?? 0
-                        const noticeCount = sec.notices?.length ?? 0
-                        const hasExtras = kpCount + hwCount + noticeCount > 0
-
-                        return (
-                          <li
-                            key={`${sec.start}-${idx}`}
-                            className={`wb-tl-card ${isGap ? 'is-gap' : ''} ${isInspecting ? 'is-active' : ''}`}
-                          >
-                            <div className="wb-tl-rail" aria-hidden="true">
-                              <span className="wb-tl-dot" />
-                              {idx < sections.length - 1 && <span className="wb-tl-line" />}
-                            </div>
-
-                            <div className="wb-tl-body">
-                              <div className="wb-tl-top">
-                                <time className="wb-tl-range">
-                                  {formatClock(sec.start)}–{formatClock(sec.end)}
-                                </time>
-                                {!isGap && (
-                                  <button
-                                    type="button"
-                                    className={`wb-cite-pill ${isInspecting ? 'is-active' : ''}`}
-                                    onClick={() => openSectionSource(sec)}
-                                  >
-                                    查看原文
-                                  </button>
-                                )}
-                              </div>
-
-                              <h3>{sec.title}</h3>
-                              <p>{sec.summary}</p>
-
-                              {hasExtras && (
-                                <details className="wb-tl-details">
-                                  <summary>
-                                    <ChevronRight size={14} className="wb-tl-chevron" aria-hidden="true" />
-                                    <span>
-                                      知识点 {kpCount} · 作业 {hwCount} · 事项 {noticeCount}
-                                    </span>
-                                  </summary>
-                                  <div className="wb-tl-details-body">
-                                    {kpCount > 0 && (
-                                      <div className="wb-tl-sublist">
-                                        <h4>知识点</h4>
-                                        <ul>
-                                          {sec.knowledge_points!.map((item, i) => (
-                                            <li key={i}>
-                                              <span>{item.text}</span>
-                                              {item.evidence_ids?.length ? (
-                                                <button
-                                                  type="button"
-                                                  className="wb-amber-pill"
-                                                  onClick={() => openEvidenceSource(item.text, item.evidence_ids)}
-                                                >
-                                                  原话
-                                                </button>
-                                              ) : null}
-                                            </li>
-                                          ))}
-                                        </ul>
-                                      </div>
-                                    )}
-                                    {hwCount > 0 && (
-                                      <div className="wb-tl-sublist">
-                                        <h4>作业</h4>
-                                        <ul>
-                                          {sec.assignments!.map((item, i) => (
-                                            <li key={i}>
-                                              <span>
-                                                {item.text}
-                                                {item.deadline && (
-                                                  <em className="wb-deadline-tag">截止：{item.deadline}</em>
-                                                )}
-                                              </span>
-                                              {item.evidence_ids?.length ? (
-                                                <button
-                                                  type="button"
-                                                  className="wb-amber-pill"
-                                                  onClick={() => openEvidenceSource(item.text, item.evidence_ids)}
-                                                >
-                                                  原话
-                                                </button>
-                                              ) : null}
-                                            </li>
-                                          ))}
-                                        </ul>
-                                      </div>
-                                    )}
-                                    {noticeCount > 0 && (
-                                      <div className="wb-tl-sublist">
-                                        <h4>重要事项</h4>
-                                        <ul>
-                                          {sec.notices!.map((item, i) => (
-                                            <li key={i}>
-                                              <span>{item.text}</span>
-                                              {item.evidence_ids?.length ? (
-                                                <button
-                                                  type="button"
-                                                  className="wb-amber-pill"
-                                                  onClick={() => openEvidenceSource(item.text, item.evidence_ids)}
-                                                >
-                                                  原话
-                                                </button>
-                                              ) : null}
-                                            </li>
-                                          ))}
-                                        </ul>
-                                      </div>
-                                    )}
-                                  </div>
-                                </details>
-                              )}
-                            </div>
-                          </li>
-                        )
-                      })}
-                    </ol>
-                    </>
-                  )}
+                  ) : null}
                 </div>
               )}
 
@@ -1236,23 +808,16 @@ export function LessonWorkspacePage({
                     <span className="wb-filter-count">共 {slides.length} 张课件截图</span>
                     <div className="wb-slides-actions">
                       {slidesPdf && (
-                        <a
+                        <FileLink
                           className="wb-btn wb-btn-primary wb-btn-sm"
-                          href={`/api/lessons/${encodeURIComponent(lesson.id)}/slides/pdf`}
-                          download
-                          onClick={e => {
-                            if (window.innerWidth > 768) return
-                            e.preventDefault()
-                            const href = e.currentTarget.href
-                            void shareOrDownloadUrl(href, `${lesson.title}-去重课件.pdf`, 'application/pdf', lesson.title)
-                              .then(outcome => {
-                                if (outcome === 'fallback') window.location.assign(href)
-                              })
-                          }}
+                          href={lessonFile(lesson.id, 'slides/pdf')}
+                          filename={(lesson.title || lesson.id) + "-去重课件.pdf"}
+                          mime="application/pdf"
+                          title={lesson.course_name + ' · ' + lesson.title}
                         >
                           <Download size={14} aria-hidden="true" />
                           <span>下载去重 PDF · {slidesPdf.slide_count} 页</span>
-                        </a>
+                        </FileLink>
                       )}
                       <button
                         type="button"
@@ -1260,7 +825,7 @@ export function LessonWorkspacePage({
                         disabled={!slides.length || busyLesson}
                         onClick={() =>
                           void enqueueAction(
-                            `/lessons/${encodeURIComponent(lesson.id)}/slides/export`,
+                            lessonPath(lesson.id, 'slides/export'),
                             '正在按画面去重并生成 PDF…',
                           )
                         }
@@ -1296,44 +861,135 @@ export function LessonWorkspacePage({
                       <EmptyState
                         compact
                         icon={<ListChecks size={24} />}
-                        title={materials?.segments?.length ? '本节未提取到作业或重要事项'
-                          : busyLesson ? '正在获取课堂字幕…' : '本节暂无课堂字幕，无法提取作业与事项'}
+                        title={
+                          cluesRefining
+                            ? '正在用 AI 核对本节作业与事项…'
+                            : clueStatus?.state === 'no_subtitles'
+                              ? busyLesson
+                                ? '正在获取课堂字幕…'
+                                : '本节暂无课堂字幕，无法提取作业与事项'
+                              : clueStatus?.state === 'refine_failed'
+                                ? clueStatus.error || 'AI 核对失败，请重试'
+                                : clueStatus?.state === 'all_ignored'
+                                  ? `本节原有 ${clueStatus.ignored_count} 条线索已被忽略`
+                                  : clueStatus?.state === 'refined_empty'
+                                    ? '已核对本节字幕，未发现作业或重要事项'
+                                    : materials?.segments?.length
+                                      ? clueStatus?.model_ready
+                                        ? '本地规则未匹配到作业或事项'
+                                        : '本地规则未匹配到作业或事项（未配置模型）'
+                                      : busyLesson
+                                        ? '正在获取课堂字幕…'
+                                        : '本节暂无课堂字幕，无法提取作业与事项'
+                        }
+                        description={
+                          clueStatus?.state === 'no_subtitles' && slides.length > 0 && !busyLesson
+                            ? '当前仅从课堂字幕与智学摘要提取，暂不识别 PPT 截图文字。'
+                            : undefined
+                        }
+                        action={
+                          cluesRefining ? undefined : clueStatus?.state === 'all_ignored' ? (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-secondary wb-btn-sm"
+                              onClick={() => onNavigate('#/tasks')}
+                            >
+                              前往作业与事项恢复
+                            </button>
+                          ) : clueStatus?.state === 'no_subtitles' ? (
+                            state?.auth.logged_in && lesson.has_recording ? (
+                              <button
+                                type="button"
+                                className="wb-btn wb-btn-primary wb-btn-sm"
+                                disabled={busyLesson}
+                                onClick={() =>
+                                  void enqueueAction(
+                                    lessonPath(lesson.id, 'materials'),
+                                    '正在获取课堂材料与字幕…',
+                                  )
+                                }
+                              >
+                                <Download size={14} aria-hidden="true" />
+                                <span>获取材料</span>
+                              </button>
+                            ) : undefined
+                          ) : clueStatus?.model_ready ? (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-primary wb-btn-sm"
+                              onClick={() => void triggerLessonClueRefine(true)}
+                            >
+                              <RefreshCw size={14} aria-hidden="true" />
+                              <span>
+                                {clueStatus.state === 'refine_failed'
+                                  ? '重试 AI 提取'
+                                  : clueStatus.state === 'refined_empty'
+                                    ? '重新提取'
+                                    : '用 AI 扫描本节字幕'}
+                              </span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-secondary wb-btn-sm"
+                              onClick={() => onNavigate('#/settings')}
+                            >
+                              前往模型与设置
+                            </button>
+                          )
+                        }
                       />
                     )
                   ) : (
-                    <div className="wb-findings-grid">
-                      {[
-                        {label: '本节作业', items: assignments, empty: '未提取到明确作业。'},
-                        {label: '重要事项', items: notices, empty: '未提取到重要事项。'},
-                      ].map(({label, items, empty}) => (
-                        <section key={label} className="wb-findings-col">
-                          <h3>{label} <span className="wb-mono-num">{items.length}</span></h3>
-                          {!items.length ? <p className="wb-muted-text">{empty}</p> : (
-                            <ul>
-                              {items.map((item, idx) => (
-                                <li key={idx}>
-                                  <p>{item.text}</p>
-                                  <div className="wb-finding-foot">
-                                    {item.evidence_ids?.length ? (
-                                      <button
-                                        type="button"
-                                        className="wb-amber-pill"
-                                        onClick={() => openEvidenceSource(item.text, item.evidence_ids)}
-                                      >
-                                        {item.start !== undefined && formatClock(item.start)} 查看原话
-                                      </button>
-                                    ) : null}
-                                    {item.deadline && <span className="wb-deadline-tag">截止：{item.deadline}</span>}
-                                    {item.hint && <span className="wb-deadline-tag">{item.hint}</span>}
-                                    {item.pending && <StatusBadge tone="amber">待核对</StatusBadge>}
-                                  </div>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </section>
-                      ))}
-                    </div>
+                    <>
+                      {clueStatus?.model_ready && !clueStatus.refined && (
+                        <div className="wb-slides-bar">
+                          <span className="wb-filter-count">当前为本地规则初筛结果</span>
+                          <button
+                            type="button"
+                            className="wb-btn wb-btn-secondary wb-btn-sm"
+                            disabled={cluesRefining}
+                            onClick={() => void triggerLessonClueRefine(false)}
+                          >
+                            <RefreshCw size={13} aria-hidden="true" />
+                            <span>{cluesRefining ? 'AI 核对中…' : 'AI 核对'}</span>
+                          </button>
+                        </div>
+                      )}
+                      <div className="wb-findings-grid">
+                        {[
+                          {label: '本节作业', items: assignments, empty: '未提取到明确作业。'},
+                          {label: '重要事项', items: notices, empty: '未提取到重要事项。'},
+                        ].map(({label, items, empty}) => (
+                          <section key={label} className="wb-findings-col">
+                            <h3>{label} <span className="wb-mono-num">{items.length}</span></h3>
+                            {!items.length ? <p className="wb-muted-text">{empty}</p> : (
+                              <ul>
+                                {items.map((item, idx) => (
+                                  <li key={idx}>
+                                    <p>{item.text}</p>
+                                    <div className="wb-finding-foot">
+                                      {item.evidence_ids?.length ? (
+                                        <button
+                                          type="button"
+                                          className="wb-amber-pill"
+                                          onClick={() => openEvidenceSource(item.text, item.evidence_ids)}
+                                        >
+                                          {item.start !== undefined && formatClock(item.start)} 查看原话
+                                        </button>
+                                      ) : null}
+                                      {item.deadline && <span className="wb-deadline-tag">截止：{item.deadline}</span>}
+                                      {item.hint && <span className="wb-deadline-tag">{item.hint}</span>}
+                                      {item.pending && <StatusBadge tone="amber">待核对</StatusBadge>}
+                                    </div>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </section>
+                        ))}
+                      </div>
+                    </>
                   )}
                 </div>
               )}
@@ -1430,42 +1086,7 @@ export function LessonWorkspacePage({
         )}
       </AnimatePresence>
 
-      {/* Slide Lightbox */}
-      <AnimatePresence>
-        {lightboxSlide && (
-          <>
-            <motion.div
-              className="wb-cmd-backdrop"
-              initial={{opacity: 0}}
-              animate={{opacity: 1}}
-              exit={{opacity: 0}}
-              onClick={() => setLightboxSlide(null)}
-            />
-            <motion.div
-              role="dialog"
-              aria-modal="true"
-              aria-label={lightboxSlide.title}
-              className="wb-slide-lightbox"
-              initial={{opacity: 0, scale: 0.96}}
-              animate={{opacity: 1, scale: 1}}
-              exit={{opacity: 0, scale: 0.96}}
-            >
-              <div className="wb-slide-lightbox-bar">
-                <span>{lightboxSlide.title}</span>
-                <button
-                  type="button"
-                  className="wb-icon-btn"
-                  onClick={() => setLightboxSlide(null)}
-                  aria-label="关闭大图"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-              <img src={lightboxSlide.url} alt={lightboxSlide.title} />
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
+      <SlidePreview slide={lightboxSlide} onClose={() => setLightboxSlide(null)} />
     </div>
   )
 }

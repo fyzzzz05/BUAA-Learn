@@ -65,13 +65,9 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
 
   const courses = state?.courses ?? []
   const timetable = state?.timetable ?? {rows: []}
-  const syncing = Boolean(
-    state?.jobs.some(
-      j =>
-        (j.kind === 'timetable' || j.kind === 'timetable-sync' || j.kind === 'sync') &&
-        (j.status === 'queued' || j.status === 'running'),
-    ),
-  )
+  const activeJobs = state?.jobs.filter(j => j.status === 'queued' || j.status === 'running')
+  const syncingTerm = activeJobs?.some(j => j.kind === 'timetable' || j.kind === 'timetable-sync')
+  const syncing = Boolean(syncingTerm || activeJobs?.some(j => j.kind === 'sync'))
 
   const loggedIn = Boolean(state?.auth.logged_in)
   const ownerKey = state?.auth.profile?.owner || (loggedIn ? '__logged_in__' : '')
@@ -80,10 +76,9 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
   useEffect(() => {
     if (!loggedIn) return
     if (autoSyncedOwnerRef.current === ownerKey) return
-    if (syncing) {
-      autoSyncedOwnerRef.current = ownerKey
-      return
-    }
+    // A sign-in sync only fetches a rolling window. Wait for it, then load the semester.
+    if (syncingTerm) autoSyncedOwnerRef.current = ownerKey
+    if (syncing) return
     const now = Date.now()
     const ownerChanged = ownerKey !== lastAutoTimetableSyncOwner
     const cooledDown = now - lastAutoTimetableSyncAt >= AUTO_TIMETABLE_SYNC_COOLDOWN_MS
@@ -91,8 +86,13 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
     if (!ownerChanged && !cooledDown) return
     lastAutoTimetableSyncAt = now
     lastAutoTimetableSyncOwner = ownerKey
-    void enqueueAction('/timetable/sync', undefined, {silent: true})
-  }, [loggedIn, ownerKey, syncing, enqueueAction])
+    void enqueueAction('/timetable/sync', undefined, {silent: true}).then(job => {
+      if (!job) {
+        autoSyncedOwnerRef.current = null
+        lastAutoTimetableSyncAt = 0
+      }
+    })
+  }, [loggedIn, ownerKey, syncing, syncingTerm, enqueueAction])
 
   const view = useMemo(
     () => timetableView(timetable, courses, selectedWeek),
@@ -454,7 +454,22 @@ export function TimetablePage({onNavigate}: {onNavigate: (href: string) => void}
                     })}
 
                     {timedEntries.filter(e => visibleDates.includes(e.date)).length === 0 && (
-                      <div className="wb-tt-week-empty">第 {view.week} 周暂无已排课程</div>
+                      <div className="wb-tt-week-empty">
+                        <span>
+                          {viewMode === 'weekdays' && weekendCount > 0
+                            ? `第 ${view.week} 周工作日无排课，周末有 ${weekendCount} 节课`
+                            : `第 ${view.week} 周暂无已排课程`}
+                        </span>
+                        {viewMode === 'weekdays' && weekendCount > 0 && (
+                          <button
+                            type="button"
+                            className="wb-btn wb-btn-secondary wb-btn-sm"
+                            onClick={() => setViewMode('full')}
+                          >
+                            显示周末课程
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>

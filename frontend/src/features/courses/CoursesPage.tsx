@@ -12,7 +12,9 @@ export function CoursesPage({onNavigate}: {onNavigate: (href: string) => void}) 
   const courses = state?.courses ?? []
   const syncing = Boolean(
     state?.jobs.some(
-      j => (j.kind === 'sync' || j.kind === 'recordings') && (j.status === 'queued' || j.status === 'running'),
+      j =>
+        (j.kind === 'sync' || j.kind === 'course-sync' || j.kind === 'batch-fetch') &&
+        (j.status === 'queued' || j.status === 'running'),
     ),
   )
 
@@ -75,7 +77,7 @@ export function CoursesPage({onNavigate}: {onNavigate: (href: string) => void}) 
           title="还没有本学期课程"
           description={
             state?.auth.logged_in
-              ? '同步学校课程目录后，即可按课程整理课堂时间轴与复习材料。'
+              ? '同步学校课程目录后，即可按课程查看智学课堂速览与复习材料。'
               : '登录北航统一身份认证以拉取本学期课程列表。'
           }
           action={
@@ -128,7 +130,7 @@ export function CoursesPage({onNavigate}: {onNavigate: (href: string) => void}) 
           ) : (
             <div className="wb-courses-grid">
               {filtered.map(course => {
-                const count = course.recording_count || 0
+                const count = course.recording_count
                 return (
                   <button
                     key={course.id}
@@ -145,11 +147,13 @@ export function CoursesPage({onNavigate}: {onNavigate: (href: string) => void}) 
                     <h2 className="wb-course-title">{course.name}</h2>
                     {course.teachers && <p className="wb-course-teacher">{course.teachers}</p>}
                     <div className="wb-course-card-foot">
-                      {count > 0 ? (
+                      {count == null ? (
+                        <StatusBadge tone="neutral">尚未同步课次</StatusBadge>
+                      ) : count > 0 ? (
                         <StatusBadge tone="blue">{count} 节回放</StatusBadge>
-                      ) : course.lessons_synced_at || course.synced_at ? (
+                      ) : (
                         <StatusBadge tone="neutral">暂无回放</StatusBadge>
-                      ) : <span />}
+                      )}
                       <span
                         role="link"
                         tabIndex={0}

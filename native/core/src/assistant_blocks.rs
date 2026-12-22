@@ -24,7 +24,23 @@ fn parse(text: &str) -> Value {
         json!({"sections":sections})
     })
 }
+pub fn attachment_names(items: &Value) -> Value {
+    Value::Array(
+        rows(items)
+            .iter()
+            .filter_map(|item| {
+                item.as_str()
+                    .or_else(|| item["name"].as_str())
+                    .map(|name| json!(name))
+            })
+            .collect(),
+    )
+}
+
 pub fn public(mut turn: Value) -> Value {
+    if !turn["attachments"].is_null() {
+        turn["attachments"] = attachment_names(&turn["attachments"]);
+    }
     if let Some(map) = turn.as_object_mut() {
         map.remove("_answers");
     }
@@ -148,4 +164,13 @@ pub(crate) fn hydrate(
         b["id"] = json!(format!("block-{i}"))
     }
     json!({"answer":{"sections":sections,"insufficient":insufficient},"citations":citations,"ui_blocks":blocks,"_answers":answers,"practice_answers_hidden":!answers.is_empty()})
+}
+
+#[test]
+fn public_turn_keeps_only_attachment_names() {
+    let turn = public(json!({
+        "attachments":[{"name":"handout.txt","data":"private"},"legacy.md",{}],
+        "_answers":["hidden"]
+    }));
+    assert_eq!(turn, json!({"attachments":["handout.txt","legacy.md"]}));
 }

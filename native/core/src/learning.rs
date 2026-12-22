@@ -454,7 +454,7 @@ pub fn retrieve(
             }
         }
     }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|row| std::cmp::Reverse(row.0));
     candidates
         .into_iter()
         .take(limit)

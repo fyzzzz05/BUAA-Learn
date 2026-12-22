@@ -3,8 +3,8 @@ use axum::extract::Query;
 use buaa_core::{
     assistant::ChatCompletionClient,
     clues::{
-        extract, parse_refinement, refinement_context, refinement_request, Clue,
-        REFINE_PROMPT_VERSION, RULES,
+        direct_scan_context, direct_scan_request, extract, parse_direct_scan, parse_refinement,
+        refinement_context, refinement_request, Clue, REFINE_PROMPT_VERSION, RULES,
     },
     materials::Segment,
 };
@@ -74,8 +74,56 @@ fn refinements(db: &Store, o: &str) -> Result<Value, ApiError> {
         .unwrap_or_else(|| json!({})))
 }
 
-fn segments(mut material: Value) -> Result<Vec<Segment>, ApiError> {
-    serde_json::from_value(material["segments"].take()).map_err(|_| INTERNAL)
+fn segments(material: &Value) -> Vec<Segment> {
+    let mut out = Vec::new();
+    for (idx, row) in rows(&material["segments"]).iter().enumerate() {
+        let text = row["text"].as_str().unwrap_or_default().trim();
+        if text.is_empty() {
+            continue;
+        }
+        let id = row["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("seg-{idx}"));
+        let start = row["start"].as_f64().unwrap_or(0.0).max(0.0);
+        let end = row["end"]
+            .as_f64()
+            .filter(|e| *e >= start)
+            .unwrap_or(start + 3.0);
+        out.push(Segment {
+            id,
+            start,
+            end,
+            text: text.to_owned(),
+        });
+    }
+    out
+}
+
+fn summary_text(material: &Value) -> String {
+    let mut parts = Vec::new();
+    let summary = &material["platform_summary"];
+    if let Some(overview) = summary["overview"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(overview.to_owned());
+    }
+    for point in rows(&summary["key_points"]) {
+        if let Some(t) = point.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            parts.push(t.to_owned());
+        }
+    }
+    for chapter in rows(&material["platform_chapters"]) {
+        let title = chapter["title"].as_str().unwrap_or_default().trim();
+        let desc = chapter["summary"].as_str().unwrap_or_default().trim();
+        if !title.is_empty() || !desc.is_empty() {
+            parts.push(format!("{title} {desc}").trim().to_owned());
+        }
+    }
+    parts.join("\n")
 }
 
 struct Candidates {
@@ -85,10 +133,11 @@ struct Candidates {
 
 fn candidates(db: &Store, o: &str, cid: &str, lid: &str) -> Result<Option<Candidates>, ApiError> {
     let (digest, groups) = material(db, o, cid, lid, &CLUES, |m| {
-        if rows(&m["segments"]).is_empty() {
+        let segs = segments(&m);
+        if segs.is_empty() {
             return Ok(None);
         }
-        Ok(Some(Arc::new(extract(cid, lid, &segments(m)?))))
+        Ok(Some(Arc::new(extract(cid, lid, &segs))))
     })?;
     Ok(groups.map(|groups| Candidates { digest, groups }))
 }
@@ -101,13 +150,14 @@ impl Candidates {
         {
             return None;
         }
+        let direct = entry["mode"] == "direct";
         let clues = entry["clues"].as_array()?;
         clues
             .iter()
             .all(|g| {
                 g["refined"] == true
                     && RULES.iter().any(|r| g["kind"] == r.0)
-                    && self.groups.iter().any(|c| g["id"] == c.id)
+                    && (direct || self.groups.iter().any(|c| g["id"] == c.id))
             })
             .then_some(clues)
     }
@@ -134,12 +184,74 @@ pub(super) struct Filter {
     #[serde(default)]
     include_ignored: String,
 }
-pub(super) fn for_lesson(db: &Store, o: &str, id: &str) -> Result<Value, ApiError> {
+pub(super) fn lesson_report(
+    s: &Bridge,
+    db: &Store,
+    o: &str,
+    id: &str,
+) -> Result<(Value, Value), ApiError> {
+    let st = states(db, o)?;
     let filter = Filter {
         lesson_id: Some(id.to_owned()),
         ..Default::default()
     };
-    Ok(scan(db, o, &states(db, o)?, filter)?["clues"].take())
+    let mut scanned = scan(db, o, &st, filter)?;
+    let visible = scanned["clues"].take();
+    let ignored_count = scanned["counts"]["ignored"].as_u64().unwrap_or(0);
+    let visible_count = rows(&visible).len();
+    let lesson = db.get(o, Kind::Lesson, id)?;
+    let cid = lesson
+        .as_ref()
+        .and_then(|l| l["course_id"].as_str())
+        .unwrap_or_default();
+    let stage = if cid.is_empty() {
+        None
+    } else {
+        candidates(db, o, cid, id)?
+    };
+    let model_ready = model_service::client_config(&s.data_directory, db, o)?.is_some();
+    let settings = model_service::settings(db, o)?;
+    let model = settings["model"].as_str().unwrap_or_default().trim();
+    let cache = refinements(db, o)?;
+    let cached_entry = &cache[id];
+    let refined_hit = stage.as_ref().and_then(|st| st.hit(cached_entry, model));
+    let refined = refined_hit.is_some();
+    let refined_at = refined
+        .then(|| cached_entry["refined_at"].as_str())
+        .flatten();
+    let raw_candidate_count = stage.as_ref().map_or(0, |st| st.groups.len());
+    let running = s.refinements.lesson_running(o, id);
+    let error = s.refinements.lesson_error(o, id);
+    let state = if stage.is_none() {
+        "no_subtitles"
+    } else if running {
+        "refining"
+    } else if error.is_some() && visible_count == 0 {
+        "refine_failed"
+    } else if visible_count == 0 && ignored_count > 0 {
+        "all_ignored"
+    } else if visible_count > 0 {
+        if refined {
+            "refined"
+        } else {
+            "unrefined"
+        }
+    } else if refined {
+        "refined_empty"
+    } else {
+        "rule_empty"
+    };
+    let status = json!({
+        "state": state,
+        "model_ready": model_ready,
+        "raw_candidate_count": raw_candidate_count,
+        "ignored_count": ignored_count,
+        "refined": refined,
+        "running": running,
+        "error": error,
+        "refined_at": refined_at,
+    });
+    Ok((visible, status))
 }
 
 pub(super) fn scan(db: &Store, o: &str, states: &Value, f: Filter) -> Result<Value, ApiError> {
@@ -153,7 +265,7 @@ pub(super) fn scan(db: &Store, o: &str, states: &Value, f: Filter) -> Result<Val
     let mut refined = 0;
     let mut unrefined = 0;
     let cache = refinements(db, o)?;
-    let settings = assistant_service::settings(db, o)?;
+    let settings = model_service::settings(db, o)?;
     let model = settings["model"].as_str().unwrap_or_default().trim();
     let courses = db.list(o, Kind::Course)?;
     let lessons = match &f.lesson_id {
@@ -171,12 +283,11 @@ pub(super) fn scan(db: &Store, o: &str, states: &Value, f: Filter) -> Result<Val
             continue;
         };
         scanned += 1;
-        if stage.groups.is_empty() {
-            continue;
-        }
         let groups = if let Some(hit) = stage.hit(&cache[lid], model) {
             refined += 1;
             hit.to_vec()
+        } else if stage.groups.is_empty() {
+            continue;
         } else {
             unrefined += 1;
             stage.groups.iter().map(|c| json!(c)).collect()
@@ -220,7 +331,7 @@ pub(super) async fn list(State(s): State<Shared>, Query(f): Query<Filter>) -> Ap
     read_account(s.clone(), move |db, o| {
         let mut result = scan(db, o, &states(db, o)?, f)?;
         result["refinement"]["model_ready"] =
-            json!(assistant_service::client_config(&s.data_directory, db, o)?.is_some());
+            json!(model_service::client_config(&s.data_directory, db, o)?.is_some());
         result["refinement"]["running"] = json!(s.refinements.status(o)?.status == "running");
         Ok(result)
     })
@@ -307,6 +418,8 @@ fn update(db: &mut Store, o: &str, id: &str, e: Edit, t: Option<Task>) -> Result
             ] {
                 task[field] = clue[field].clone()
             }
+            task["source_quote"] = clue["quote"].clone();
+            task["source_kind"] = clue["kind"].clone();
             writes.push(json!({"kind":"task","id":tid,"body":task}));
             Some(task)
         }
@@ -385,6 +498,7 @@ impl Default for ClueRefineStatus {
 struct Run {
     status: ClueRefineStatus,
     pending: std::collections::HashSet<JobKey>,
+    lesson_errors: HashMap<String, &'static str>,
 }
 
 pub(super) struct Refinements {
@@ -415,12 +529,29 @@ impl Refinements {
             .map(|r| r.status.clone())
             .unwrap_or_default())
     }
+    fn lesson_running(&self, owner: &str, lid: &str) -> bool {
+        self.runs
+            .lock()
+            .ok()
+            .and_then(|runs| {
+                runs.get(owner)
+                    .map(|r| r.pending.iter().any(|k| k.lid == lid))
+            })
+            .unwrap_or(false)
+    }
+    fn lesson_error(&self, owner: &str, lid: &str) -> Option<&'static str> {
+        self.runs.lock().ok().and_then(|runs| {
+            runs.get(owner)
+                .and_then(|r| r.lesson_errors.get(lid).copied())
+        })
+    }
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Refine {
     course_id: String,
+    lesson_id: String,
     force: bool,
 }
 
@@ -435,16 +566,8 @@ pub(super) async fn refine_start(
     start(s, input.map(|j| j.0).map_err(|_| INVALID), None).await
 }
 
-pub(super) fn listen(s: &Shared) {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    *s.auth.material_events.lock().unwrap() = Some(tx);
-    let weak = Arc::downgrade(s);
-    tokio::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            let Some(state) = weak.upgrade() else { break };
-            let _ = start(state, Ok(Refine::default()), Some(event)).await;
-        }
-    });
+pub(super) async fn refine_material(state: Shared, owner: String, lesson: String) {
+    let _ = start(state, Ok(Refine::default()), Some((owner, lesson))).await;
 }
 
 impl Run {
@@ -453,10 +576,14 @@ impl Run {
         let st = &mut self.status;
         st.processed += 1;
         match result {
-            Ok(()) => st.refined_lessons += 1,
+            Ok(()) => {
+                st.refined_lessons += 1;
+                self.lesson_errors.remove(&key.lid);
+            }
             Err(e) => {
                 st.failed_lessons += 1;
                 st.error = Some(e);
+                self.lesson_errors.insert(key.lid.clone(), e);
             }
         }
         if self.pending.is_empty() {
@@ -479,6 +606,7 @@ struct Job {
     key: JobKey,
     cid: String,
     groups: Arc<Vec<Clue>>,
+    direct: bool,
 }
 
 impl Job {
@@ -492,24 +620,33 @@ impl Job {
         Ok(raw)
     }
 
-    fn context(&self, db: &Store, o: &str) -> Result<Value, ApiError> {
+    fn context(&self, db: &Store, o: &str) -> Result<(Value, Vec<Segment>), ApiError> {
         let lesson = db.get(o, Kind::Lesson, &self.key.lid)?.ok_or(MISSING)?;
         if lesson["course_id"] != self.cid {
             return Err(MISSING);
         }
         let course = db.get(o, Kind::Course, &self.cid)?.unwrap_or_default();
-        let material =
+        let material: Value =
             serde_json::from_str(&self.current_material(db, o)?).map_err(|_| INTERNAL)?;
-        Ok(refinement_context(
-            course["name"]
-                .as_str()
-                .or_else(|| lesson["course_name"].as_str())
-                .unwrap_or_default(),
-            lesson["title"].as_str().unwrap_or_default(),
-            lesson["date"].as_str().unwrap_or_default(),
-            &self.groups,
-            &segments(material)?,
-        ))
+        let segs = segments(&material);
+        let course_name = course["name"]
+            .as_str()
+            .or_else(|| lesson["course_name"].as_str())
+            .unwrap_or_default();
+        let lesson_title = lesson["title"].as_str().unwrap_or_default();
+        let lesson_date = lesson["date"].as_str().unwrap_or_default();
+        let ctx = if self.direct {
+            direct_scan_context(
+                course_name,
+                lesson_title,
+                lesson_date,
+                &summary_text(&material),
+                &segs,
+            )
+        } else {
+            refinement_context(course_name, lesson_title, lesson_date, &self.groups, &segs)
+        };
+        Ok((ctx, segs))
     }
 }
 
@@ -530,14 +667,16 @@ async fn start(
         if event.as_ref().is_some_and(|(owner, _)| owner != o) {
             return Err(UNAUTHORIZED_OWNER);
         }
-        let config =
-            assistant_service::client_config(&s.data_directory, db, o)?.ok_or(NOT_READY)?;
+        let config = model_service::client_config(&s.data_directory, db, o)?.ok_or(NOT_READY)?;
+        let single_lesson = !filter.lesson_id.is_empty();
         let status = s.refinements.status(o)?;
-        if !automatic && status.status == "running" {
+        if !automatic && !single_lesson && status.status == "running" {
             return Ok(json!(status));
         }
         let lessons = if let Some((_, lid)) = event {
             vec![db.get(o, Kind::Lesson, &lid)?.ok_or(MISSING)?]
+        } else if single_lesson {
+            vec![db.get(o, Kind::Lesson, &filter.lesson_id)?.ok_or(MISSING)?]
         } else {
             db.list(o, Kind::Lesson)?
         };
@@ -553,7 +692,8 @@ async fn start(
             let Some(stage) = candidates(db, o, cid, lid)? else {
                 continue;
             };
-            if stage.groups.is_empty() {
+            let direct = stage.groups.is_empty();
+            if direct && !single_lesson {
                 continue;
             }
             if !filter.force && stage.hit(&cache[lid], &config.model).is_some() {
@@ -568,11 +708,14 @@ async fn start(
                 },
                 cid: cid.into(),
                 groups: stage.groups,
+                direct,
             });
         }
         let mut runs = s.refinements.runs.lock().map_err(|_| INTERNAL)?;
         let run = runs.entry(o.into()).or_default();
-        if (automatic && jobs.is_empty()) || (!automatic && run.status.status == "running") {
+        if (automatic && jobs.is_empty())
+            || (!automatic && !single_lesson && run.status.status == "running")
+        {
             return Ok(json!(run.status));
         }
         if run.status.status != "running" {
@@ -587,6 +730,7 @@ async fn start(
             if !run.pending.insert(key.clone()) {
                 continue;
             }
+            run.lesson_errors.remove(&key.lid);
             run.status.total += 1;
             run.status.status = "running";
             let state = s.clone();
@@ -616,15 +760,15 @@ async fn refine_one(s: &Shared, owner: &str, job: Job) -> Result<(), &'static st
     // Recheck queued jobs after acquiring a slot. Only these three jobs hold subtitle windows.
     let expected = owner.to_owned();
     let root = s.data_directory.clone();
-    let (job, context, client) = read_account(s.clone(), move |db, o| {
+    let (job, context, segs, client) = read_account(s.clone(), move |db, o| {
         if o != expected {
             return Err(UNAUTHORIZED_OWNER);
         }
-        let config = assistant_service::client_config(&root, db, o)?
+        let config = model_service::client_config(&root, db, o)?
             .filter(|c| c.model == job.key.model)
             .ok_or(NOT_READY)?;
-        let context = job.context(db, o)?;
-        Ok((job, context, config.client))
+        let (context, segs) = job.context(db, o)?;
+        Ok((job, context, segs, config.client))
     })
     .await
     .map_err(|_| "账号、模型或材料已变化")?;
@@ -634,20 +778,30 @@ async fn refine_one(s: &Shared, owner: &str, job: Job) -> Result<(), &'static st
     #[cfg(test)]
     let client = s.refinements.mock.clone().unwrap_or(client);
     let (job, clues) = tokio::task::spawn_blocking(move || {
-        let response = client.complete(refinement_request(&job.key.model, &context))?;
+        let req = if job.direct {
+            direct_scan_request(&job.key.model, &context)
+        } else {
+            refinement_request(&job.key.model, &context)
+        };
+        let response = client.complete(req)?;
         let content = response["choices"][0]["message"]["content"]
             .as_str()
             .ok_or("模型未返回线索")?;
-        let clues = parse_refinement(content, &job.groups)?;
+        let clues = if job.direct {
+            parse_direct_scan(&job.cid, &job.key.lid, content, &segs)?
+        } else {
+            parse_refinement(content, &job.groups)?
+        };
         Ok::<_, &'static str>((job, clues))
     })
     .await
     .map_err(|_| "精修请求失败")??;
 
     let expected = owner.to_owned();
+    let mode = if job.direct { "direct" } else { "refine" };
     let _ = account(s.clone(), move |db, o| {
         if o != expected
-            || assistant_service::settings(db, o)?["model"]
+            || model_service::settings(db, o)?["model"]
                 .as_str()
                 .unwrap_or_default()
                 .trim()
@@ -661,6 +815,7 @@ async fn refine_one(s: &Shared, owner: &str, job: Job) -> Result<(), &'static st
             "digest": job.key.digest,
             "model": job.key.model,
             "prompt_version": REFINE_PROMPT_VERSION,
+            "mode": mode,
             "refined_at": Utc::now().to_rfc3339(),
             "clues": clues
         });

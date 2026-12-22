@@ -1,13 +1,14 @@
-#[path = "lesson_slides.rs"]
-pub(super) mod slides;
+#[path = "pack_pipeline.rs"]
+pub(super) mod pipeline;
+use super::file_service::{directory, safe, PendingExport};
+use super::material_cache::{cache_slides_with_progress, slide_path};
 use super::*;
 use crate::auth::{batch_state, Batch};
-use buaa_core::{course_pack::*, slide_image};
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use buaa_core::course_pack::*;
 use sha2::{Digest, Sha256};
 use std::{
     fs as disk,
-    io::{Cursor, Read, Write},
+    io::{Cursor, Write},
     path::Path as FilePath,
 };
 
@@ -30,75 +31,6 @@ fn error(e: PackError) -> ApiError {
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
-fn safe(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
-}
-fn slide_path(root: &FilePath, o: &str, url: &str) -> PathBuf {
-    root.join("slide-cache")
-        .join(o)
-        .join(format!("{:x}", Sha256::digest(url)))
-}
-pub(crate) fn cache_slides(root: &FilePath, o: &str, m: &Value) {
-    if !safe(o) || rows(&m["slides"]).is_empty() {
-        return;
-    }
-    let urls: Vec<String> = rows(&m["slides"])
-        .iter()
-        .map(|slide| text(&slide["url"]).to_owned())
-        .filter(|url| {
-            url.starts_with("https://resource.msa.buaa.edu.cn/")
-                && !slide_path(root, o, url).exists()
-        })
-        .collect();
-    if urls.is_empty() {
-        return;
-    }
-    let Ok(client) = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-    else {
-        return;
-    };
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let workers = urls.len().min(6);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let idx = next.fetch_add(1, Ordering::Relaxed);
-                let Some(url) = urls.get(idx) else {
-                    break;
-                };
-                let path = slide_path(root, o, url);
-                if path.exists() {
-                    continue;
-                }
-                let Ok(res) = client.get(url).send().and_then(|r| r.error_for_status()) else {
-                    continue;
-                };
-                let mut data = vec![];
-                if res
-                    .take(slide_image::MAX_BYTES as u64 + 1)
-                    .read_to_end(&mut data)
-                    .is_ok()
-                    && slide_image::inspect(&data).is_ok()
-                    && disk::create_dir_all(path.parent().unwrap()).is_ok()
-                {
-                    let tmp = path.with_extension(token());
-                    if disk::write(&tmp, data)
-                        .and_then(|_| disk::rename(&tmp, path))
-                        .is_err()
-                    {
-                        let _ = disk::remove_file(tmp);
-                    }
-                }
-            });
-        }
-    });
-}
-
 pub(super) async fn progress(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult {
     account(s, move |db, o| {
         db.get(o, Kind::Course, &id)?.ok_or(MISSING)?;
@@ -500,46 +432,6 @@ fn publish(files: PackFiles, dir: &FilePath) -> io::Result<(String, usize)> {
     Ok((ext.into(), volumes.max(1)))
 }
 
-fn directory(
-    root: &FilePath,
-    o: &str,
-    id: &str,
-    aid: &str,
-    create: bool,
-) -> Result<PathBuf, ApiError> {
-    if !safe(o) || !safe(id) || aid.is_empty() || !aid.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(MISSING);
-    }
-    let mut path = root.canonicalize().map_err(|_| INTERNAL)?;
-    for (index, part) in ["exports", o, id, aid].into_iter().enumerate() {
-        path.push(part);
-        if create && (index == 3 || !path.exists()) {
-            let mut builder = disk::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            if let Err(e) = builder.create(&path) {
-                if index == 3 || e.kind() != io::ErrorKind::AlreadyExists {
-                    return Err(INTERNAL);
-                }
-            }
-        }
-        if path.canonicalize().ok().as_ref() != Some(&path) {
-            return Err(MISSING);
-        }
-    }
-    Ok(path)
-}
-struct PendingExport(Option<PathBuf>);
-impl Drop for PendingExport {
-    fn drop(&mut self) {
-        if let Some(dir) = self.0.take() {
-            let _ = disk::remove_dir_all(dir);
-        }
-    }
-}
 fn export_pack_with_store(
     store: &std::sync::Mutex<Store>,
     o: &str,
@@ -671,419 +563,32 @@ pub(super) async fn export(
     .map_err(|_| INTERNAL)?
     .map(Json)
 }
+pub(super) async fn resolve_download(
+    s: Shared,
+    id: String,
+    aid: String,
+) -> Result<(disk::File, String), ApiError> {
+    let root = s.data_directory.clone();
+    read_account(s, move |db, o| {
+        db.get(o, Kind::Course, &id)?.ok_or(MISSING)?;
+        let meta = db
+            .get(o, Kind::Meta, &format!("pack_artifact:{aid}"))?
+            .ok_or(MISSING)?;
+        if meta["course_id"] != id || meta["artifact_id"] != aid {
+            return Err(MISSING);
+        }
+        let name = text(&meta["filename"]);
+        let path = file_service::pack_path(&root, o, &id, &aid, name)?;
+        Ok((file_service::open(&path)?, name.to_owned()))
+    })
+    .await
+}
 pub(super) async fn download(
     State(s): State<Shared>,
     Path((id, aid)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
-    let root = s.data_directory.clone();
-    let Json(meta) = account(s, move |db, o| {
-        db.get(o, Kind::Course, &id)?.ok_or(MISSING)?;
-        let mut m = db
-            .get(o, Kind::Meta, &format!("pack_artifact:{aid}"))?
-            .ok_or(MISSING)?;
-        if m["course_id"] != id || m["artifact_id"] != aid {
-            return Err(MISSING);
-        }
-        let dir = directory(&root, o, &id, &aid, false)?;
-        let ext = text(&m["filename"]).rsplit('.').next().ok_or(MISSING)?;
-        if !matches!(ext, "zip" | "pdf" | "md" | "txt") {
-            return Err(MISSING);
-        }
-        let path = dir.join(format!("course-pack.{ext}"));
-        if path.canonicalize().ok().as_ref() != Some(&path) {
-            return Err(MISSING);
-        }
-        m["path"] = json!(path);
-        Ok(m)
-    })
-    .await?;
-    let name = text(&meta["filename"]);
-    let ext = name.rsplit('.').next().ok_or(MISSING)?;
-    let bytes = fs::read(text(&meta["path"])).await.map_err(|_| MISSING)?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, text(&meta["mime_type"]).to_owned()),
-            (
-                header::CONTENT_DISPOSITION,
-                format!(
-                    "attachment; filename=\"course-pack.{ext}\"; filename*=UTF-8''{}",
-                    utf8_percent_encode(name, NON_ALPHANUMERIC)
-                ),
-            ),
-        ],
-        bytes,
-    )
-        .into_response())
-}
-
-fn set_run(s: &Bridge, owner: &str, course_id: &str, value: Value) {
-    s.pack_runs
-        .lock()
-        .unwrap()
-        .insert((owner.to_owned(), course_id.to_owned()), value);
-}
-
-fn cache_slides_with_progress(
-    root: &FilePath,
-    owner: &str,
-    urls: Vec<String>,
-    on_tick: impl Fn(usize, usize) + Send + Sync,
-) {
-    let total = urls.len();
-    if !safe(owner) || total == 0 {
-        return;
-    }
-    let Ok(client) = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-    else {
-        return;
-    };
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let done = std::sync::atomic::AtomicUsize::new(0);
-    let workers = total.min(8);
-    on_tick(0, total);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let idx = next.fetch_add(1, Ordering::Relaxed);
-                let Some(url) = urls.get(idx) else {
-                    break;
-                };
-                let path = slide_path(root, owner, url);
-                if !path.exists() {
-                    for _attempt in 0..2 {
-                        if let Ok(res) = client.get(url).send().and_then(|r| r.error_for_status()) {
-                            let mut data = vec![];
-                            if res
-                                .take(slide_image::MAX_BYTES as u64 + 1)
-                                .read_to_end(&mut data)
-                                .is_ok()
-                                && slide_image::inspect(&data).is_ok()
-                                && disk::create_dir_all(path.parent().unwrap()).is_ok()
-                            {
-                                let tmp = path.with_extension(token());
-                                if disk::write(&tmp, data)
-                                    .and_then(|_| disk::rename(&tmp, &path))
-                                    .is_ok()
-                                {
-                                    break;
-                                }
-                                let _ = disk::remove_file(tmp);
-                            }
-                        }
-                    }
-                }
-                let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
-                on_tick(finished, total);
-            });
-        }
-    });
-}
-
-pub(super) async fn run_status(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult {
-    let cid = id.clone();
-    let Json(owner_val) = account(s.clone(), move |db, o| {
-        db.get(o, Kind::Course, &cid)?.ok_or(MISSING)?;
-        Ok(json!(o))
-    })
-    .await?;
-    let owner = text(&owner_val).to_owned();
-    let mut current = s
-        .pack_runs
-        .lock()
-        .unwrap()
-        .get(&(owner.clone(), id.clone()))
-        .cloned()
-        .unwrap_or_else(|| {
-            json!({
-                "run_id": null,
-                "status": "idle",
-                "stage": "idle",
-                "label": "",
-                "done": 0,
-                "total": 0,
-                "percent": 0,
-                "result": null,
-                "error": null
-            })
-        });
-    // While syncing materials, enrich live lesson counts from batch_state.
-    if current["status"] == "running" && current["stage"] == "sync_materials" {
-        let db = s.store.lock().map_err(|_| INTERNAL)?;
-        if let Ok(b) = batch_state(&db, &owner, &id) {
-            let total = b["total"].as_u64().unwrap_or(0);
-            let done = b["completed"].as_u64().unwrap_or(0)
-                + b["partial"].as_u64().unwrap_or(0)
-                + b["no_recording"].as_u64().unwrap_or(0)
-                + b["failed"].as_u64().unwrap_or(0);
-            if let Some(pct) = (done * 45).checked_div(total) {
-                let pct = pct.clamp(4, 45);
-                current["done"] = json!(done);
-                current["total"] = json!(total);
-                current["percent"] = json!(pct);
-                current["label"] = json!(format!("正在并行获取课堂材料（{done} / {total} 讲）"));
-            }
-        }
-    }
-    Ok(Json(current))
-}
-
-pub(super) async fn run_start(
-    State(s): State<Shared>,
-    Path(id): Path<String>,
-    input: Result<Json<Value>, JsonRejection>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let cid = id.clone();
-    let Json(owner_val) = account(s.clone(), move |db, o| {
-        db.get(o, Kind::Course, &cid)?.ok_or(MISSING)?;
-        Ok(json!(o))
-    })
-    .await?;
-    let owner = text(&owner_val).to_owned();
-    let payload = input?.0;
-    {
-        let runs = s.pack_runs.lock().unwrap();
-        if let Some(existing) = runs.get(&(owner.clone(), id.clone())) {
-            if existing["status"] == "running" {
-                return Ok((StatusCode::ACCEPTED, Json(existing.clone())));
-            }
-        }
-    }
-    let run_id = token();
-    let initial = json!({
-        "run_id": run_id,
-        "status": "running",
-        "stage": "sync_materials",
-        "label": "正在检查课程材料…",
-        "done": 0,
-        "total": 0,
-        "percent": 4,
-        "result": null,
-        "error": null
-    });
-    set_run(&s, &owner, &id, initial.clone());
-    let shared = s.clone();
-    std::thread::spawn(move || {
-        let root = shared.data_directory.clone();
-        let auth_status = shared.auth.status();
-        let can_fetch =
-            auth_status["logged_in"] == true && auth_status["recording_authorized"] == true;
-        let force_sync = payload
-            .get("sync_before_export")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let mut export_payload = payload.clone();
-        if let Some(obj) = export_payload.as_object_mut() {
-            obj.remove("sync_before_export");
-        }
-        // Stage 1: fetch missing/unfetched lessons automatically when online.
-        let need_fetch = {
-            let db = shared.store.lock().unwrap();
-            batch_state(&db, &owner, &id)
-                .map(|b| {
-                    b["total"].as_u64().unwrap_or(0) == 0
-                        || b["pending"].as_u64().unwrap_or(0) > 0
-                        || b["failed"].as_u64().unwrap_or(0) > 0
-                })
-                .unwrap_or(false)
-        };
-        if force_sync && can_fetch && need_fetch {
-            set_run(
-                &shared,
-                &owner,
-                &id,
-                json!({
-                    "run_id": run_id,
-                    "status": "running",
-                    "stage": "sync_materials",
-                    "label": "正在并行获取课堂材料…",
-                    "done": 0,
-                    "total": 0,
-                    "percent": 6,
-                    "result": null,
-                    "error": null
-                }),
-            );
-            if let Err(err_msg) = shared
-                .auth
-                .run_batch_sync(&id, Batch::default(), root.clone())
-            {
-                set_run(
-                    &shared,
-                    &owner,
-                    &id,
-                    json!({
-                        "run_id": run_id,
-                        "status": "failed",
-                        "stage": "error",
-                        "label": "获取材料失败",
-                        "done": 0,
-                        "total": 0,
-                        "percent": 0,
-                        "result": null,
-                        "error": err_msg
-                    }),
-                );
-                return;
-            }
-        }
-        // Stage 2: if slides PDF is requested, concurrently cache any missing PPT images with live counts.
-        let wants_pdf = export_payload["format"] == "pdf"
-            || export_payload["custom"]["include_slides_pdf"] == true;
-        if wants_pdf {
-            let missing_urls: Vec<String> = {
-                let db = shared.store.lock().unwrap();
-                let allowed_ids: Option<Vec<String>> = export_payload["custom"]["lesson_ids"]
-                    .as_array()
-                    .filter(|arr| !arr.is_empty())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    });
-                let mut seen = std::collections::HashSet::new();
-                let mut urls = Vec::new();
-                if let Ok(lessons) = db.list(&owner, Kind::Lesson) {
-                    for l in lessons.into_iter().filter(|l| l["course_id"] == id) {
-                        let lid = text(&l["id"]);
-                        if let Some(ref allowed) = allowed_ids {
-                            if !allowed.iter().any(|x| x == lid) {
-                                continue;
-                            }
-                        }
-                        if let Ok(Some(m)) = db.get(&owner, Kind::Material, lid) {
-                            for slide in rows(&m["slides"]) {
-                                let u = text(&slide["url"]);
-                                if u.starts_with("https://resource.msa.buaa.edu.cn/")
-                                    && !slide_path(&root, &owner, u).exists()
-                                    && seen.insert(u.to_owned())
-                                {
-                                    urls.push(u.to_owned());
-                                }
-                            }
-                        }
-                    }
-                }
-                urls
-            };
-            if !missing_urls.is_empty() {
-                cache_slides_with_progress(&root, &owner, missing_urls, |done, total| {
-                    let pct = 45 + ((done * 35) / total.max(1));
-                    set_run(
-                        &shared,
-                        &owner,
-                        &id,
-                        json!({
-                            "run_id": run_id,
-                            "status": "running",
-                            "stage": "cache_slides",
-                            "label": format!("正在并行下载 PPT 课件（{done} / {total} 张）"),
-                            "done": done,
-                            "total": total,
-                            "percent": pct,
-                            "result": null,
-                            "error": null
-                        }),
-                    );
-                });
-            }
-        }
-        // Stage 3: package files (deduplicated PDF + per-lesson Markdown + ZIP).
-        set_run(
-            &shared,
-            &owner,
-            &id,
-            json!({
-                "run_id": run_id,
-                "status": "running",
-                "stage": "packaging",
-                "label": if wants_pdf { "正在生成去重课件 PDF 并打包…" } else { "正在按课次打包资料…" },
-                "done": 0,
-                "total": 0,
-                "percent": 86,
-                "result": null,
-                "error": null
-            }),
-        );
-        // Ensure custom lesson_ids covers newly fetched lessons when empty.
-        if export_payload["preset"] == "custom"
-            && export_payload["custom"]["lesson_ids"]
-                .as_array()
-                .is_some_and(|a| a.is_empty())
-        {
-            let db = shared.store.lock().unwrap();
-            if let Ok(lessons) = db.list(&owner, Kind::Lesson) {
-                let ids: Vec<Value> = lessons
-                    .into_iter()
-                    .filter(|l| l["course_id"] == id)
-                    .map(|l| l["id"].clone())
-                    .collect();
-                export_payload["custom"]["lesson_ids"] = Value::Array(ids);
-            }
-        }
-        let outcome = export_pack_with_store(
-            &shared.store,
-            &owner,
-            &id,
-            &root,
-            export_payload,
-            |event| {
-                let (label, done, total, percent) = match event {
-                    PackProgress::Pdf { done, total } => (
-                        format!("正在生成去重课件 PDF（{done} / {total} 讲）"),
-                        done,
-                        total,
-                        86 + 11 * done / total,
-                    ),
-                    PackProgress::Packaging => ("正在打包资料…".to_owned(), 0, 0, 98),
-                };
-                set_run(
-                    &shared,
-                    &owner,
-                    &id,
-                    json!({"run_id":run_id,"status":"running","stage":"packaging","label":label,"done":done,"total":total,"percent":percent,"result":null,"error":null}),
-                );
-            },
-        );
-        match outcome {
-            Ok(res) => set_run(
-                &shared,
-                &owner,
-                &id,
-                json!({
-                    "run_id": run_id,
-                    "status": "completed",
-                    "stage": "done",
-                    "label": "资料包已生成",
-                    "done": 1,
-                    "total": 1,
-                    "percent": 100,
-                    "result": res,
-                    "error": null
-                }),
-            ),
-            Err(err) => set_run(
-                &shared,
-                &owner,
-                &id,
-                json!({
-                    "run_id": run_id,
-                    "status": "failed",
-                    "stage": "error",
-                    "label": "导出失败",
-                    "done": 0,
-                    "total": 0,
-                    "percent": 0,
-                    "result": null,
-                    "error": err.1
-                }),
-            ),
-        }
-    });
-    Ok((StatusCode::ACCEPTED, Json(initial)))
+    let (file, name) = resolve_download(s, id, aid).await?;
+    file_service::send(file, &name)
 }
 
 #[test]

@@ -7,6 +7,7 @@ export type RoutePage =
   | 'assistant'
   | 'courses'
   | 'course'
+  | 'library'
   | 'pack'
   | 'tasks'
   | 'automations'
@@ -43,6 +44,7 @@ export function parseHash(hash: string): ParsedRoute {
   if (head === 'timetable') return {page: 'timetable'}
   if (head === 'search') return {page: 'search', query: params.get('q') || undefined}
   if (head === 'courses') return {page: 'courses'}
+  if (head === 'library') return {page: 'library'}
   if (head === 'pack') return {page: 'pack', courseId: segments[1] || undefined}
   if (head === 'tasks') return {page: 'tasks'}
   if (head === 'automations') return {page: 'automations'}

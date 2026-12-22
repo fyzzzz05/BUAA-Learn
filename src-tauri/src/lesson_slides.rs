@@ -1,5 +1,11 @@
 use super::*;
+use buaa_core::slide_image;
 use buaa_core::slide_pdf::SlidePdf;
+use file_service::{directory, folder, safe, PendingExport};
+use material_cache::{cache_slides_with_progress, slide_path};
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::{fs as disk, path::Path as FilePath};
 
 const NO_SLIDES: ApiError = ApiError(
     StatusCode::BAD_REQUEST,
@@ -11,11 +17,14 @@ fn snapshot(m: &Value) -> String {
     format!("{:x}", Sha256::digest(m["slides"].to_string()))
 }
 
-fn folder(id: &str) -> String {
-    format!("lesson-{:x}", Sha256::digest(id))
+fn bad(message: &'static str) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, message)
+}
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
 }
 
-pub(in crate::bridge) fn current(
+pub(super) fn current(
     db: &Store,
     root: &FilePath,
     o: &str,
@@ -109,92 +118,70 @@ fn render(s: &Bridge, owner: &str, id: &str, material: Value) -> Result<usize, A
     Ok(count)
 }
 
-pub(in crate::bridge) async fn export(
+pub(super) async fn export(
     State(s): State<Shared>,
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let Json((owner, job, input)) =
-        database(s.clone(), move |db, o, _| {
-            if o.is_empty() {
-                return Err(UNAUTHORIZED_OWNER);
-            }
-            if !safe(o) {
-                return Err(MISSING);
-            }
-            db.get(o, Kind::Lesson, &id)?.ok_or(MISSING)?;
-            let m = db
-                .get(o, Kind::Material, &id)?
-                .filter(|m| !rows(&m["slides"]).is_empty())
-                .ok_or(NO_SLIDES)?;
-            if let Some(job) = db.list(o, Kind::Job)?.into_iter().find(|j| {
-                j["kind"] == "slides-pdf" && j["target"] == id && j["status"] == "running"
-            }) {
-                return Ok((o.to_owned(), job, None));
-            }
-            let key = token();
-            let now = Utc::now();
-            let job = json!({"id":key,"target":id,"kind":"slides-pdf","status":"running",
+    let Json((owner, job, input)) = database(s.clone(), move |db, o, _| {
+        if o.is_empty() {
+            return Err(UNAUTHORIZED_OWNER);
+        }
+        if !safe(o) {
+            return Err(MISSING);
+        }
+        db.get(o, Kind::Lesson, &id)?.ok_or(MISSING)?;
+        let m = db
+            .get(o, Kind::Material, &id)?
+            .filter(|m| !rows(&m["slides"]).is_empty())
+            .ok_or(NO_SLIDES)?;
+        if let Some(job) = job_service::active(db, o, "slides-pdf", &id)? {
+            return Ok((o.to_owned(), job, None));
+        }
+        let key = token();
+        let now = Utc::now();
+        let job = json!({"id":key,"target":id,"kind":"slides-pdf","status":"running",
             "message":"正在生成去重课件 PDF","created_at":now,"updated_at":now});
-            db.put(o, Kind::Job, &key, &job)?;
-            Ok((o.to_owned(), job, Some((id, key, m))))
-        })
-        .await?;
-    if let Some((id, key, m)) = input {
+        db.put(o, Kind::Job, &key, &job)?;
+        Ok((o.to_owned(), job, Some((id, m))))
+    })
+    .await?;
+    if let Some((id, m)) = input {
         let mut record = job.clone();
         tokio::task::spawn_blocking(move || {
             let (status, message) = match render(&s, &owner, &id, m) {
                 Ok(n) => ("completed", format!("去重课件 PDF 已生成，共 {n} 页")),
                 Err(e) => ("failed", e.1.to_owned()),
             };
-            record["status"] = json!(status);
-            record["message"] = json!(message);
-            record["updated_at"] = json!(Utc::now());
             if let Ok(mut db) = s.store.lock() {
-                let _ = db.put(&owner, Kind::Job, &key, &record);
+                let _ = job_service::update(&mut db, &owner, &mut record, status, &message);
             }
         });
     }
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
-pub(in crate::bridge) async fn download(
-    State(s): State<Shared>,
-    Path(id): Path<String>,
-) -> Result<Response, ApiError> {
+pub(super) async fn resolve_download(
+    s: Shared,
+    id: String,
+) -> Result<(std::fs::File, String), ApiError> {
     let root = s.data_directory.clone();
-    let (file, name) = read_account(s, move |db, o| {
+    read_account(s, move |db, o| {
         let l = db.get(o, Kind::Lesson, &id)?.ok_or(MISSING)?;
         let m = db.get(o, Kind::Material, &id)?.ok_or(MISSING)?;
         let (_, path) = current(db, &root, o, &id, &m)?.ok_or(MISSING)?;
-        let name = format!(
-            "{}-{}-去重课件.pdf",
-            text(&l["course_name"]),
-            text(&l["title"])
-        );
-        Ok((disk::File::open(path).map_err(|_| MISSING)?, name))
+        let course = db
+            .get(o, Kind::Course, text(&l["course_id"]))?
+            .ok_or(MISSING)?;
+        let name = file_service::slide_filename(&course, text(&l["title"]));
+        Ok((file_service::open(&path)?, name))
     })
-    .await?;
-    let stream =
-        futures_util::stream::try_unfold(fs::File::from_std(file), |mut file| async move {
-            use tokio::io::AsyncReadExt;
-            let mut buf = vec![0; 65536];
-            let n = file.read(&mut buf).await?;
-            buf.truncate(n);
-            Ok::<_, io::Error>((n > 0).then_some((buf, file)))
-        });
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/pdf".to_owned()),
-            (header::CACHE_CONTROL, "private, no-store".to_owned()),
-            (
-                header::CONTENT_DISPOSITION,
-                format!(
-                    "attachment; filename=\"slides.pdf\"; filename*=UTF-8''{}",
-                    utf8_percent_encode(&name, NON_ALPHANUMERIC)
-                ),
-            ),
-        ],
-        axum::body::Body::from_stream(stream),
-    )
-        .into_response())
+    .await
+}
+
+pub(super) async fn download(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let (file, name) = resolve_download(s, id).await?;
+    file_service::send(file, &name)
 }

@@ -1,8 +1,11 @@
-#!/usr/bin/env sh
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 cd "$(dirname "$0")"
-if [ ! -x .venv/bin/python ]; then
-  python3 -m venv .venv
+
+if ! command -v cargo >/dev/null; then
+  export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/usr/local/opt/rustup/bin:$PATH"
 fi
-.venv/bin/python -m pip install -e .
-exec .venv/bin/python -m buaa_agent "$@"
+cargo --version
+npm --prefix frontend ci --no-audit --no-fund
+npm --prefix frontend run build
+exec npx --yes @tauri-apps/cli@^2 dev "$@"

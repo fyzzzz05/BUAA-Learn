@@ -14,11 +14,13 @@ use std::sync::Arc;
 use bridge::{BridgeConfig, StaticAssets};
 use buaa_core::store::Store;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(desktop)]
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
 fn app_context() -> tauri::Context<tauri::Wry> {
-    tauri::generate_context!()
+    tauri::tauri_build_context!()
 }
 
 fn bundled_assets(context: &tauri::Context<tauri::Wry>) -> StaticAssets {
@@ -38,16 +40,30 @@ fn bundled_assets(context: &tauri::Context<tauri::Wry>) -> StaticAssets {
     StaticAssets::Bundled(files)
 }
 
+fn open_external_if_allowed(handle: &tauri::AppHandle, target: &Url) {
+    if updates::external_link(target) || sso::is_school_host(target) {
+        let app = handle.clone();
+        let link = target.to_string();
+        std::thread::spawn(move || {
+            if app.opener().open_url(link, None::<&str>).is_err() {
+                eprintln!("[external] 无法打开系统浏览器");
+            }
+        });
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = app_context();
     let assets = bundled_assets(&context);
-    tauri::Builder::default()
-        .plugin(
-            tauri_plugin_opener::Builder::new()
-                .open_js_links_on_click(false)
-                .build(),
-        )
+    let builder = tauri::Builder::default().plugin(
+        tauri_plugin_opener::Builder::new()
+            .open_js_links_on_click(false)
+            .build(),
+    );
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_dialog::init());
+    builder
         .setup(move |app| {
             let data_directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_directory)?;
@@ -63,6 +79,14 @@ pub fn run() {
             let config = BridgeConfig {
                 data_directory: data_directory.canonicalize()?,
                 assets,
+                #[cfg(desktop)]
+                save_host: Some(Arc::new(NativeSaveHost(app.handle().clone()))),
+                #[cfg(not(desktop))]
+                save_host: None,
+                #[cfg(desktop)]
+                update_host: Some(Arc::new(NativeUpdateHost(app.handle().clone()))),
+                #[cfg(not(desktop))]
+                update_host: None,
             };
             #[cfg(target_os = "windows")]
             let secrets = Arc::new(secrets::OsSecrets);
@@ -83,19 +107,16 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             let download_origin = origin.clone();
             app.manage(handle.shutdown);
-            let handle = app.handle().clone();
+            let nav_handle = app.handle().clone();
+            let new_window_handle = app.handle().clone();
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .on_navigation(move |target| {
-                    if updates::external_link(target) {
-                        let app = handle.clone();
-                        let link = target.to_string();
-                        std::thread::spawn(move || {
-                            if app.opener().open_url(link, None::<&str>).is_err() {
-                                eprintln!("[updates] 无法打开系统浏览器");
-                            }
-                        });
-                    }
+                    open_external_if_allowed(&nav_handle, target);
                     target.origin() == origin
+                })
+                .on_new_window(move |target, _| {
+                    open_external_if_allowed(&new_window_handle, &target);
+                    tauri::webview::NewWindowResponse::Deny
                 });
             #[cfg(desktop)]
             let window = window.title("BUAA Learn").inner_size(1200.0, 800.0);
@@ -146,11 +167,11 @@ fn bundled_frontend_includes_uncompressed_spa_entry_points() {
         .contains("/app.js"));
     assert_eq!(
         &files["app.js"][..],
-        include_bytes!("../../buaa_agent/static/app.js")
+        include_bytes!("../../frontend/webview/app.js")
     );
     assert_eq!(
         &files["app.css"][..],
-        include_bytes!("../../buaa_agent/static/app.css")
+        include_bytes!("../../frontend/webview/app.css")
     );
 }
 
@@ -325,6 +346,72 @@ impl auth::LoginHost for NativeLogin {
     fn close_login(&self) {
         if let Ok(w) = self.window() {
             let _ = w.destroy();
+        }
+    }
+}
+
+#[cfg(desktop)]
+struct NativeSaveHost(tauri::AppHandle);
+
+#[cfg(desktop)]
+impl bridge::SaveFileHost for NativeSaveHost {
+    fn pick_save_path(
+        &self,
+        suggested_name: &str,
+        initial_dir: Option<&std::path::Path>,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        let mut dialog = self.0.dialog().file().set_file_name(suggested_name);
+        if let Some(dir) = initial_dir.filter(|d| d.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some((_, ext)) = suggested_name.rsplit_once('.') {
+            let label = match ext {
+                "zip" => "ZIP 压缩包",
+                "pdf" => "PDF 文档",
+                "txt" => "文本文件",
+                "md" => "Markdown 文档",
+                _ => "导出文件",
+            };
+            dialog = dialog.add_filter(label, &[ext]);
+        }
+        let picked = dialog.blocking_save_file();
+        match picked {
+            None => Ok(None),
+            Some(file_path) => file_path
+                .into_path()
+                .map(Some)
+                .map_err(|_| "无法解析所选导出路径".into()),
+        }
+    }
+}
+
+#[cfg(desktop)]
+struct NativeUpdateHost(tauri::AppHandle);
+
+#[cfg(desktop)]
+impl bridge::UpdateInstallHost for NativeUpdateHost {
+    fn launch_installer(&self, path: &std::path::Path) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            std::process::Command::new(path)
+                .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+                .spawn()
+                .map_err(|_| "无法启动 Windows 安装向导".to_owned())?;
+            let app = self.0.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                app.exit(0);
+            });
+            Ok(())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = &self.0;
+            tauri_plugin_opener::open_path(path, None::<&str>)
+                .map_err(|_| "无法打开安装包镜像".to_owned())
         }
     }
 }

@@ -5,18 +5,15 @@ import {api} from '@/app/api'
 import {useApp} from '@/app/store'
 import type {AutomationRule} from '@/app/types'
 import {Checkbox} from '@/shared/ui/checkbox'
-import {Switch} from '@/shared/ui/switch'
 import {formatDateTime} from '@/shared/lib/format'
 import {EmptyState, PageHeader, SkeletonBlock, StatusBadge} from '@/shared/ui/workbench'
 
 interface Choice {
   enabled: boolean
-  auto_analyze: boolean
 }
 
-const OFF: Choice = {enabled: false, auto_analyze: false}
-const normalize = (c: Choice): Choice => ({enabled: c.enabled, auto_analyze: c.enabled && c.auto_analyze})
-const sameChoice = (a: Choice, b: Choice) => a.enabled === b.enabled && a.auto_analyze === b.auto_analyze
+const OFF: Choice = {enabled: false}
+const sameChoice = (a: Choice, b: Choice) => a.enabled === b.enabled
 
 export function AutomationsPage() {
   const {state, loading, refresh, enqueueAction, notify} = useApp()
@@ -39,10 +36,10 @@ export function AutomationsPage() {
 
   const baseline = (id: string): Choice => {
     const r = ruleMap.get(id)
-    return r ? normalize({enabled: r.enabled, auto_analyze: r.auto_analyze}) : OFF
+    return r ? {enabled: r.enabled} : OFF
   }
 
-  const selected = (id: string): Choice => normalize(changes[id] ?? baseline(id))
+  const selected = (id: string): Choice => changes[id] ?? baseline(id)
 
   const orderedCourses = useMemo(() => {
     return [...courses].sort(
@@ -69,8 +66,8 @@ export function AutomationsPage() {
     setChanges(prev => {
       const next = {...prev}
       for (const id of ids) {
-        const cur = normalize(prev[id] ?? baseline(id))
-        const updated = normalize({...cur, ...patch})
+        const cur = prev[id] ?? baseline(id)
+        const updated = {...cur, ...patch}
         if (sameChoice(updated, baseline(id))) {
           delete next[id]
         } else {
@@ -100,7 +97,7 @@ export function AutomationsPage() {
           body: JSON.stringify({
             enabled: choice.enabled,
             interval_minutes: 120,
-            auto_analyze: choice.auto_analyze,
+            auto_analyze: false,
           }),
         })
         savedIds.push(id)
@@ -222,7 +219,7 @@ export function AutomationsPage() {
         <EmptyState
           icon={<Timer size={28} />}
           title="还没有可配置的课程"
-          description="同步本学期课程后，在这里批量选择需要自动获取与自动整理笔记的课程。"
+          description="同步本学期课程后，在这里批量选择需要自动获取回放与课堂材料的课程。"
         />
       ) : (
         <section className="wb-auto-card" aria-label="课程自动化列表">
@@ -281,7 +278,6 @@ export function AutomationsPage() {
           <div className="wb-auto-head-row" aria-hidden="true">
             <span>自动获取</span>
             <span>课程</span>
-            <span>自动生成笔记</span>
           </div>
 
           <div className="wb-auto-rows">
@@ -325,7 +321,14 @@ export function AutomationsPage() {
                         {isDirty && <StatusBadge tone="amber">待保存</StatusBadge>}
                       </div>
                       <p>
-                        {[course.teachers || course.code, `${course.recording_count || 0} 节回放`]
+                        {[
+                          course.teachers || course.code,
+                          course.recording_count == null
+                            ? '尚未同步课次'
+                            : course.recording_count > 0
+                              ? `${course.recording_count} 节回放`
+                              : '暂无回放',
+                        ]
                           .filter(Boolean)
                           .join(' · ')}
                       </p>
@@ -342,21 +345,6 @@ export function AutomationsPage() {
                               : '等待后续课表'}
                         </span>
                       ) : null}
-                    </div>
-
-                    <div
-                      className="wb-auto-cell-center"
-                      title={!choice.enabled ? '请先开启自动获取' : undefined}
-                      onClick={e => e.stopPropagation()}
-                    >
-                      <Switch
-                        checked={choice.auto_analyze}
-                        disabled={!choice.enabled || saving}
-                        onCheckedChange={val =>
-                          patchCourses([course.id], {auto_analyze: Boolean(val)})
-                        }
-                        aria-label={`为 ${course.name} 自动生成笔记`}
-                      />
                     </div>
                   </div>
                 )

@@ -1,10 +1,6 @@
 # 桌面与移动端构建（Tauri v2 + Rust）
 
-自 `v0.4.0` 起，BUAA Learn 统一采用 **Tauri v2 + React 19 SPA + Rust 核心（`buaa-core`）**，覆盖 **macOS（Apple Silicon / Intel）、Windows（x64）与 Android（arm64）**，不再依赖 Electron、PyInstaller 或内嵌 Chromium / Playwright。
-
-- 登录通过系统原生 WebView 完成北航 SSO；
-- 课表同步、AI 资料包、全学期 FTS5 搜索、课堂线索、今日首页、学习助手与 `ui_blocks` 水合全部运行在本地 Rust 核心中，无需 Python sidecar。
-- 旧版 Electron + PyInstaller 打包路径（`desktop/`、`scripts/build_desktop_backend.py`）已归档停用，不再随版本发布。
+BUAA Learn 使用 Tauri v2、React 19 和 Rust，支持 macOS（Apple Silicon / Intel）、Windows（x64）和 Android（arm64）。各平台共用同一份前端、Axum 接口和 `buaa-core`。
 
 [安装和使用指南](getting-started.md) · [本地开发指南](development.md)
 
@@ -16,14 +12,14 @@
 
 ```sh
 npm --prefix frontend ci --no-audit --no-fund
-npm --prefix frontend run build -- --desktop-only
+npm --prefix frontend run build
 ```
 
 ### 2. 构建桌面端（macOS / Windows）
 
 ```sh
-cd native/core && cargo test
-cd ../../src-tauri && cargo test --features custom-protocol
+cd native/core && cargo test --locked
+cd ../../src-tauri && cargo test --locked --features custom-protocol
 cd ..
 npx --yes "@tauri-apps/cli@^2" build
 ```
@@ -60,7 +56,8 @@ npx --yes "@tauri-apps/cli@^2" android build --apk --target aarch64 --debug
 - Windows：`%APPDATA%\io.github.fyzzzz05.buaa-learn\`
 - Android：应用私有目录
 
-安全与隔离边界：
+首次升级时，桌面端会尝试从旧版数据库的副本[单向导入学习数据](architecture.md#旧数据导入)，不会覆盖已有账号。
+
 - 课程、课次、材料、线索与对话历史存于主库 `buaa.sqlite3`（按账号哈希隔离）；
 - FTS5 全文索引存于派生库 `search-index.sqlite3`（可随时从主库重建）；
 - 北航登录会话与模型 API Key 独立存于私有文件（Unix `0700`/`0600`，Windows 支持 DPAPI），绝不写入 SQLite；
@@ -70,21 +67,19 @@ npx --yes "@tauri-apps/cli@^2" android build --apk --target aarch64 --debug
 
 | 触发方式 | 检查内容 | 生成安装包 |
 | --- | --- | --- |
-| 功能或修复 PR → `dev` | Python、前端和桌面测试。涉及前端、内嵌资源、Rust 或构建流程时，加跑 macOS arm64 上的 Rust 测试、格式与 Clippy 检查 | 否 |
+| 功能或修复 PR → `dev` | 工具脚本测试、前端类型检查、单测和构建产物比对。涉及前端、内嵌资源、Rust 或构建流程时，加跑 macOS arm64 上的 Rust 测试、格式与 Clippy 检查 | 否 |
 | 整合 PR → `main` | 在上述跨端检查基础上增加 Windows x64 原生测试、Intel Mac 和 Android arm64 交叉编译检查 | 否 |
 | 升版合入 main、推送源码标签或手动运行 Tauri cross-platform | 完整构建 macOS 两种架构的 DMG、Windows NSIS 和 MSI、Android arm64 APK | 是，保留 14 天 |
 
-修改共享 Rust 核心、原生客户端、Windows 工作区或其共享依赖时，还会验证 C# 和 Swift 调用。需要验证旧版 WinUI 安装程序时，手动运行 `windows-native.yml` 并勾选 `verify_windows`。
-
 ### 自动合并
 
-两个目标分支都要求 `Backend (Python 3.12)`、`Frontend & Desktop Tests` 和 `CI gate`。CI 比较 PR 合并结果和目标分支，按路径调用 Tauri 和 Native 工作流。只有计划外的检查可以跳过。计划失败、应跑的检查被跳过、失败或取消都会阻止合并。
+两个目标分支都要求 `Backend (Python 3.12)`、`Frontend & Desktop Tests` 和 `CI gate`。其中第一个沿用分支保护要求的名称，仅测试 CI、发布和离线迁移工具。CI 比较 PR 合并结果和目标分支，按路径调用 Tauri 工作流。只有计划外的检查可以跳过。计划失败、应跑的检查被跳过、失败或取消都会阻止合并。
 
 短期分支向 `dev` 提 PR 后可选 **Enable auto-merge → Squash and merge**。指向 `main` 的 PR 必须来自本仓库的 `dev`，手动选择 **Create a merge commit**。普通整合不升版就不会发布。
 
 ### 发布步骤
 
-1. 从最新 `dev` 切出版本准备分支，拉取标签后执行 `python3 -m scripts.release_version X.Y.Z`（Python 3.11+，替换为新的正式版本号）。命令只改本地文件，同步 Tauri、Cargo、Python 版本和下载链接。更新日志优先使用 `[Unreleased]`，为空则从上个源码标签以来的非合并提交生成草稿。核对文案后向 `dev` 提 PR。
+1. 从最新 `dev` 切出版本准备分支，拉取标签后执行 `python3 -m scripts.release_version X.Y.Z`（Python 3.11+，替换为新的正式版本号）。命令只改本地文件，同步 Tauri、Cargo 版本和下载链接。更新日志优先使用 `[Unreleased]`，为空则从上个源码标签以来的非合并提交生成草稿。核对文案后向 `dev` 提 PR。
 2. 发起 `dev` → `main` PR，核对 plan 的升版提示、CHANGELOG 和跨平台检查。**合并这个升版 PR 就是发版确认**。不必手动打标签或填写构建 ID。
 3. [CI](https://github.com/fyzzzz05/BUAA-Learn/actions/workflows/ci.yml) 在 main 上复验通过后给合并提交打 `vX.Y.Z` 标签，同一次运行内构建四个平台产物。Android 必须签名，macOS 仅本地签名、未公证，Windows 未做发行证书签名。
 4. 自动核验构建来源、源码标签和安装包后，发布应用识别的 `desktop-vX.Y.Z` Release 和 SHA256SUMS.txt。Pages 根据已公开且产物齐全的最新正式版生成链接。核对四个下载和校验值。

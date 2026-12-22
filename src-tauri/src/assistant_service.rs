@@ -1,18 +1,18 @@
+use super::model_service::{client_config, settings, Client, ClientConfig};
 use super::*;
 use axum::{
     extract::Query,
     response::sse::{Event, KeepAlive, Sse},
 };
 use buaa_core::{
-    assistant::{self, ChatCompletionClient},
-    assistant_blocks::{public, reveal},
+    assistant,
+    assistant_blocks::{attachment_names, public, reveal},
 };
-use std::{path::Path as FsPath, time::Duration};
 use tokio::sync::watch;
 
 pub(super) fn routes() -> Router<Shared> {
     Router::new()
-        .route("/api/model", put(save))
+        .route("/api/assistant/diagnostics", get(diagnostics))
         .route("/api/assistant", get(context))
         .route("/api/assistant/runs", get(list).post(start))
         .route("/api/assistant/runs/{id}/events", get(events))
@@ -23,131 +23,10 @@ pub(super) fn routes() -> Router<Shared> {
         .route("/api/assistant/practice/{id}/reveal", post(practice))
         .route("/api/assistant/materials/{id}", post(materials))
 }
-const DEFAULT: &str = "https://api.openai.com/v1";
+
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "参数无效");
 fn s(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
-}
-fn key_path(root: &FsPath) -> PathBuf {
-    root.join("sessions/model-api-key.json")
-}
-fn key(root: &FsPath, owner: &str) -> String {
-    let v: Value = std::fs::read(key_path(root))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    if owner.is_empty() {
-        return String::new();
-    }
-    s(&v[owner]).to_owned()
-}
-fn base(m: &Value) -> &str {
-    let b = s(&m["base_url"]).trim().trim_end_matches('/');
-    if b.is_empty() {
-        DEFAULT
-    } else {
-        b
-    }
-}
-fn valid_url(url: &str) -> bool {
-    (url.starts_with("http://") || url.starts_with("https://"))
-        && url::Url::parse(url).is_ok_and(|parsed| {
-            parsed.has_host()
-                && parsed.username().is_empty()
-                && parsed.password().is_none()
-                && parsed.query().is_none()
-                && parsed.fragment().is_none()
-        })
-}
-
-pub(super) struct ClientConfig {
-    pub model: String,
-    pub client: Client,
-}
-
-pub(super) fn client_config(
-    root: &FsPath,
-    db: &Store,
-    o: &str,
-) -> Result<Option<ClientConfig>, ApiError> {
-    let m = settings(db, o)?;
-    let model = s(&m["model"]).trim();
-    let url = base(&m);
-    let key = key(root, o);
-    if model.is_empty() || key.trim().is_empty() || !valid_url(url) {
-        return Ok(None);
-    }
-    Ok(Some(ClientConfig {
-        model: model.into(),
-        client: Client {
-            url: url.into(),
-            key,
-        },
-    }))
-}
-pub(super) fn config(root: &FsPath, m: &Value, o: &str) -> Value {
-    let has = !key(root, o).trim().is_empty();
-    let model = s(&m["model"]).trim();
-    json!({"ready":has&&!model.is_empty()&&valid_url(base(m)),"base_url":base(m),"model":model,"assistant_models":rows(&m["assistant_models"]).iter().filter_map(Value::as_str).collect::<Vec<_>>(),"has_key":has,"has_api_key":has})
-}
-#[derive(Deserialize)]
-struct Settings {
-    base_url: String,
-    model: String,
-    api_key: Option<String>,
-    assistant_models: Option<Vec<String>>,
-}
-async fn save(
-    State(state): State<Shared>,
-    body: Result<Json<Settings>, JsonRejection>,
-) -> ApiResult {
-    let root = state.data_directory.clone();
-    account(state, move |db, o| {
-        let Json(input) = body?;
-        let model = input.model.trim();
-        let url = if input.base_url.trim().is_empty() { DEFAULT } else { input.base_url.trim().trim_end_matches('/') };
-        if model.is_empty() || !valid_url(url) {
-            return Err(INVALID);
-        }
-        let m = json!({"base_url":url,"model":model,"assistant_models":input.assistant_models.unwrap_or_default()});
-        if let Some(k) = input.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
-            let path = key_path(&root);
-            let dir = path.parent().ok_or(INTERNAL)?;
-            std::fs::create_dir_all(dir).map_err(|_| INTERNAL)?;
-            let mut keys: Value = match std::fs::read(&path) {
-                Ok(b) => serde_json::from_slice(&b).map_err(|_| INTERNAL)?,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
-                _ => return Err(INTERNAL),
-            };
-            keys.as_object_mut().ok_or(INTERNAL)?.insert(o.into(), json!(k));
-            let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| INTERNAL)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|_| INTERNAL)?;
-            }
-            serde_json::to_writer(&mut tmp, &keys).map_err(|_| INTERNAL)?;
-            tmp.as_file().sync_all().map_err(|_| INTERNAL)?;
-            tmp.persist(path).map_err(|_| INTERNAL)?;
-        }
-        db.set_setting("model_owner", &json!(o))?;
-        db.set_setting("model", &m)?;
-        db.put(o, Kind::Meta, "assistant_model", &m)?;
-        Ok(config(&root, &m, o))
-    })
-    .await
-}
-pub(super) fn settings(db: &Store, o: &str) -> Result<Value, ApiError> {
-    if o.is_empty() {
-        return Ok(Value::Null);
-    }
-    if let Some(m) = db.get(o, Kind::Meta, "assistant_model")? {
-        return Ok(m);
-    }
-    if db.get_setting("model_owner")?.is_string() {
-        return Ok(Value::Null);
-    }
-    Ok(db.get_setting("model")?)
 }
 fn models(m: &Value) -> Vec<Value> {
     let mut result = vec![];
@@ -202,26 +81,6 @@ fn history(db: &Store, o: &str) -> Result<Vec<Value>, ApiError> {
 async fn context(State(state): State<Shared>) -> ApiResult {
     account(state, |db, o| Ok(json!({"scopes":scopes(db,o)?,"models":models(&settings(db,o)?),"history":history(db,o)?}))).await
 }
-pub(super) struct Client {
-    url: String,
-    key: String,
-}
-impl ChatCompletionClient for Client {
-    fn complete(&self, body: Value) -> Result<Value, &'static str> {
-        reqwest::blocking::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(120))
-            .build()
-            .map_err(|_| "无法初始化模型客户端")?
-            .post(format!("{}/chat/completions", self.url))
-            .bearer_auth(&self.key)
-            .json(&body)
-            .send()
-            .and_then(|r| r.error_for_status())
-            .and_then(|r| r.json())
-            .map_err(|_| "模型请求失败，请检查地址、密钥和模型名称")
-    }
-}
 pub(super) type Runs = Mutex<HashMap<(String, String), Arc<Run>>>;
 pub(super) struct Run {
     tx: watch::Sender<Value>,
@@ -245,6 +104,33 @@ async fn find(state: &Shared, id: String) -> Result<(String, Arc<Run>), ApiError
         .ok_or(MISSING)?;
     Ok((o, run))
 }
+// Persisted turns survive restarts. Live runs also include failures and cancellations.
+// Return only the fields the diagnostics panel displays, never prompt attachments or answers.
+async fn diagnostics(State(state): State<Shared>) -> ApiResult {
+    account(state.clone(), move |db, owner| {
+        let project = |v: &Value| {
+            json!({"id":v["id"],"question":v["question"],"model":v["model"],
+                "status":v["status"].as_str().unwrap_or("completed"),
+                "requests":v["progress"]["model_requests"],"error":v["error"]})
+        };
+        let mut result = Vec::new();
+        {
+            let runs = state.assistant_runs.lock().map_err(|_| INTERNAL)?;
+            for ((o, _), run) in runs.iter() {
+                if o != owner {
+                    continue;
+                }
+                let current = run.tx.borrow();
+                if current["status"] != "completed" {
+                    result.push(project(&current));
+                }
+            }
+        }
+        result.extend(db.chat_diagnostics(owner)?);
+        Ok(json!({"runs":result}))
+    })
+    .await
+}
 async fn list(State(state): State<Shared>) -> ApiResult {
     let o = owner(state.clone()).await?;
     let runs = state.assistant_runs.lock().map_err(|_| INTERNAL)?;
@@ -256,7 +142,43 @@ async fn start(State(state): State<Shared>, body: Result<Json<Value>, JsonReject
     let o = owner(state.clone()).await?;
     launch(state, o, body?.0).await
 }
+// The WebView uses base64 for transport. Send readable text to the chat model,
+// keeping the original request intact so a cancelled run can be resumed.
+fn prompt_attachments(input: &Value) -> Result<Value, ApiError> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut items = input.clone();
+    if let Some(files) = items.as_array_mut() {
+        for file in files {
+            let name = s(&file["name"]);
+            let ext = name
+                .rsplit('.')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if matches!(ext.as_str(), "txt" | "csv" | "md") {
+                let bytes = STANDARD
+                    .decode(file["data"].as_str().ok_or(INVALID)?)
+                    .map_err(|_| INVALID)?;
+                let content = String::from_utf8(bytes)
+                    .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "文本附件请使用 UTF-8 编码"))?;
+                *file = json!({"name":name,"text":content});
+            }
+        }
+    }
+    Ok(items)
+}
+
+#[test]
+fn prompt_uses_text_without_changing_the_retry_payload() {
+    let input = json!([{"name":"课堂.MD","data":"RW5nbGlzaA=="}]);
+    let files = prompt_attachments(&input).map_err(|e| e.1).unwrap();
+    assert_eq!(files, json!([{"name":"课堂.MD","text":"English"}]));
+    assert_eq!(input[0]["data"], "RW5nbGlzaA==");
+    assert!(prompt_attachments(&json!([{"name":"a.csv","data":"!"}])).is_err());
+}
+
 async fn launch(state: Shared, o: String, request: Value) -> ApiResult {
+    let attachments = prompt_attachments(&request["attachments"])?;
     let service = state.clone();
     account(state, move |db, current| {
         if current != o {
@@ -280,7 +202,14 @@ async fn launch(state: Shared, o: String, request: Value) -> ApiResult {
             .map(|v| json!({"question":v["question"],"answer":v["answer"]}))
             .collect();
         previous.reverse();
-        let input = json!({"id":id,"model":model,"practice_answers_hidden":request["practice_answers_hidden"],"prompt":{"scope":scope,"history":previous,"question":request["question"],"entry_lesson":request["entry_lesson"],"replay_range":request["replay_range"],"attachments":request["attachments"]}});
+        let input = json!({
+            "id":id, "model":model, "practice_answers_hidden":request["practice_answers_hidden"],
+            "prompt":{
+                "scope":scope, "history":previous, "question":request["question"],
+                "entry_lesson":request["entry_lesson"], "replay_range":request["replay_range"],
+                "attachments":attachments
+            }
+        });
         let run = Arc::new(Run {
             tx: watch::channel(snapshot.clone()).0,
             stop: AtomicBool::new(false),
@@ -348,17 +277,12 @@ fn execute(
     )?;
     let mut store = db()?;
     let id = s(&input["id"]);
-    for k in [
-        "question",
-        "conversation",
-        "scope",
-        "attachments",
-        "replay_range",
-    ] {
+    for k in ["question", "conversation", "scope", "replay_range"] {
         if !run.request[k].is_null() {
             turn[k] = run.request[k].clone()
         }
     }
+    turn["attachments"] = attachment_names(&run.request["attachments"]);
     turn["id"] = json!(id);
     turn["model"] = input["model"].clone();
     turn["course"] = scope["course"].clone();

@@ -1,5 +1,7 @@
 import type {FindingItem, LessonDetailPayload} from '@/app/types'
 
+import {quotedFinding} from '../../shared/lib/findings'
+
 type Finding = FindingItem & {
   start?: number
   pending?: boolean
@@ -21,8 +23,16 @@ export function lessonFindings(detail: LessonDetailPayload | null) {
         .filter(s => s.start >= clue.start && s.start <= clue.end && s.end <= clue.end)
         .map(s => s.id)
       const text = clue.title?.trim() || clue.quote
-      if (items.some(item => item.start === undefined && (item.text === text ||
-          item.text === clue.quote || item.evidence_ids?.some(id => ids.includes(id))))) continue
+      const savedItem = items.find(item => item.start === undefined && (item.text === text ||
+        item.evidence_ids?.some(id => ids.includes(id)) ||
+        (!item.evidence_ids?.length && quotedFinding(item.text, clue.quote))))
+      if (savedItem) {
+        // Legacy analyses may have no evidence IDs. Link the saved wording back to the local cue.
+        if (!savedItem.evidence_ids?.length && ids.length) {
+          items[items.indexOf(savedItem)] = {...savedItem, start: clue.start, evidence_ids: ids}
+        }
+        continue
+      }
       items.push({
         text, start: clue.start, evidence_ids: ids, pending: clue.status === 'pending',
         hint: clue.due_hint || undefined,

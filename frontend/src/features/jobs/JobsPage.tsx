@@ -17,6 +17,8 @@ const JOB_LABELS: Record<string, string> = {
   recordings: '同步最新回放',
   schedule: '同步近期日程',
   timetable: '同步学期课表',
+  'timetable-sync': '同步学期课表',
+  'batch-fetch': '批量获取课堂材料',
   'course-sync': '同步课次目录',
   materials: '获取课堂材料',
   analyze: '生成时间轴笔记',
@@ -44,6 +46,8 @@ export function JobsPage({
     initialTab === 'assistant' ? 'assistant' : 'tasks',
   )
   const [diagnostics, setDiagnostics] = useState<DiagnosticRun[]>([])
+  const [revision, setRevision] = useState(0)
+  const [diagError, setDiagError] = useState('')
   const [loadingDiag, setLoadingDiag] = useState(false)
 
   useEffect(() => {
@@ -51,13 +55,18 @@ export function JobsPage({
   }, [initialTab])
 
   useEffect(() => {
+    setDiagnostics([])
+    setDiagError('')
     if (tab !== 'assistant' || !state?.auth.profile?.owner) return
+    const controller = new AbortController()
+    const {signal} = controller
     setLoadingDiag(true)
-    void api<{runs: DiagnosticRun[]}>('/assistant/diagnostics')
-      .then(res => setDiagnostics(res.runs || []))
-      .catch(() => setDiagnostics([]))
-      .finally(() => setLoadingDiag(false))
-  }, [tab, state?.auth.profile?.owner])
+    void api<{runs: DiagnosticRun[]}>('/assistant/diagnostics', {signal})
+      .then(res => { if (!signal.aborted) setDiagnostics(res.runs) })
+      .catch(err => { if (!signal.aborted) setDiagError(err instanceof Error ? err.message : '无法读取问答记录') })
+      .finally(() => { if (!signal.aborted) setLoadingDiag(false) })
+    return () => controller.abort()
+  }, [tab, state?.auth.profile?.owner, revision])
 
   const jobs = state?.jobs ?? []
 
@@ -69,7 +78,7 @@ export function JobsPage({
           <button
             type="button"
             className="wb-btn wb-btn-secondary"
-            onClick={() => void refresh()}
+            onClick={() => tab === 'assistant' ? setRevision(n => n + 1) : void refresh()}
           >
             <RefreshCw size={14} aria-hidden="true" />
             <span>刷新</span>
@@ -127,6 +136,8 @@ export function JobsPage({
           <SkeletonBlock className="h-16 w-full" />
           <SkeletonBlock className="h-16 w-full" />
         </div>
+      ) : diagError ? (
+        <p role="alert" className="wb-auto-error">{diagError}</p>
       ) : diagnostics.length === 0 ? (
         <EmptyState compact icon={<Terminal size={24} />} title="暂无课程问答诊断记录" />
       ) : (
