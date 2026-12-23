@@ -36,11 +36,15 @@ buaa-learn-cli transcript LESSON_ID --start 90 --end 180 --max-chars 2000 --json
 buaa-learn-cli ppt LESSON_ID --at 120 --previous
 buaa-learn-cli deadlines --course COURSE_ID --include-done
 buaa-learn-cli deadlines --course 操作系统 --limit 10 --days 14 --kind homework --full
-buaa-learn-cli library --course COURSE_ID
+buaa-learn-cli library --course 线性代数
 ```
 
 - `status` 和 `today` 返回教学周 `current_week` 和开学日期 `semester_start`。`timetable` 默认查本周，教学周未知时查今天起 7 天。`filtered_by` 表示筛选范围，`total_rows` 是筛选前的行数。`--all`、教学周和日期范围三选一，日期可只给一端。`today`、`timetable`、`deadlines` 均可用 `--now <RFC3339>` 回放。
-- `digest` 按日期列出各讲摘要、关键词、课件页数，并统计未同步课次。`brief` 返回 `slide_count` 和前 120 个去重排序的切换秒数 `slide_timestamps`，可直接用于 `ppt --at`。
+- 课程列表和 `digest` 的 `catalogue_synced` 表示是否已有课次或目录同步时间。为假时，`digest.missing_reason` 提示先同步目录，此时零课次不能说明同步完成。
+- `digest` 按日期列出各讲摘要、关键词和课件页数。`digest_source` 依次取智学课堂速览 `platform_summary`、平台章节 `platform_chapters`、分析 `analysis`、最多三段字幕抽样 `transcript_sample` 或仅标题 `title_only`。摘要最多 300 字。
+- `digest.future_lessons_count` 统计上海当天之后没有录播的课次。`digest.unfetched_lessons_count` 仅统计其余课次中既无材料又无分析的课次。`deadlines` 的待同步数也排除未来无录播课次，但以缺少材料为准。
+- `search.coverage` 保留全账号统计。`scope_coverage` 按解析后的 `course_id` 和传入的 `lesson_id` 统计，未指定的 ID 为 null，两者都省略时覆盖全账号。检查指定课程的 `catalogue_synced`、总数 `total_lessons`、有材料或分析的 `indexed_lessons`、待同步的 `unfetched_lessons` 和未来无录播的 `future_lessons`。
+- `brief.slide_count` 是去重后的总页数。`slide_timestamps` 按时间排序，超过 500 页时仅保留前 499 页和末页，`slide_timestamps_truncated` 为 true。已知命中秒数时直接用 `ppt LESSON_ID --at <命中秒数> --previous --json`，从完整课件中匹配该时刻或之前的最新页。
 - `deadlines` 默认按时间倒序返回最多 20 条精简线索。`--days` 按课次日期回溯，`--kind` 过滤线索类型，`--limit` 限制线索数，`--full` 保留上下文。这些选项不限制已确认作业。`total_clues` 是截断前的匹配数，`truncated` 表示是否截断。
 - 搜索支持 `transcript`、`summary`、`note` 和 `all`，默认跨课查全部类型。
 - 字幕和课件时间以秒计。字幕每次最多 60 段，字符预算默认 8000，范围 200–32000。若 `truncated` 为真，用 `next_start` 更新 `--start`。没有下一段时可增大预算重查。`--previous` 会同时返回前一页。

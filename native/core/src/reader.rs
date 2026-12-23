@@ -84,6 +84,7 @@ pub struct CourseSummary {
     pub lesson_count: Option<u64>,
     pub recording_count: Option<u64>,
     pub synced_lesson_count: usize,
+    pub catalogue_synced: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -124,11 +125,15 @@ pub struct LessonBrief {
     pub analysis_sections: Vec<Value>,
     pub slide_count: usize,
     pub slide_timestamps: Vec<f64>,
+    pub slide_timestamps_truncated: bool,
 }
 
 #[derive(Debug, Serialize)]
 pub struct CourseDigest {
     pub course: CourseSummary,
+    pub catalogue_synced: bool,
+    pub future_lessons_count: usize,
+    pub missing_reason: Option<String>,
     pub synced_lessons_count: usize,
     pub unfetched_lessons_count: usize,
     pub lessons: Vec<CourseDigestLesson>,
@@ -145,6 +150,7 @@ pub struct CourseDigestLesson {
     pub slide_count: usize,
     pub keywords: Vec<String>,
     pub digest: String,
+    pub digest_source: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -249,7 +255,56 @@ fn week_for_date(start: Option<&str>, weeks: Option<i64>, day: NaiveDate) -> Opt
     Some(w)
 }
 
-fn slide_timestamps(material: &Value) -> (usize, Vec<f64>) {
+fn catalogue_synced(course: &Value, has_lessons: bool) -> bool {
+    has_lessons
+        || ["synced_at", "lessons_synced_at"]
+            .iter()
+            .any(|key| !s(&course[*key]).trim().is_empty())
+}
+
+fn is_future_lesson(lesson: &Value, today: NaiveDate) -> bool {
+    lesson["has_recording"] != true
+        && s(&lesson["date"])
+            .get(..10)
+            .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+            .is_some_and(|date| date > today)
+}
+
+fn lesson_digest(m: &Value, a: &Value, title: &str) -> (&'static str, String) {
+    for (source, value) in [
+        ("platform_summary", &m["platform_summary"]),
+        ("platform_chapters", &m["platform_chapters"]),
+        ("analysis", &a["sections"]),
+        ("analysis", &a["summary"]),
+    ] {
+        let text = search::prose(value);
+        if !text.is_empty() {
+            return (source, text);
+        }
+    }
+    let mut lines: Vec<_> = rows(&m["segments"])
+        .iter()
+        .map(|segment| s(&segment["text"]).trim())
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return ("title_only", title.into());
+    }
+    let long = |line: &&str| line.chars().nth(5).is_some();
+    if lines.iter().any(long) {
+        lines.retain(long);
+    }
+    let n = lines.len();
+    let sample = if n <= 3 {
+        lines.join(" / ")
+    } else {
+        [lines[0], lines[n / 2], lines[n - 1]].join(" / ")
+    };
+    ("transcript_sample", sample)
+}
+
+fn slide_timestamps(material: &Value) -> (usize, Vec<f64>, bool) {
+    const LIMIT: usize = 500;
     let mut times: Vec<f64> = rows(&material["slides"])
         .iter()
         .filter_map(|v| {
@@ -264,8 +319,11 @@ fn slide_timestamps(material: &Value) -> (usize, Vec<f64>) {
     times.sort_by(|a, b| a.total_cmp(b));
     times.dedup_by(|a, b| (*a - *b).abs() < 0.5);
     let total = times.len();
-    times.truncate(120);
-    (total, times)
+    if total > LIMIT {
+        times[LIMIT - 1] = times[total - 1];
+        times.truncate(LIMIT);
+    }
+    (total, times, total > LIMIT)
 }
 
 fn compact_clue(item: &Value) -> Value {
@@ -380,19 +438,22 @@ impl Reader {
             .ok_or_else(|| ReaderError::LessonNotFound(id.into()))
     }
 
+    fn indexed(&self, id: &str) -> Result<bool, ReaderError> {
+        Ok(self
+            .store
+            .raw_record(&self.owner, Kind::Material, id)?
+            .is_some()
+            || self
+                .store
+                .raw_record(&self.owner, Kind::Analysis, id)?
+                .is_some())
+    }
+
     fn synced_counts(&self, lessons: &[Value]) -> Result<HashMap<String, usize>, ReaderError> {
         let mut counts = HashMap::new();
         for lesson in lessons {
             let id = s(&lesson["id"]);
-            if self
-                .store
-                .raw_record(&self.owner, Kind::Material, id)?
-                .is_some()
-                || self
-                    .store
-                    .raw_record(&self.owner, Kind::Analysis, id)?
-                    .is_some()
-            {
+            if self.indexed(id)? {
                 *counts
                     .entry(s(&lesson["course_id"]).to_owned())
                     .or_default() += 1;
@@ -586,6 +647,10 @@ impl Reader {
         Ok(courses
             .iter()
             .map(|c| CourseSummary {
+                catalogue_synced: catalogue_synced(
+                    c,
+                    lessons.iter().any(|l| l["course_id"] == c["id"]),
+                ),
                 id: s(&c["id"]).into(),
                 name: s(&c["name"]).into(),
                 teachers: s(&c["teachers"]).into(),
@@ -615,7 +680,7 @@ impl Reader {
             has_analysis: l["has_analysis"] == true,
             brief: s(&l["brief"]).into(),
         };
-        let (slide_count, slide_timestamps) = slide_timestamps(&m);
+        let (slide_count, slide_timestamps, slide_timestamps_truncated) = slide_timestamps(&m);
         Ok(LessonBrief {
             lesson,
             materials_ready,
@@ -626,6 +691,7 @@ impl Reader {
             analysis_sections: rows(&a["sections"]).to_vec(),
             slide_count,
             slide_timestamps,
+            slide_timestamps_truncated,
         })
     }
 
@@ -655,6 +721,9 @@ impl Reader {
                 .then(s(&a["id"]).cmp(s(&b["id"])))
         });
         let mut items = Vec::with_capacity(lessons.len());
+        let today = daily::local(now_shanghai()).date_naive();
+        let mut future_lessons_count = 0;
+        let mut unfetched_lessons_count = 0;
         let mut synced_lessons_count = 0;
         for l in lessons {
             let lid = s(&l["id"]);
@@ -664,7 +733,12 @@ impl Reader {
             if ready {
                 synced_lessons_count += 1;
             }
-            let (slide_count, _) = slide_timestamps(&m);
+            if is_future_lesson(&l, today) {
+                future_lessons_count += 1;
+            } else if !ready {
+                unfetched_lessons_count += 1;
+            }
+            let (slide_count, _, _) = slide_timestamps(&m);
             let keywords: Vec<String> = rows(&m["platform_summary"]["keywords"])
                 .iter()
                 .filter_map(Value::as_str)
@@ -673,20 +747,16 @@ impl Reader {
                 .take(4)
                 .map(str::to_owned)
                 .collect();
-            let digest = [
-                &m["platform_summary"],
-                &m["platform_chapters"],
-                &a["sections"],
-                &m["segments"][0]["text"],
-                &l["title"],
-            ]
-            .into_iter()
-            .map(search::prose)
-            .find(|text| !text.is_empty())
-            .unwrap_or_default()
-            .chars()
-            .take(300)
-            .collect();
+            let title = s(&l["title"]).trim();
+            let (source, text) = lesson_digest(
+                &m,
+                &a,
+                if title.is_empty() {
+                    &course.name
+                } else {
+                    title
+                },
+            );
             items.push(CourseDigestLesson {
                 id: lid.into(),
                 title: s(&l["title"]).into(),
@@ -698,11 +768,15 @@ impl Reader {
                 materials_ready: !m.is_null(),
                 slide_count,
                 keywords,
-                digest,
+                digest_source: source.into(),
+                digest: text.chars().take(300).collect(),
             });
         }
-        let unfetched_lessons_count = items.len().saturating_sub(synced_lessons_count);
         Ok(CourseDigest {
+            catalogue_synced: course.catalogue_synced,
+            missing_reason: (!course.catalogue_synced)
+                .then(|| "该课程课次目录尚未同步，请先同步课程目录".into()),
+            future_lessons_count,
             course,
             synced_lessons_count,
             unfetched_lessons_count,
@@ -718,25 +792,55 @@ impl Reader {
         let from = req.date_from.filter(|v| !v.is_empty());
         let to = req.date_to.filter(|v| !v.is_empty());
         validate_dates(from.as_deref(), to.as_deref())?;
-        let course_id = self
-            .resolve_optional_course(req.course_id.as_deref())?
-            .unwrap_or_default();
+        let course_id = self.resolve_optional_course(req.course_id.as_deref())?;
         let filter = search::Filter {
             query: req.query,
-            course_id,
+            course_id: course_id.clone().unwrap_or_default(),
             material_type: req.material_type.unwrap_or_default(),
             date_from: from.unwrap_or_default(),
             date_to: to.unwrap_or_default(),
             limit: req.limit,
             offset: req.offset,
         };
-        Ok(search::search_with_fallback(
+        let mut result = search::search_with_fallback(
             &self.search_index,
             &self.store,
             &self.owner,
             &filter,
             req.lesson_id.as_deref().unwrap_or_default(),
-        )?)
+        )?;
+        let today = daily::local(now_shanghai()).date_naive();
+        let mut lessons = self.store.list(&self.owner, Kind::Lesson)?;
+        lessons.retain(|l| course_id.as_ref().is_none_or(|id| l["course_id"] == *id));
+        let synced = match &course_id {
+            Some(id) => catalogue_synced(&self.record(Kind::Course, id)?, !lessons.is_empty()),
+            None => true,
+        };
+        lessons.retain(|l| {
+            req.lesson_id
+                .as_deref()
+                .is_none_or(|id| id.is_empty() || l["id"] == id)
+        });
+        let mut indexed = 0;
+        let mut future = 0;
+        let mut unfetched = 0;
+        for l in &lessons {
+            let ready = self.indexed(s(&l["id"]))?;
+            if ready {
+                indexed += 1;
+            }
+            if is_future_lesson(l, today) {
+                future += 1;
+            } else if !ready {
+                unfetched += 1;
+            }
+        }
+        result["scope_coverage"] = json!({
+            "course_id": course_id, "lesson_id": req.lesson_id, "catalogue_synced": synced,
+            "total_lessons": lessons.len(), "indexed_lessons": indexed,
+            "unfetched_lessons": unfetched, "future_lessons": future,
+        });
+        Ok(result)
     }
 
     pub fn transcript_window(
@@ -915,6 +1019,7 @@ impl Reader {
         tasks.retain(|t| filter.include_done || t["done"] != true);
         let states = self.record(Kind::Meta, "clue_states")?;
         let courses = self.store.list(&self.owner, Kind::Course)?;
+        let today = daily::local(now).date_naive();
         let mut clues = Vec::new();
         let mut unfetched_lessons_count = 0;
         for l in self
@@ -927,7 +1032,9 @@ impl Reader {
             let lid = s(&l["id"]);
             let m = self.record(Kind::Material, lid)?;
             if m.is_null() {
-                unfetched_lessons_count += 1;
+                if !is_future_lesson(l, today) {
+                    unfetched_lessons_count += 1;
+                }
                 continue;
             }
             if let Some(since) = cutoff.as_deref() {
@@ -1275,6 +1382,102 @@ mod tests {
     }
 
     #[test]
+    fn brief_keeps_last_slide_and_reports_truncation() {
+        let mut r = fixture();
+        for count in [149, 500, 501] {
+            let slides: Vec<_> = (0..count)
+                .rev()
+                .map(|start| json!({"start":start,"url":"https://example.org/page"}))
+                .collect();
+            put(&mut r, Kind::Material, "l", json!({"slides": slides}));
+            let b = r.lesson_brief("l").unwrap();
+            assert_eq!(b.slide_count, count);
+            assert_eq!(b.slide_timestamps_truncated, count > 500);
+            let mut expected: Vec<_> = (0..(count - 1).min(499)).map(|i| i as f64).collect();
+            expected.push((count - 1) as f64);
+            assert_eq!(b.slide_timestamps, expected);
+        }
+    }
+
+    #[test]
+    fn digest_sources_and_sampling() {
+        let mut r = fixture();
+        for (source, expected) in [
+            ("title_only", "l"),
+            (
+                "transcript_sample",
+                "第一段有效字幕 / 第三段有效字幕 / 第五段有效字幕",
+            ),
+            ("analysis", "分析内容"),
+            ("platform_chapters", "章节"),
+            ("platform_summary", "速览"),
+        ] {
+            match source {
+                "title_only" => (),
+                "transcript_sample" => put(
+                    &mut r,
+                    Kind::Material,
+                    "l",
+                    json!({"segments":(["啊","第一段有效字幕","第二段有效字幕","第三段有效字幕","第四段有效字幕","第五段有效字幕"," "].map(|text|json!({"text":text})))}),
+                ),
+                "analysis" => put(&mut r, Kind::Analysis, "l", json!({"summary":"分析内容"})),
+                _ => put(
+                    &mut r,
+                    Kind::Material,
+                    "l",
+                    json!({"platform_chapters":[{"title":"章节"}],"platform_summary":if source=="platform_summary" {"速览"} else {" "}}),
+                ),
+            }
+            let d = r.course_digest("c").unwrap();
+            assert_eq!(d.lessons[0].digest_source, source);
+            assert_eq!(d.lessons[0].digest, expected);
+        }
+    }
+
+    #[test]
+    fn catalogue_and_future_lesson_coverage() {
+        let mut r = fixture();
+        put(&mut r, Kind::Course, "d", json!({"id":"d","name":"数学"}));
+        let d = r.course_digest("d").unwrap();
+        assert!(!d.catalogue_synced && !d.course.catalogue_synced);
+        assert_eq!(
+            d.missing_reason.as_deref(),
+            Some("该课程课次目录尚未同步，请先同步课程目录")
+        );
+        let search = |r: &Reader| {
+            r.search(SearchRequest {
+                course_id: Some("数学".into()),
+                query: "数学".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        assert_eq!(search(&r)["scope_coverage"]["catalogue_synced"], false);
+        for id in ["future", "recorded", "indexed"] {
+            put(
+                &mut r,
+                Kind::Lesson,
+                id,
+                json!({"id":id,"course_id":"d","date":if id=="indexed" {"2020-01-01"} else {"2999-01-01T08:00:00"},"has_recording":id=="recorded"}),
+            );
+        }
+        assert_eq!(
+            r.deadlines(Some("d"), false)
+                .unwrap()
+                .unfetched_lessons_count,
+            2
+        );
+        put(&mut r, Kind::Analysis, "indexed", json!({"summary":"数学"}));
+        let d = r.course_digest("d").unwrap();
+        assert!(d.catalogue_synced && d.missing_reason.is_none());
+        assert_eq!((d.future_lessons_count, d.unfetched_lessons_count), (1, 1));
+        assert_eq!(
+            search(&r)["scope_coverage"],
+            json!({"course_id":"d","lesson_id":null,"catalogue_synced":true,"total_lessons":3,"indexed_lessons":1,"future_lessons":1,"unfetched_lessons":1})
+        );
+    }
+
+    #[test]
     fn search_scope_preserves_account_coverage() {
         let mut r = fixture();
         put(&mut r, Kind::Course, "d", json!({"id":"d","name":"d"}));
@@ -1305,6 +1508,10 @@ mod tests {
         req.lesson_id = Some("l".into());
         let scoped = r.search(req).unwrap();
         assert_eq!(scoped["coverage"], all["coverage"]);
+        assert_eq!(
+            scoped["scope_coverage"],
+            json!({"course_id":null,"lesson_id":"l","catalogue_synced":true,"total_lessons":1,"indexed_lessons":1,"future_lessons":0,"unfetched_lessons":0})
+        );
         assert_eq!(scoped["total"], 1);
         assert_eq!(scoped["hits"][0]["lesson_id"], "l");
         assert!(r

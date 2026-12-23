@@ -131,16 +131,19 @@ pub(super) fn print(cmd: &str, v: &Value) {
         }
         "digest" => {
             println!(
-                "{}  已同步 {} 课次  未同步 {} 课次",
+                "{}  已同步 {} 课次  待同步 {} 课次  未来 {} 课次",
                 line(&v["course"], &["name", "id"]),
                 v["synced_lessons_count"],
-                v["unfetched_lessons_count"]
+                v["unfetched_lessons_count"],
+                v["future_lessons_count"]
             );
+            if v["catalogue_synced"] == false {
+                println!("{}", s(&v["missing_reason"]));
+            }
             for l in rows(&v["lessons"]) {
                 println!("{}", line(l, &["id", "date", "title"]));
                 if l["materials_ready"] == false {
-                    println!("  材料未同步");
-                    continue;
+                    println!("  暂无材料");
                 }
                 println!(
                     "  课件 {} 页  {}",
@@ -152,7 +155,7 @@ pub(super) fn print(cmd: &str, v: &Value) {
                         .join("、")
                 );
                 if let Some(body) = l["digest"].as_str().filter(|t| !t.is_empty()) {
-                    println!("  {body}");
+                    println!("  [{}] {body}", s(&l["digest_source"]));
                 }
             }
         }
@@ -193,6 +196,9 @@ pub(super) fn print(cmd: &str, v: &Value) {
                     "课件 {} 页  切换时间（秒）{}",
                     v["slide_count"], v["slide_timestamps"]
                 );
+                if v["slide_timestamps_truncated"] == true {
+                    println!("切换时间已截断，仅列出前 499 页及末页。");
+                }
             }
             summary(
                 "智学课堂速览",
