@@ -9,6 +9,10 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("本地数据库文件不存在")]
+    NotFound,
+    #[error("本地数据库尚未初始化")]
+    NotInitialized,
     #[error("本地数据操作失败")]
     Database(#[from] rusqlite::Error),
     #[error("本地数据格式异常")]
@@ -161,6 +165,25 @@ impl Store {
             .ok_or(StoreError::InvalidPath)?;
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.execute_batch("BEGIN; SELECT 1 FROM settings LIMIT 1;")?;
+        Ok(Self { db })
+    }
+
+    pub fn open_readonly(path: &Path) -> Result<Self, StoreError> {
+        if path != Path::new(":memory:") && !path.try_exists()? {
+            return Err(StoreError::NotFound);
+        }
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        db.execute_batch("PRAGMA busy_timeout=5000; PRAGMA query_only=ON;")?;
+        let initialized: bool = db.query_row(
+            "SELECT count(*) = 2 FROM sqlite_master WHERE type='table' AND name IN ('records','settings')",
+            [], |row| row.get(0),
+        )?;
+        if !initialized {
+            return Err(StoreError::NotInitialized);
+        }
         Ok(Self { db })
     }
 
@@ -528,6 +551,70 @@ mod tests {
             TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ))
     }
+    #[test]
+    fn readonly_requires_initialized_file() {
+        let path = temp_db();
+        assert!(matches!(
+            Store::open_readonly(&path),
+            Err(StoreError::NotFound)
+        ));
+        assert!(!path.exists());
+        let db = Connection::open(&path).unwrap();
+        assert!(matches!(
+            Store::open_readonly(&path),
+            Err(StoreError::NotInitialized)
+        ));
+        db.execute_batch("CREATE TABLE records(id TEXT)").unwrap();
+        assert!(matches!(
+            Store::open_readonly(&path),
+            Err(StoreError::NotInitialized)
+        ));
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn readonly_rejects_writes() {
+        let path = temp_db();
+        drop(Store::open(&path).unwrap());
+        let mut reader = Store::open_readonly(&path).unwrap();
+        assert!(reader
+            .put("u", RecordKind::Course, "c", &Value::Null)
+            .is_err());
+        assert!(reader.set_setting("key", &Value::Null).is_err());
+        drop(reader);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn readonly_sees_committed_values_during_writes() {
+        let path = temp_db();
+        let writer = Store::open(&path).unwrap();
+        writer.set_setting("n", &Value::from(0)).unwrap();
+        let (ready, start) = std::sync::mpsc::channel();
+        let (done, finish) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let path = &path;
+            scope.spawn(move || {
+                for n in 1..=16 {
+                    start.recv().unwrap();
+                    let reader = Store::open_readonly(path).unwrap();
+                    assert_eq!(reader.get_setting("n").unwrap(), n - 1);
+                    done.send(()).unwrap();
+                }
+            });
+            for n in 1..=16 {
+                writer.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+                writer.set_setting("n", &Value::from(n)).unwrap();
+                ready.send(()).unwrap();
+                finish.recv().unwrap();
+                writer.db.execute_batch("COMMIT").unwrap();
+            }
+        });
+        drop(writer);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn batch_rolls_back_on_invalid_record() {
         let path = temp_db();

@@ -19,6 +19,7 @@ pub mod slide_pdf;
 pub mod store;
 pub mod timeline;
 pub mod topic_resolution;
+pub mod workspace;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PortalDataError {
