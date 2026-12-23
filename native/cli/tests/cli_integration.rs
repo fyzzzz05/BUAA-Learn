@@ -1,0 +1,318 @@
+use buaa_core::{
+    store::{RecordKind as Kind, Store},
+    workspace::{DB_FILENAME, SEARCH_INDEX_FILENAME},
+};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+struct Dir(PathBuf);
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl Dir {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "buaa-cli-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn store(&self) -> Store {
+        Store::open(&self.0.join(DB_FILENAME)).unwrap()
+    }
+    fn seed(&self) -> Store {
+        let mut db = self.store();
+        db.set_setting(
+            "profile",
+            &json!({"owner":"owner_a","name":"小明","cookie":"SECRET_COOKIE"}),
+        )
+        .unwrap();
+        db.set_setting("api_key", &json!("SECRET_KEY")).unwrap();
+        for (owner, c, l, name) in [
+            ("owner_a", "c", "l", "数学"),
+            ("owner_a", "d", "m", "物理"),
+            ("owner_b", "SECRET", "SECRET", "SECRET"),
+        ] {
+            db.put(
+                owner,
+                Kind::Course,
+                c,
+                &json!({"id":c,"name":name,"semester":"term"}),
+            )
+            .unwrap();
+            db.put(
+                owner,
+                Kind::Lesson,
+                l,
+                &json!({"id":l,"course_id":c,"title":name,"date":"2026-03-08"}),
+            )
+            .unwrap();
+            db.put(owner,Kind::Material,l,&json!({"platform_summary":{"overview":"核心概念"},"segments":[{"start":0,"end":1,"text":format!("向量{name}")},{"start":1,"end":2,"text":"字".repeat(195)},{"start":2,"end":3,"text":"后续内容"}],"slides":[{"start":1,"url":"https://example.org/1"},{"start":2,"url":"https://example.org/2"}]})).unwrap();
+        }
+        db.put(
+            "owner_a",
+            Kind::Lesson,
+            "empty",
+            &json!({"id":"empty","course_id":"c","title":"待同步"}),
+        )
+        .unwrap();
+        db.put(
+            "owner_a",
+            Kind::Meta,
+            "semester",
+            &json!({"id":"2025-20262"}),
+        )
+        .unwrap();
+        db.put("owner_a",Kind::Meta,"schedule",&json!({"semester":"2025-20262","rows":[{"date":"2026-03-08","time":"08:00-09:00","name":"数学"}]})).unwrap();
+        db.put(
+            "owner_a",
+            Kind::Task,
+            "t",
+            &json!({"id":"t","confirmed":true,"title":"习题","course_id":"c"}),
+        )
+        .unwrap();
+        db.put(
+            "owner_a",
+            Kind::Meta,
+            "lesson_file:a",
+            &json!({"artifact_id":"a","filename":"讲义.md","lesson_id":"l"}),
+        )
+        .unwrap();
+        db
+    }
+    fn run(&self, args: &[&str], exit: i32) -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_buaa-learn-cli"))
+            .arg("--data-dir")
+            .arg(&self.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(exit), "{args:?} {out:?}");
+        let (data, empty) = if exit == 0 {
+            (out.stdout, out.stderr)
+        } else {
+            (out.stderr, out.stdout)
+        };
+        assert!(empty.is_empty(), "{args:?}");
+        let text = String::from_utf8(data).unwrap();
+        assert!(!text.contains("SECRET") && !text.contains("owner_b") && !text.contains("api_key"));
+        text
+    }
+    fn json(&self, args: &[&str], exit: i32) -> Value {
+        let text = self.run(&[args, &["--json"]].concat(), exit);
+        let result: Value = serde_json::from_str(&text).unwrap();
+        if exit != 0 {
+            assert_eq!(result["ok"], false);
+            assert!(result["error"]["message"].is_string());
+            assert!(result["error"]["code"].is_string());
+        }
+        result
+    }
+}
+
+const CASES: &[(&[&str], &str, &str)] = &[
+    (&["status"], "/owner", "owner_a"),
+    (
+        &["today", "--now", "2026-03-08T09:00:00+08:00"],
+        "/date",
+        "2026-03-08",
+    ),
+    (&["timetable", "--week", "1"], "/rows/0/time", "08:00-09:00"),
+    (&["courses", "--semester", "term"], "/0/semester", "term"),
+    (&["lessons", "c"], "/0/id", "待同步"),
+    (
+        &["search", "向量", "--type", "all"],
+        "/hits/0/lesson_id",
+        "向量",
+    ),
+    (&["brief", "l"], "/platform_summary/overview", "核心概念"),
+    (&["transcript", "l"], "/segments/0/text", "向量数学"),
+    (
+        &["ppt", "l", "--at", "2", "--previous"],
+        "/pages/1/url",
+        "https://example.org/2",
+    ),
+    (
+        &["deadlines", "--course", "c", "--include-done"],
+        "/tasks/0/title",
+        "习题",
+    ),
+    (&["library", "--course", "c"], "/0/filename", "讲义.md"),
+];
+
+#[test]
+fn help_and_version_without_workspace() {
+    let d = Dir::new();
+    assert!(d.run(&["--help"], 0).contains("mcp"));
+    for (args, _, _) in CASES {
+        assert!(d.run(&[args[0], "--help"], 0).contains(args[0]));
+    }
+    assert_eq!(
+        d.run(&["-V"], 0).trim(),
+        concat!("buaa-learn-cli ", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn all_commands_are_account_bound_in_both_modes() {
+    let d = Dir::new();
+    d.seed();
+    for (args, pointer, expected) in CASES {
+        let data = d.json(args, 0);
+        assert!(
+            data.pointer(pointer).is_some_and(Value::is_string),
+            "{args:?} {data}"
+        );
+        let text = d.run(args, 0);
+        assert!(text.contains(expected), "{args:?} {text}");
+    }
+    assert_eq!(d.json(&["courses"], 0).as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn missing_materials_are_successful_and_explicit() {
+    let d = Dir::new();
+    d.seed();
+    for args in [
+        &["brief", "empty"][..],
+        &["transcript", "empty"],
+        &["ppt", "empty", "--at", "0"],
+    ] {
+        let data = d.json(args, 0);
+        assert_eq!(data["materials_ready"], false);
+        let reason = data["missing_reason"].as_str().unwrap();
+        assert!(reason.contains("同步") && d.run(args, 0).contains(reason));
+    }
+}
+
+#[test]
+fn unicode_pagination_resumes_without_repeating() {
+    let d = Dir::new();
+    d.seed();
+    let args = ["transcript", "l", "--max-chars", "200"];
+    let page = d.json(&args, 0);
+    assert_eq!(page["segments"].as_array().unwrap().len(), 2);
+    assert_eq!(page["truncated"], true);
+    assert!(d.run(&args, 0).contains("--start 2"));
+    let next = d.json(
+        &[
+            "transcript",
+            "l",
+            "--start",
+            &page["next_start"].to_string(),
+            "--end",
+            "3",
+        ],
+        0,
+    );
+    assert_eq!(next["segments"][0]["text"], "后续内容");
+    assert_eq!(next["truncated"], false);
+}
+
+#[test]
+fn search_falls_back_and_filters() {
+    let d = Dir::new();
+    d.seed();
+    fs::create_dir(d.0.join(SEARCH_INDEX_FILENAME)).unwrap();
+    let all = d.json(&["search", "向量"], 0);
+    assert_eq!(all["total"], 2);
+    assert_ne!(all["hits"][0]["course_id"], all["hits"][1]["course_id"]);
+    let filtered = d.json(
+        &[
+            "search",
+            "向量",
+            "--course",
+            "c",
+            "--lesson",
+            "l",
+            "--type",
+            "transcript",
+            "--from",
+            "2026-03-08",
+            "--to",
+            "2026-03-08",
+            "--limit",
+            "1",
+            "--offset",
+            "0",
+        ],
+        0,
+    );
+    assert_eq!(filtered["total"], 1);
+    assert_eq!(filtered["hits"][0]["lesson_id"], "l");
+}
+
+#[test]
+fn failures_use_stderr_and_distinct_exit_codes() {
+    let d = Dir::new();
+    for args in [
+        &["unknown"][..],
+        &["ppt", "l"],
+        &["brief"],
+        &["today", "--now", "bad"],
+        &["timetable", "--from", "2026-02-29"],
+        &["search", "x", "--limit", "oops"],
+        &["search", "x", "--type", "pdf"],
+        &["status", "--course", "c"],
+    ] {
+        d.json(args, 2);
+    }
+    d.json(&["status"], 3);
+    assert!(!d.0.join(DB_FILENAME).exists());
+    drop(d.store());
+    d.json(&["status"], 4);
+    d.seed();
+    d.json(&["transcript", "l", "--end", "NaN"], 2);
+    d.json(&["timetable", "--week", "0"], 2);
+    d.json(&["lessons", "bad"], 5);
+    d.json(&["brief", "bad"], 5);
+    assert!(d.run(&["brief", "bad"], 5).contains("课次不存在"));
+}
+
+#[test]
+fn concurrent_writer_and_trailing_directory() {
+    let d = Dir::new();
+    let mut writer = d.seed();
+    let out = Command::new(env!("CARGO_BIN_EXE_buaa-learn-cli"))
+        .args(["--json", "status"])
+        .arg(format!("--data-dir={}", d.0.display()))
+        .output()
+        .unwrap();
+    assert!(out.status.success() && out.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["owner"],
+        "owner_a"
+    );
+    writer
+        .put("owner_a", Kind::Course, "e", &json!({"id":"e"}))
+        .unwrap();
+    drop(writer);
+    assert_eq!(d.json(&["status"], 0)["courses_count"], 3);
+    assert_eq!(
+        d.json(&["brief", "l"], 0)["platform_summary"]["overview"],
+        "核心概念"
+    );
+}
+
+#[test]
+fn empty_and_corrupt_databases_are_distinct() {
+    let d = Dir::new();
+    let path = d.0.join(DB_FILENAME);
+    fs::write(&path, []).unwrap();
+    assert_eq!(
+        d.json(&["status"], 3)["error"]["code"],
+        "database_not_initialized"
+    );
+    fs::write(&path, b"invalid sqlite database").unwrap();
+    assert_eq!(d.json(&["status"], 1)["error"]["code"], "runtime_error");
+}
