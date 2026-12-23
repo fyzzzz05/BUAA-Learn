@@ -7,6 +7,7 @@ use crate::{
     materials::Segment,
     search,
     store::{RecordKind as Kind, Store, StoreError},
+    workspace::{self, DataPaths, WorkspaceError},
 };
 use chrono::{Datelike, Days, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -14,11 +15,13 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReaderError {
+    #[error(transparent)]
+    Workspace(#[from] WorkspaceError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("没有当前账号")]
@@ -178,6 +181,15 @@ fn missing(ready: bool, kind: &str) -> Option<String> {
 }
 
 impl Reader {
+    pub fn open(override_dir: Option<&Path>) -> Result<Self, ReaderError> {
+        Self::open_paths(workspace::resolve_data_paths(override_dir)?)
+    }
+
+    pub fn open_paths(paths: DataPaths) -> Result<Self, ReaderError> {
+        let store = workspace::open_readonly_store(&paths)?;
+        Self::from_store(store, paths.data_dir, paths.search_index)
+    }
+
     pub fn from_store(
         store: Store,
         data_dir: PathBuf,
@@ -418,10 +430,13 @@ impl Reader {
             limit: req.limit,
             offset: req.offset,
         };
-        Ok(match req.lesson_id {
-            Some(id) => search::scoped(&self.search_index, &self.store, &self.owner, &filter, &id)?,
-            None => search::search(&self.search_index, &self.store, &self.owner, &filter)?,
-        })
+        Ok(search::search_with_fallback(
+            &self.search_index,
+            &self.store,
+            &self.owner,
+            &filter,
+            req.lesson_id.as_deref().unwrap_or_default(),
+        )?)
     }
 
     pub fn transcript_window(
@@ -1073,5 +1088,64 @@ mod tests {
             assert_eq!(file.path.is_some(), file.available);
         }
         assert!(r.library_files(Some("SECRET")).is_err());
+    }
+
+    #[test]
+    fn open_uses_readonly_store_and_falls_back_when_search_index_is_unwritable() {
+        let path = std::env::temp_dir().join(format!(
+            "buaa-reader-open-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&path).unwrap();
+        let _guard = Temp(path.clone());
+        let mut writer = Store::open(&path.join(workspace::DB_FILENAME)).unwrap();
+        writer
+            .set_setting("profile", &json!({"owner":"owner_a","name":"Alice"}))
+            .unwrap();
+        writer
+            .put(
+                "owner_a",
+                Kind::Course,
+                "c1",
+                &json!({"id":"c1","name":"操作系统"}),
+            )
+            .unwrap();
+        writer
+            .put(
+                "owner_a",
+                Kind::Lesson,
+                "l1",
+                &json!({"id":"l1","course_id":"c1","title":"第 1 讲","date":"2026-03-08"}),
+            )
+            .unwrap();
+        writer
+            .put(
+                "owner_a",
+                Kind::Material,
+                "l1",
+                &json!({"segments":[{"start":1,"end":3,"text":"进程调度算法"}]}),
+            )
+            .unwrap();
+        // Block the disk search index path with a directory so search_with_fallback uses :memory:.
+        fs::create_dir(path.join(workspace::SEARCH_INDEX_FILENAME)).unwrap();
+
+        let reader = Reader::open(Some(&path)).unwrap();
+        let status = reader.status().unwrap();
+        assert_eq!(status.owner, "owner_a");
+        assert_eq!(status.synced_lessons_count, 1);
+
+        let result = reader
+            .search(SearchRequest {
+                query: "进程调度".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(result["hits"].as_array().unwrap().len(), 1);
+        assert_eq!(result["hits"][0]["lesson_id"], "l1");
+        drop(writer);
     }
 }
