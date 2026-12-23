@@ -1,10 +1,11 @@
-import {useCallback, useEffect, useState} from 'react'
+import {useCallback, useEffect, useRef, useState} from 'react'
 import {AlertTriangle, Bell, Bug, Check, Copy, Download, ExternalLink, FolderOpen, RefreshCw} from 'lucide-react'
 import {api} from '@/app/api'
 import {useApp} from '@/app/store'
 import type {AppInfo, AppUpdateDownloadState, DailyPreferences, NotificationCategories} from '@/app/types'
 import {Switch} from '@/shared/ui/switch'
 import {PageHeader, SkeletonBlock, StatusBadge} from '@/shared/ui/workbench'
+import {buildCliStatusCommand, buildMcpClientConfig} from './mcpConfig'
 
 const DEFAULT_PREFS: DailyPreferences = {
   enabled: true,
@@ -42,6 +43,32 @@ function formatBytes(bytes?: number | null) {
   if (!bytes || bytes <= 0) return ''
   const mb = bytes / (1024 * 1024)
   return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+function CopyButton({label, text}: {label: string; text: string}) {
+  const {notify} = useApp()
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text)
+      window.clearTimeout(timer.current)
+      setCopied(true)
+      timer.current = window.setTimeout(() => setCopied(false), 2000)
+      notify(`已复制 ${label}`, 'success')
+    } catch {
+      notify('复制失败，请检查剪贴板权限', 'danger')
+    }
+  }
+
+  return (
+    <button type="button" className="wb-btn wb-btn-secondary" onClick={copy}>
+      {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+      {copied ? '已复制' : '复制'} {label}
+    </button>
+  )
 }
 
 function TauriPanel({info}: {info: AppInfo}) {
@@ -263,6 +290,27 @@ function TauriPanel({info}: {info: AppInfo}) {
             </button>
           </div>
           {openError && <div role="alert" className="wb-alert wb-alert-danger">{openError}</div>}
+        </section>
+      )}
+      {info.can_open_data_dir && (
+        <section className="wb-settings-card" aria-labelledby="cli-mcp-heading">
+          <div className="wb-settings-card-head">
+            <h2 id="cli-mcp-heading">CLI 与 MCP</h2>
+            <StatusBadge tone={info.cli_available ? 'green' : 'neutral'}>
+              {info.cli_available ? '已就绪' : '未检测到可执行文件'}
+            </StatusBadge>
+          </div>
+          <div className="wb-settings-card-body">
+            {info.cli_binary_path && (
+              <code className="wb-mono-num" style={{overflowWrap: 'anywhere', whiteSpace: 'normal'}}>
+                {info.cli_binary_path}
+              </code>
+            )}
+            <div className="wb-inline-actions">
+              <CopyButton label="MCP 配置" text={buildMcpClientConfig(info)} />
+              <CopyButton label="CLI 命令" text={buildCliStatusCommand(info)} />
+            </div>
+          </div>
         </section>
       )}
     </div>

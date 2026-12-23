@@ -1347,7 +1347,16 @@ async fn app_routes_require_local_auth_and_writes_require_local_header() {
             assert_eq!(s.request(method, path).send().await.unwrap().status(), 403);
         }
     }
-    let info = s.get("/api/app/info").await;
+    let mut info = s.get("/api/app/info").await;
+    let fields = info.as_object_mut().unwrap();
+    let available = fields.remove("cli_available").unwrap().as_bool().unwrap();
+    let path = fields.remove("cli_binary_path").unwrap();
+    if available {
+        assert_eq!(fields["can_open_data_dir"], true);
+        assert!(std::path::Path::new(path.as_str().unwrap()).is_file());
+    } else {
+        assert!(path.is_null());
+    }
     assert_eq!(
         info,
         json!({"version":env!("CARGO_PKG_VERSION"),"runtime":"tauri",

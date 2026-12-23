@@ -442,8 +442,44 @@ async fn static_file(State(state): State<Shared>, uri: Uri) -> Result<Response, 
     Ok(([(header::CONTENT_TYPE, mime.to_string())], bytes).into_response())
 }
 
+fn cli_binary_path() -> Option<std::path::PathBuf> {
+    if !cfg!(desktop) {
+        return None;
+    }
+    let name = if cfg!(windows) {
+        "buaa-learn-cli.exe"
+    } else {
+        "buaa-learn-cli"
+    };
+    let sibling = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name(name));
+    let dev = ["release", "debug"]
+        .into_iter()
+        .filter(|_| cfg!(debug_assertions))
+        .map(|profile| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../native/cli/target")
+                .join(profile)
+                .join(name)
+        });
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    sibling
+        .into_iter()
+        .chain(dev)
+        .chain(
+            std::env::split_paths(&path)
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map(|dir| dir.join(name)),
+        )
+        .find(|candidate| candidate.is_file())
+        .and_then(|candidate| std::path::absolute(candidate).ok())
+}
+
 async fn app_info(State(state): State<Shared>) -> Json<Value> {
+    let cli = cli_binary_path();
     Json(json!({
+        "cli_available":cli.is_some(), "cli_binary_path":cli,
         "version":env!("CARGO_PKG_VERSION"), "runtime":"tauri",
         "platform":std::env::consts::OS, "arch":crate::updates::arch(),
         "can_open_data_dir":cfg!(desktop),
