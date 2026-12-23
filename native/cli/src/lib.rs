@@ -1,3 +1,4 @@
+pub mod bridge_client;
 pub mod cli;
 pub mod mcp;
 

@@ -4,12 +4,14 @@ use std::path::{Path, PathBuf};
 
 pub const APP_IDENTIFIER: &str = "io.github.fyzzzz05.buaa-learn";
 pub const DATA_DIR_ENV: &str = "BUAA_LEARN_DATA_DIR";
+pub const BRIDGE_FILENAME: &str = "runtime-bridge.json";
 pub const DB_FILENAME: &str = "buaa.sqlite3";
 pub const SEARCH_INDEX_FILENAME: &str = "search-index.sqlite3";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DataPaths {
     pub data_dir: PathBuf,
+    pub bridge_file: PathBuf,
     pub db_path: PathBuf,
     pub search_index: PathBuf,
     pub exports_dir: PathBuf,
@@ -24,6 +26,7 @@ pub enum WorkspaceError {
 
 pub fn data_paths_from_dir(data_dir: PathBuf) -> DataPaths {
     DataPaths {
+        bridge_file: data_dir.join(BRIDGE_FILENAME),
         db_path: data_dir.join(DB_FILENAME),
         search_index: data_dir.join(SEARCH_INDEX_FILENAME),
         exports_dir: data_dir.join("exports"),
@@ -74,6 +77,7 @@ mod tests {
         let paths = resolve_with(Some(Path::new("explicit")), lookup).unwrap();
         let root = Path::new("explicit");
         assert_eq!(paths.data_dir, root);
+        assert_eq!(paths.bridge_file, root.join("runtime-bridge.json"));
         assert_eq!(paths.db_path, root.join("buaa.sqlite3"));
         assert_eq!(paths.search_index, root.join("search-index.sqlite3"));
         assert_eq!(paths.exports_dir, root.join("exports"));
