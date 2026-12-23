@@ -259,6 +259,7 @@ export function LessonWorkspacePage({
       (platformSummary?.keywords && platformSummary.keywords.length > 0),
   )
   const clueStatus = lessonData?.clue_status
+  const modelReady = Boolean(clueStatus?.model_ready ?? state?.model.ready)
   const cluesRefining = refiningClues || Boolean(clueStatus?.running)
 
   useEffect(() => {
@@ -301,7 +302,10 @@ export function LessonWorkspacePage({
     }
   }, [lessonId, reloadLesson, notify])
 
-  const {assignments, notices} = useMemo(() => lessonFindings(lessonData), [lessonData])
+  const {assignments, notices} = useMemo(
+    () => lessonFindings(lessonData, {includeUnrefinedClues: modelReady}),
+    [lessonData, modelReady],
+  )
   const pdfJob = state?.jobs.find(j => j.target === lessonId && j.kind === 'slides-pdf')
   const exportingPdf = pdfJob?.status === 'running' || pdfJob?.status === 'queued'
 
@@ -858,6 +862,22 @@ export function LessonWorkspacePage({
                   )}
                   {assignments.length === 0 && notices.length === 0 ? (
                     lessonData?.clues !== null && (
+                      !modelReady && !(clueStatus?.state === 'no_subtitles' && busyLesson) ? (
+                        <EmptyState
+                          compact
+                          icon={<ListChecks size={24} />}
+                          title="配置模型 API 后即可提取本节作业与事项"
+                          action={
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-primary wb-btn-sm"
+                              onClick={() => onNavigate('#/settings')}
+                            >
+                              前往配置
+                            </button>
+                          }
+                        />
+                      ) : (
                       <EmptyState
                         compact
                         icon={<ListChecks size={24} />}
@@ -875,9 +895,7 @@ export function LessonWorkspacePage({
                                   : clueStatus?.state === 'refined_empty'
                                     ? '已核对本节字幕，未发现作业或重要事项'
                                     : materials?.segments?.length
-                                      ? clueStatus?.model_ready
-                                        ? '本地规则未匹配到作业或事项'
-                                        : '本地规则未匹配到作业或事项（未配置模型）'
+                                      ? '本地规则未匹配到作业或事项'
                                       : busyLesson
                                         ? '正在获取课堂字幕…'
                                         : '本节暂无课堂字幕，无法提取作业与事项'
@@ -931,14 +949,15 @@ export function LessonWorkspacePage({
                           ) : (
                             <button
                               type="button"
-                              className="wb-btn wb-btn-secondary wb-btn-sm"
+                              className="wb-btn wb-btn-primary wb-btn-sm"
                               onClick={() => onNavigate('#/settings')}
                             >
-                              前往模型与设置
+                              前往配置
                             </button>
                           )
                         }
                       />
+                      )
                     )
                   ) : (
                     <>

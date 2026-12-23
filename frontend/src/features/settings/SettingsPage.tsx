@@ -1,10 +1,11 @@
 import {useCallback, useEffect, useState} from 'react'
-import {AlertTriangle, Bell, Bug, Check, Copy, Download, ExternalLink, FolderOpen, RefreshCw} from 'lucide-react'
+import {AlertTriangle, Bug, Check, Copy, Download, ExternalLink, FolderOpen, RefreshCw} from 'lucide-react'
 import {api} from '@/app/api'
 import {useApp} from '@/app/store'
 import type {AppInfo, AppUpdateDownloadState, DailyPreferences, NotificationCategories} from '@/app/types'
 import {Switch} from '@/shared/ui/switch'
 import {PageHeader, SkeletonBlock, StatusBadge} from '@/shared/ui/workbench'
+import {ModelConfigCard} from './ModelConfigCard'
 
 const DEFAULT_PREFS: DailyPreferences = {
   enabled: true,
@@ -270,13 +271,7 @@ function TauriPanel({info}: {info: AppInfo}) {
 }
 
 export function SettingsPage() {
-  const {state, appInfo, loading, refresh, notify} = useApp()
-  const [baseUrl, setBaseUrl] = useState('')
-  const [modelName, setModelName] = useState('')
-  const [apiKey, setApiKey] = useState('')
-  const [extraModels, setExtraModels] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [initialized, setInitialized] = useState(false)
+  const {state, appInfo, loading, notify} = useApp()
   const [copiedDiag, setCopiedDiag] = useState(false)
   const [prefs, setPrefs] = useState<DailyPreferences>(DEFAULT_PREFS)
   const [savingPrefs, setSavingPrefs] = useState(false)
@@ -305,51 +300,6 @@ export function SettingsPage() {
     },
     [notify],
   )
-
-  useEffect(() => {
-    if (state?.model && !initialized) {
-      setBaseUrl(state.model.base_url || '')
-      setModelName(state.model.model || '')
-      setExtraModels((state.model.assistant_models || []).join('\n'))
-      setInitialized(true)
-    }
-  }, [state?.model, initialized])
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
-    if (!modelName.trim()) {
-      notify('请填写模型名称', 'danger')
-      return
-    }
-    setSaving(true)
-    try {
-      const assistantList = extraModels
-        .split(/[\n,]+/)
-        .map(s => s.trim())
-        .filter(Boolean)
-
-      await api('/model', {
-        method: 'PUT',
-        body: JSON.stringify({
-          base_url: baseUrl.trim(),
-          model: modelName.trim(),
-          api_key: apiKey.trim() ? apiKey.trim() : null,
-          assistant_models: assistantList.length ? assistantList : undefined,
-        }),
-      })
-      setApiKey('')
-      const next = await refresh()
-      if (next && !next.model.ready) {
-        notify('配置已保存，请填写该服务的 API Key', 'danger')
-      } else if (next) {
-        notify('模型配置已保存', 'success')
-      }
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '保存模型配置失败', 'danger')
-    } finally {
-      setSaving(false)
-    }
-  }
 
   async function copyDiagnostics() {
     const coursesCount = state?.courses.length ?? 0
@@ -398,74 +348,7 @@ export function SettingsPage() {
       />
 
       <div className="wb-settings-stack">
-        <section className="wb-settings-card" aria-labelledby="model-config-heading">
-          <div className="wb-settings-card-head">
-            <h2 id="model-config-heading">学习模型服务</h2>
-            {state?.model.has_key && <StatusBadge tone="blue">已保存 API Key</StatusBadge>}
-          </div>
-
-          <form className="wb-settings-form" onSubmit={e => void handleSubmit(e)}>
-            <div className="wb-field">
-              <label htmlFor="cfg-base-url">服务地址（Base URL）</label>
-              <input
-                id="cfg-base-url"
-                type="url"
-                value={baseUrl}
-                onChange={e => setBaseUrl(e.target.value)}
-                placeholder="https://api.deepseek.com/v1"
-                required
-              />
-            </div>
-
-            <div className="wb-field">
-              <label htmlFor="cfg-model">默认模型名称</label>
-              <input
-                id="cfg-model"
-                type="text"
-                value={modelName}
-                onChange={e => setModelName(e.target.value)}
-                placeholder="填写服务商提供的模型 ID"
-                required
-              />
-            </div>
-
-            <div className="wb-field">
-              <label htmlFor="cfg-api-key">API Key</label>
-              <input
-                id="cfg-api-key"
-                type="password"
-                value={apiKey}
-                onChange={e => setApiKey(e.target.value)}
-                placeholder={state?.model.has_key && baseUrl.trim().replace(/\/+$/, '') === state.model.base_url
-                  ? '留空则沿用已保存的密钥' : '本机无鉴权服务可留空'}
-                autoComplete="off"
-              />
-            </div>
-
-            <div className="wb-field">
-              <label htmlFor="cfg-extra-models">课程问答可选模型（可选，每行一个）</label>
-              <textarea
-                id="cfg-extra-models"
-                rows={3}
-                value={extraModels}
-                onChange={e => setExtraModels(e.target.value)}
-                placeholder="需要支持工具调用（Function Calling）的模型 ID"
-              />
-            </div>
-
-            <div className="wb-alert wb-alert-amber">
-              <AlertTriangle size={15} aria-hidden="true" />
-              <span>使用 AI 线索精修或学习助手提问时，课堂文本会发送到上述模型服务，调用费用由对应服务商计费；API Key 仅保存在本机。</span>
-            </div>
-
-            <div className="wb-form-actions">
-              <button type="submit" className="wb-btn wb-btn-primary" disabled={saving}>
-                <Check size={14} aria-hidden="true" />
-                <span>{saving ? '保存中…' : '保存模型配置'}</span>
-              </button>
-            </div>
-          </form>
-        </section>
+        <ModelConfigCard />
 
         <section className="wb-settings-card" aria-labelledby="daily-notif-heading">
           <div className="wb-settings-card-head">

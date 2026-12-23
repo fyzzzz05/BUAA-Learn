@@ -155,6 +155,46 @@ export interface ModelConfig {
   assistant_models?: string[]
 }
 
+export type ModelTestStatus =
+  | 'ok'
+  | 'invalid_url'
+  | 'invalid_model'
+  | 'missing_key'
+  | 'auth_error'
+  | 'not_found'
+  | 'rate_limited'
+  | 'timeout'
+  | 'unreachable'
+  | 'http_error'
+  | 'invalid_response'
+
+export interface ModelTestResponse {
+  ok: boolean
+  status: ModelTestStatus
+  message: string
+  latency_ms: number
+  http_status: number | null
+}
+
+export type ModelListStatus =
+  | 'ok'
+  | 'invalid_url'
+  | 'missing_key'
+  | 'auth_error'
+  | 'unavailable'
+  | 'rate_limited'
+  | 'timeout'
+  | 'unreachable'
+  | 'http_error'
+
+export interface ModelListResponse {
+  ok: boolean
+  status: ModelListStatus
+  message: string
+  models: string[]
+  http_status: number | null
+}
+
 export interface AppStatePayload {
   auth: AuthState
   semester: SemesterMeta
