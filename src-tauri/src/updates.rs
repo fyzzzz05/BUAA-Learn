@@ -19,6 +19,16 @@ use url::Url;
 
 const API: &str = "https://api.github.com/repos/fyzzzz05/BUAA-Learn/releases?per_page=30";
 const ROOT: &str = "https://github.com/fyzzzz05/BUAA-Learn/releases";
+const PROVIDER_LINKS: &[&str] = &[
+    "https://open.bigmodel.cn/usercenter/apikeys",
+    "https://cloud.siliconflow.cn/account/ak",
+    "https://platform.deepseek.com/api_keys",
+    "https://bailian.console.aliyun.com/",
+    "https://bailian.console.aliyun.com",
+    "https://platform.moonshot.cn/console/api-keys",
+    "https://platform.openai.com/api-keys",
+    "https://ollama.com/download",
+];
 const PROJECT_LINKS: &[&str] = &[
     "https://github.com/fyzzzz05/BUAA-Learn",
     "https://github.com/fyzzzz05/BUAA-Learn/issues/new/choose",
@@ -108,10 +118,10 @@ fn parse_sha256sums(body: &str, asset_name: &str) -> Option<String> {
     None
 }
 
-// The WebView stays on loopback. Only open this repository's exact project
-// pages, release tags, or this device's installer in the system browser.
+// The WebView stays on loopback. The system browser may open exact provider
+// and project pages, release tags, or this device’s installer.
 pub fn external_link(url: &Url) -> bool {
-    if PROJECT_LINKS.contains(&url.as_str()) {
+    if PROJECT_LINKS.contains(&url.as_str()) || PROVIDER_LINKS.contains(&url.as_str()) {
         return true;
     }
     let Some(path) = url.as_str().strip_prefix(ROOT) else {
