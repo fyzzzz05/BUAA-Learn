@@ -73,7 +73,7 @@ impl Dir {
             &json!({"id":"2025-20262"}),
         )
         .unwrap();
-        db.put("owner_a",Kind::Meta,"schedule",&json!({"semester":"2025-20262","rows":[{"date":"2026-03-08","time":"08:00-09:00","name":"数学"}]})).unwrap();
+        db.put("owner_a",Kind::Meta,"schedule",&json!({"semester":"2025-20262","rows":[{"date":"2026-03-08","time":"08:00-09:00","name":"数学"},{"date":"2026-03-10","name":"物理","time":"10:00-11:00"}]})).unwrap();
         db.put(
             "owner_a",
             Kind::Task,
@@ -129,7 +129,8 @@ const CASES: &[(&[&str], &str, &str)] = &[
     ),
     (&["timetable", "--week", "1"], "/rows/0/time", "08:00-09:00"),
     (&["courses", "--semester", "term"], "/0/semester", "term"),
-    (&["lessons", "c"], "/0/id", "待同步"),
+    (&["digest", "数"], "/course/id", "核心概念"),
+    (&["lessons", "数"], "/0/id", "待同步"),
     (
         &["search", "向量", "--type", "all"],
         "/hits/0/lesson_id",
@@ -232,7 +233,7 @@ fn search_falls_back_and_filters() {
             "search",
             "向量",
             "--course",
-            "c",
+            "数学",
             "--lesson",
             "l",
             "--type",
@@ -260,6 +261,9 @@ fn failures_use_stderr_and_distinct_exit_codes() {
         &["ppt", "l"],
         &["brief"],
         &["today", "--now", "bad"],
+        &["timetable", "--all", "--week", "1"],
+        &["timetable", "--all", "--from", "2026-03-02"],
+        &["timetable", "--all", "--to", "2026-03-08"],
         &["timetable", "--from", "2026-02-29"],
         &["search", "x", "--limit", "oops"],
         &["search", "x", "--type", "pdf"],
@@ -315,4 +319,82 @@ fn empty_and_corrupt_databases_are_distinct() {
     );
     fs::write(&path, b"invalid sqlite database").unwrap();
     assert_eq!(d.json(&["status"], 1)["error"]["code"], "runtime_error");
+}
+
+const NOW: &str = "2026-03-08T09:00:00+08:00";
+
+#[test]
+fn course_digest_and_ambiguous_keyword() {
+    let d = Dir::new();
+    let mut db = d.seed();
+    let digest = d.json(&["digest", "数"], 0);
+    assert_eq!(digest["course"]["id"], "c");
+    assert_eq!(digest["unfetched_lessons_count"], 1);
+    assert_eq!(digest["lessons"].as_array().unwrap().len(), 2);
+    assert_eq!(digest["lessons"][1]["digest"], "核心概念");
+    db.put(
+        "owner_a",
+        Kind::Course,
+        "e",
+        &json!({"id":"e","name":"代数"}),
+    )
+    .unwrap();
+    let error = d.json(&["digest", "数"], 2);
+    assert_eq!(error["error"]["code"], "ambiguous_course");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains("数学 (c)") && message.contains("代数 (e)"));
+}
+
+#[test]
+fn calendar_and_slide_navigation() {
+    let d = Dir::new();
+    d.seed();
+    let status = d.json(&["status"], 0);
+    assert!(status.get("current_week").is_some());
+    assert_eq!(status["semester_start"], "2026-03-02");
+    assert_eq!(d.json(&["today", "--now", NOW], 0)["current_week"], 1);
+    let week = d.json(&["timetable", "--now", NOW], 0);
+    assert_eq!(week["filtered_by"], "current_week:1");
+    assert_eq!(week["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(week["total_rows"], 2);
+    assert_eq!(
+        d.json(&["timetable", "--all"], 0)["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let brief = d.json(&["brief", "l"], 0);
+    assert_eq!(brief["slide_count"], 2);
+    assert_eq!(brief["slide_timestamps"], json!([1.0, 2.0]));
+}
+
+#[test]
+fn compact_deadlines_and_full_context() {
+    let d = Dir::new();
+    let mut db = d.seed();
+    for id in ["l", "m"] {
+        db.put("owner_a",Kind::Material,id,&json!({"segments":[{"start":0,"end":1,"text":"课堂小结"},{"start":5,"end":10,"text":"本周五提交第一次实验作业，不能迟交。"}]})).unwrap();
+    }
+    let args = ["deadlines", "--limit", "1", "--days", "14", "--now", NOW];
+    let compact = d.json(&args, 0);
+    assert_eq!(compact["total_clues"], 2);
+    assert_eq!(compact["truncated"], true);
+    assert_eq!(compact["clues"].as_array().unwrap().len(), 1);
+    assert!(compact["clues"][0].get("context_before").is_none());
+    let text = d.run(&args, 0);
+    assert!(text.contains("共 2 条") && text.contains("--limit") && text.contains("--course"));
+    let full = d.json(
+        &[
+            "deadlines",
+            "--course",
+            "数学",
+            "--kind",
+            "homework",
+            "--full",
+        ],
+        0,
+    );
+    assert_eq!(full["total_clues"], 1);
+    assert!(full["clues"][0]["context_before"].is_string());
 }

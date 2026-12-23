@@ -16,25 +16,32 @@ buaa-learn-cli --version
 
 ## 常用查询
 
-示例中的学期、课程和课次 ID 请替换为本机数据。教学周和日期范围二选一，日期可只给一端。
+示例中的学期、课程和课次 ID 请替换为本机数据。课程参数支持课程 ID 或唯一匹配的课程名关键词。匹配多门时按错误消息中的候选 ID 重试。
 
 ```sh
 buaa-learn-cli --json status
 buaa-learn-cli today
 buaa-learn-cli today --now 2026-03-08T09:00:00+08:00
+buaa-learn-cli timetable
+buaa-learn-cli timetable --all
 buaa-learn-cli timetable --week 1
 buaa-learn-cli timetable --from 2026-03-02 --to 2026-03-08
 buaa-learn-cli courses --semester 2025-20262
-buaa-learn-cli lessons COURSE_ID
+buaa-learn-cli lessons 操作系统
+buaa-learn-cli digest 操作系统 --json
 buaa-learn-cli search "进程调度" --limit 10 --offset 0
 buaa-learn-cli search "时间片" --course COURSE_ID --lesson LESSON_ID --type transcript --from 2026-03-02 --to 2026-03-08
 buaa-learn-cli brief LESSON_ID
 buaa-learn-cli transcript LESSON_ID --start 90 --end 180 --max-chars 2000 --json
 buaa-learn-cli ppt LESSON_ID --at 120 --previous
 buaa-learn-cli deadlines --course COURSE_ID --include-done
+buaa-learn-cli deadlines --course 操作系统 --limit 10 --days 14 --kind homework --full
 buaa-learn-cli library --course COURSE_ID
 ```
 
+- `status` 和 `today` 返回教学周 `current_week` 和开学日期 `semester_start`。`timetable` 默认查本周，教学周未知时查今天起 7 天。`filtered_by` 表示筛选范围，`total_rows` 是筛选前的行数。`--all`、教学周和日期范围三选一，日期可只给一端。`today`、`timetable`、`deadlines` 均可用 `--now <RFC3339>` 回放。
+- `digest` 按日期列出各讲摘要、关键词、课件页数，并统计未同步课次。`brief` 返回 `slide_count` 和前 120 个去重排序的切换秒数 `slide_timestamps`，可直接用于 `ppt --at`。
+- `deadlines` 默认按时间倒序返回最多 20 条精简线索。`--days` 按课次日期回溯，`--kind` 过滤线索类型，`--limit` 限制线索数，`--full` 保留上下文。这些选项不限制已确认作业。`total_clues` 是截断前的匹配数，`truncated` 表示是否截断。
 - 搜索支持 `transcript`、`summary`、`note` 和 `all`，默认跨课查全部类型。
 - 字幕和课件时间以秒计。字幕每次最多 60 段，字符预算默认 8000，范围 200–32000。若 `truncated` 为真，用 `next_start` 更新 `--start`。没有下一段时可增大预算重查。`--previous` 会同时返回前一页。
 - `materials_ready: false` 表示材料未就绪，查看 `missing_reason` 并在 App 同步。作业结果里的 `clues` 仍需核实。
@@ -47,7 +54,7 @@ buaa-learn-cli library --course COURSE_ID
 | --- | --- |
 | 0 | 成功，包括空结果和材料未同步 |
 | 1 | 其他运行时错误 |
-| 2 | 命令、选项或参数无效 |
+| 2 | 命令、选项或参数无效，或课程名有歧义（`ambiguous_course`） |
 | 3 | 无法确定目录、数据库缺失或尚未初始化 |
 | 4 | 没有当前登录账号 |
 | 5 | 找不到课程或课次 |
@@ -61,9 +68,9 @@ buaa-learn-cli library --course COURSE_ID
 mkdir -p ~/.claude/skills/buaa-learn
 cp skills/buaa-learn/SKILL.md ~/.claude/skills/buaa-learn/
 
-# Codex
-mkdir -p ~/.agents/skills/buaa-learn
-cp skills/buaa-learn/SKILL.md ~/.agents/skills/buaa-learn/
+# Codex（软链随仓库更新，目标路径需空出）
+mkdir -p ~/.agents/skills
+ln -s "$PWD/skills/buaa-learn" ~/.agents/skills/buaa-learn
 ```
 
 项目级安装可参考 [Claude Code Skills](https://code.claude.com/docs/en/skills) 和 [Codex Skills](https://developers.openai.com/codex/skills/)。
@@ -87,3 +94,20 @@ cp skills/buaa-learn/SKILL.md ~/.agents/skills/buaa-learn/
 ```
 
 自定义目录时将参数改为 `["mcp", "--data-dir", "/path/to/data"]`。重启客户端并检查工具列表。MCP 使用标准输入输出通信，无需添加 `--json`。
+
+## 12 个只读 MCP 工具
+
+| 工具 | 用途 |
+| --- | --- |
+| `get_status` | 查看账号、同步进度和教学周 |
+| `get_today` | 查看今日课程和待办 |
+| `get_timetable` | 查询本周、指定周、日期范围或整学期课表 |
+| `list_courses` | 按学期列出课程 |
+| `list_lessons` | 列出课程的课次和材料状态 |
+| `get_course_digest` | 汇总整门课各讲摘要和关键词 |
+| `search_materials` | 检索字幕、摘要和笔记 |
+| `get_lesson_brief` | 查看智学课堂速览、分析和课件切换时间 |
+| `get_transcript_window` | 按秒读取一段字幕 |
+| `get_ppt_at` | 定位指定时刻的课件页，可同时取前一页 |
+| `get_deadlines` | 查询已确认作业和待核实线索 |
+| `list_library_files` | 查找已导出的本地文件 |

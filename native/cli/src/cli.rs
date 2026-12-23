@@ -2,7 +2,7 @@ mod display;
 
 use buaa_core::{
     daily,
-    reader::{Reader, ReaderError, SearchRequest},
+    reader::{DeadlinesFilter, Reader, ReaderError, SearchRequest},
     store::StoreError,
 };
 use chrono::{DateTime, NaiveDate, Utc};
@@ -13,7 +13,7 @@ use ReaderError::InvalidArgument;
 type Result<T> = std::result::Result<T, ReaderError>;
 
 const SEARCH_USAGE: &str = concat!(
-    "<QUERY> [--course <ID>] [--lesson <ID>] [--type <transcript|summary|note|all>] ",
+    "<QUERY> [--course <COURSE>] [--lesson <ID>] [--type <transcript|summary|note|all>] ",
     "[--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] [--limit <N>] [--offset <N>]"
 );
 const COMMANDS: &[(&str, &str, &str)] = &[
@@ -21,11 +21,12 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("today", "[--now <RFC3339>]", "今日课程与待办"),
     (
         "timetable",
-        "[--week <N> | --from <YYYY-MM-DD> --to <YYYY-MM-DD>]",
-        "课表（起止日期可单独指定）",
+        "[--all | --week <N> | --from <YYYY-MM-DD> --to <YYYY-MM-DD>] [--now <RFC3339>]",
+        "课表（默认本周或未来 7 天，起止日期可单独指定）",
     ),
     ("courses", "[--semester <ID>]", "课程列表"),
-    ("lessons", "<COURSE_ID>", "课次列表"),
+    ("digest", "<COURSE>", "整门课摘要与关键词"),
+    ("lessons", "<COURSE>", "课次列表"),
     ("search", SEARCH_USAGE, "检索课堂材料"),
     ("brief", "<LESSON_ID>", "智学课堂速览与分析"),
     (
@@ -40,10 +41,10 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "deadlines",
-        "[--course <ID>] [--include-done]",
-        "作业与待确认线索",
+        "[--course <COURSE>] [--include-done] [--kind <KIND>] [--days <N>] [--limit <N>] [--full] [--now <RFC3339>]",
+        "作业与待确认线索（默认最多 20 条精简线索）",
     ),
-    ("library", "[--course <ID>]", "本地文件"),
+    ("library", "[--course <COURSE>]", "本地文件"),
     ("mcp", "", "启动 MCP 标准输入输出服务"),
 ];
 
@@ -59,6 +60,14 @@ fn help(command: Option<&str>) -> Result<()> {
         for (name, _, title) in COMMANDS {
             println!("  {name:12} {title}");
         }
+    }
+    if command.is_none_or(|name| {
+        matches!(
+            name,
+            "lessons" | "digest" | "deadlines" | "library" | "search"
+        )
+    }) {
+        println!("<COURSE> 可用课程 ID 或唯一匹配的课程名关键词");
     }
     println!("全局选项：--data-dir <PATH>  --json  -h, --help  -V, --version");
     Ok(())
@@ -87,15 +96,15 @@ impl<'a> Args<'a> {
                 .split_once('=')
                 .map_or((arg, None), |(k, v)| (k, Some(v)));
             let value = match key {
-                "--json" | "--previous" | "--include-done" | "-h" | "--help" | "-V"
-                | "--version"
+                "--all" | "--full" | "--json" | "--previous" | "--include-done" | "-h"
+                | "--help" | "-V" | "--version"
                     if inline.is_none() =>
                 {
                     ""
                 }
-                "--data-dir" | "--now" | "--week" | "--from" | "--to" | "--semester"
-                | "--course" | "--lesson" | "--type" | "--limit" | "--offset" | "--start"
-                | "--end" | "--max-chars" | "--at" => inline
+                "--kind" | "--days" | "--data-dir" | "--now" | "--week" | "--from" | "--to"
+                | "--semester" | "--course" | "--lesson" | "--type" | "--limit" | "--offset"
+                | "--start" | "--end" | "--max-chars" | "--at" => inline
                     .or_else(|| iter.next().filter(|v| !v.starts_with('-')))
                     .filter(|v| !v.trim().is_empty())
                     .ok_or_else(|| InvalidArgument(format!("{key} 缺少有效值")))?,
@@ -127,6 +136,13 @@ impl<'a> Args<'a> {
         }
         Ok(value)
     }
+    fn now(&mut self) -> Result<daily::InstantLocal> {
+        match self.take("--now") {
+            Some(v) => DateTime::parse_from_rfc3339(v)
+                .map_err(|_| InvalidArgument("--now 需要 RFC3339 时间".into())),
+            None => Ok(daily::local(Utc::now().fixed_offset())),
+        }
+    }
     // Check unused options before touching the workspace.
     fn open(mut self) -> Result<Reader> {
         let path = self.take("--data-dir").map(Path::new);
@@ -150,7 +166,10 @@ fn execute(args: &[String], json_mode: bool) -> Result<()> {
     let Some(&cmd) = a.words.first() else {
         return Err(InvalidArgument("缺少命令，请查看 --help".into()));
     };
-    let needs_arg = matches!(cmd, "lessons" | "search" | "brief" | "transcript" | "ppt");
+    let needs_arg = matches!(
+        cmd,
+        "digest" | "lessons" | "search" | "brief" | "transcript" | "ppt"
+    );
     let id = a.words.get(1).copied().unwrap_or_default();
     if a.words.len() != 1 + usize::from(needs_arg) || (needs_arg && id.trim().is_empty()) {
         return Err(InvalidArgument(format!("请查看 {cmd} --help")));
@@ -158,23 +177,27 @@ fn execute(args: &[String], json_mode: bool) -> Result<()> {
     let result = match cmd {
         "status" => json!(a.open()?.status()?),
         "today" => {
-            let now = match a.take("--now") {
-                Some(v) => DateTime::parse_from_rfc3339(v)
-                    .map_err(|_| InvalidArgument("--now 需要 RFC3339 时间".into()))?,
-                None => daily::local(Utc::now().fixed_offset()),
-            };
+            let now = a.now()?;
             a.open()?.today(now)?
         }
         "timetable" => {
             let week = a.number("--week")?;
             let from = a.date("--from")?;
             let to = a.date("--to")?;
-            json!(a.open()?.timetable(week, from, to)?)
+            let all = a.take("--all").is_some();
+            if all && (week.is_some() || from.is_some() || to.is_some()) {
+                return Err(InvalidArgument(
+                    "--all 不能与 --week、--from 或 --to 同时使用".into(),
+                ));
+            }
+            let now = a.now()?;
+            json!(a.open()?.timetable_filtered(week, from, to, all, now)?)
         }
         "courses" => {
             let semester = a.take("--semester");
             json!(a.open()?.list_courses(semester)?)
         }
+        "digest" => json!(a.open()?.course_digest(id)?),
         "lessons" => json!(a.open()?.list_lessons(id)?),
         "search" => {
             let kind = a.take("--type");
@@ -210,9 +233,16 @@ fn execute(args: &[String], json_mode: bool) -> Result<()> {
             json!(a.open()?.ppt_at(id, at, previous)?)
         }
         "deadlines" => {
-            let course = a.take("--course");
-            let done = a.take("--include-done").is_some();
-            json!(a.open()?.deadlines(course, done)?)
+            let filter = DeadlinesFilter {
+                course: a.take("--course").map(str::to_owned),
+                include_done: a.take("--include-done").is_some(),
+                kind: a.take("--kind").map(str::to_owned),
+                days: a.number("--days")?,
+                limit: Some(a.number("--limit")?.unwrap_or(20)),
+                compact: a.take("--full").is_none(),
+            };
+            let now = a.now()?;
+            json!(a.open()?.deadlines_filtered(filter, now)?)
         }
         "library" => {
             let course = a.take("--course");
@@ -238,6 +268,7 @@ pub fn run(args: &[String]) -> i32 {
     };
     let (exit, code) = match err {
         InvalidArgument(_) => (2, "invalid_argument"),
+        ReaderError::AmbiguousCourse { .. } => (2, "ambiguous_course"),
         ReaderError::Workspace(_) => (3, "workspace"),
         ReaderError::Store(StoreError::NotFound) => (3, "database_not_found"),
         ReaderError::Store(StoreError::NotInitialized) => (3, "database_not_initialized"),

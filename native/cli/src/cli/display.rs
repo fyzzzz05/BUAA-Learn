@@ -85,6 +85,9 @@ pub(super) fn print(cmd: &str, v: &Value) {
         println!("暂无记录");
         return;
     }
+    if let Some(week) = v["current_week"].as_i64() {
+        println!("当前第 {week} 教学周");
+    }
     match cmd {
         "status" => {
             println!(
@@ -106,6 +109,12 @@ pub(super) fn print(cmd: &str, v: &Value) {
             tasks(&v["upcoming_tasks"], &v["pending_clues"]);
         }
         "timetable" => {
+            println!(
+                "筛选范围  {}  共 {} 条，显示 {} 条",
+                s(&v["filtered_by"]),
+                v["total_rows"],
+                rows(&v["rows"]).len()
+            );
             classes(&v["rows"]);
             if v["complete"] == false {
                 println!("课表数据不完整");
@@ -118,6 +127,33 @@ pub(super) fn print(cmd: &str, v: &Value) {
                     line(c, &["id", "name", "teachers", "semester"]),
                     c["synced_lesson_count"]
                 );
+            }
+        }
+        "digest" => {
+            println!(
+                "{}  已同步 {} 课次  未同步 {} 课次",
+                line(&v["course"], &["name", "id"]),
+                v["synced_lessons_count"],
+                v["unfetched_lessons_count"]
+            );
+            for l in rows(&v["lessons"]) {
+                println!("{}", line(l, &["id", "date", "title"]));
+                if l["materials_ready"] == false {
+                    println!("  材料未同步");
+                    continue;
+                }
+                println!(
+                    "  课件 {} 页  {}",
+                    l["slide_count"],
+                    rows(&l["keywords"])
+                        .iter()
+                        .map(s)
+                        .collect::<Vec<_>>()
+                        .join("、")
+                );
+                if let Some(body) = l["digest"].as_str().filter(|t| !t.is_empty()) {
+                    println!("  {body}");
+                }
             }
         }
         "lessons" => {
@@ -152,6 +188,12 @@ pub(super) fn print(cmd: &str, v: &Value) {
         }
         "brief" => {
             println!("{}", line(&v["lesson"], &["date", "title", "id"]));
+            if v["materials_ready"] == true {
+                println!(
+                    "课件 {} 页  切换时间（秒）{}",
+                    v["slide_count"], v["slide_timestamps"]
+                );
+            }
             summary(
                 "智学课堂速览",
                 &v["platform_summary"],
@@ -193,6 +235,12 @@ pub(super) fn print(cmd: &str, v: &Value) {
                 v["unfetched_lessons_count"]
             );
             tasks(&v["tasks"], &v["clues"]);
+            if v["truncated"] == true {
+                println!(
+                    "线索已截断，共 {} 条。可增大 --limit 或用 --course 筛选",
+                    v["total_clues"]
+                );
+            }
         }
         "library" => {
             for f in rows(v) {
