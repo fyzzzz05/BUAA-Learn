@@ -74,7 +74,7 @@ impl Client {
             (
                 Meta,
                 "schedule",
-                json!({"semester":"2025-20262","rows":[{"date":"2026-03-08","time":"08:00-09:00"}]}),
+                json!({"semester":"2025-20262","rows":[{"date":"2026-03-08","time":"08:00-09:00"},{"date":"2026-03-10","time":"08:00-09:00"}]}),
             ),
             (
                 Task,
@@ -188,13 +188,14 @@ fn handshake_notifications_and_catalog() {
     assert_eq!(client.rpc("ping", json!({}))["result"], json!({}));
     let list = client.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 11);
+    assert_eq!(tools.len(), 12);
     for (name, required) in [
         ("get_status", json!([])),
         ("get_today", json!([])),
         ("get_timetable", json!([])),
         ("list_courses", json!([])),
         ("list_lessons", json!(["course_id"])),
+        ("get_course_digest", json!(["course_id"])),
         ("search_materials", json!(["query"])),
         ("get_lesson_brief", json!(["lesson_id"])),
         ("get_transcript_window", json!(["lesson_id"])),
@@ -221,7 +222,10 @@ fn handshake_notifications_and_catalog() {
 fn reads_all_tools_for_active_account() {
     let mut c = Client::start();
     let _db = c.seed();
-    assert_eq!(c.data("get_status", json!({}))["owner"], "alice");
+    let status = c.data("get_status", json!({}));
+    assert_eq!(status["owner"], "alice");
+    assert!(status.get("current_week").is_some());
+    assert_eq!(status["semester_start"], "2026-03-02");
     assert_eq!(
         c.data("get_today", json!({"now":"2026-03-08T00:30:00Z"}))["today_classes"][0]["status"],
         "ongoing"
@@ -249,10 +253,10 @@ fn reads_all_tools_for_active_account() {
         "l"
     );
     let lesson = json!({"lesson_id":"l"});
-    assert_eq!(
-        c.data("get_lesson_brief", lesson.clone())["platform_summary"]["overview"],
-        "矩阵运算"
-    );
+    let brief = c.data("get_lesson_brief", lesson.clone());
+    assert_eq!(brief["platform_summary"]["overview"], "矩阵运算");
+    assert_eq!(brief["slide_count"], 1);
+    assert_eq!(brief["slide_timestamps"], json!([1.0]));
     assert_eq!(
         c.data("get_transcript_window", lesson)["segments"][0]["text"],
         "线性代数"
@@ -353,6 +357,12 @@ fn recoverable_protocol_and_business_errors() {
         ("get_ppt_at", json!({"lesson_id":"l","seconds":-1})),
         ("list_lessons", json!({})),
         ("get_today", json!({"now":"wrong"})),
+        ("get_timetable", json!({"all":true,"week":1})),
+        ("get_timetable", json!({"all":true,"from":"2026-03-02"})),
+        ("get_timetable", json!({"all":true,"to":"2026-03-08"})),
+        ("get_deadlines", json!({"days":0})),
+        ("get_deadlines", json!({"limit":201})),
+        ("get_deadlines", json!({"now":"wrong"})),
         ("search_materials", json!({"query":"a","limit":101})),
         (
             "search_materials",
@@ -391,4 +401,68 @@ fn local_directory_overrides_global_and_help_keeps_stdout_clean() {
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(response["id"], "status");
     assert_eq!(response["result"]["structuredContent"]["owner"], "alice");
+}
+
+#[test]
+fn digest_resolves_keywords_and_lists_ambiguous_candidates() {
+    let mut c = Client::start();
+    let mut db = c.seed();
+    db.put(
+        "alice",
+        Course,
+        "physics",
+        &json!({"id":"physics","name":"物理学"}),
+    )
+    .unwrap();
+    let digest = c.data("get_course_digest", json!({"course_id":"数"}));
+    assert_eq!(digest["course"]["id"], "c");
+    assert_eq!(digest["unfetched_lessons_count"], 1);
+    assert_eq!(digest["lessons"][0]["slide_count"], 1);
+    let error = c.call("get_course_digest", json!({"course_id":"学"}));
+    assert_eq!(error["isError"], true);
+    let text = error["content"][0]["text"].as_str().unwrap();
+    for part in ["AMBIGUOUS_COURSE", "数学 (c)", "物理学 (physics)"] {
+        assert!(text.contains(part), "{text}");
+    }
+}
+
+#[test]
+fn timetable_defaults_to_current_beijing_week() {
+    let mut c = Client::start();
+    let _db = c.seed();
+    let args = json!({"now":"2026-03-08T17:00:00Z"});
+    let today = c.data("get_today", args.clone());
+    assert_eq!(today["current_week"], 2);
+    assert_eq!(today["semester_start"], "2026-03-02");
+    let week = c.data("get_timetable", args);
+    assert_eq!(week["filtered_by"], "current_week:2");
+    assert_eq!(week["total_rows"], 2);
+    assert_eq!(week["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(week["rows"][0]["date"], "2026-03-10");
+    let all = c.data("get_timetable", json!({"all":true}));
+    assert_eq!(all["filtered_by"], "all");
+    assert_eq!(all["rows"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn deadlines_limit_compact_clues_and_allow_full_context() {
+    let mut c = Client::start();
+    let mut db = c.seed();
+    for id in ["l", "u"] {
+        db.put("alice", Material, id, &json!({"segments":[{"start":5,"end":10,"text":"本周五提交第一次实验作业，不能迟交。"}]})).unwrap();
+    }
+    let compact = c.data("get_deadlines", json!({"limit":1}));
+    assert_eq!(compact["total_clues"], 2);
+    assert_eq!(compact["truncated"], true);
+    assert_eq!(compact["clues"].as_array().unwrap().len(), 1);
+    assert_eq!(compact["clues"][0]["lesson_id"], "u");
+    let full = c.data(
+        "get_deadlines",
+        json!({"full":true,"course_id":"数","days":1,"now":"2026-03-10T00:00:00+08:00"}),
+    );
+    assert_eq!(full["total_clues"], 1);
+    for field in ["context_before", "context_after", "occurrences"] {
+        assert!(compact["clues"][0].get(field).is_none());
+        assert!(full["clues"][0].get(field).is_some(), "{full}");
+    }
 }
