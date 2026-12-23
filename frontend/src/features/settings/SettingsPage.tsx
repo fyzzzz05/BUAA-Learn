@@ -556,20 +556,22 @@ export function SettingsPage() {
               </div>
             </div>
 
-            <div className="wb-pref-row">
-              <div className="wb-pref-info">
-                <strong>桌面端关闭窗口时保持后台驻留</strong>
-                <small>关闭主窗口后继续定时拉取已关注课程；关闭此项则关闭窗口直接退出</small>
+            {appInfo?.platform !== 'macos' && appInfo?.platform !== 'android' && (
+              <div className="wb-pref-row">
+                <div className="wb-pref-info">
+                  <strong>桌面端关闭窗口时保持后台驻留</strong>
+                  <small>关闭主窗口后继续定时拉取已关注课程；关闭此项则关闭窗口直接退出</small>
+                </div>
+                <Switch
+                  checked={prefs.desktop_background_resident}
+                  disabled={savingPrefs}
+                  onCheckedChange={v =>
+                    void updatePrefs({...prefs, desktop_background_resident: Boolean(v)})
+                  }
+                  aria-label="桌面端后台驻留"
+                />
               </div>
-              <Switch
-                checked={prefs.desktop_background_resident}
-                disabled={savingPrefs}
-                onCheckedChange={v =>
-                  void updatePrefs({...prefs, desktop_background_resident: Boolean(v)})
-                }
-                aria-label="桌面端后台驻留"
-              />
-            </div>
+            )}
 
             <div className="wb-pref-row">
               <div className="wb-pref-info">
