@@ -26,3 +26,4 @@ native/cli/target/
 .coverage
 htmlcov/
 /design-qa.md
+src-tauri/binaries/
