@@ -1,5 +1,6 @@
 mod display;
 
+use crate::bridge_client::{BridgeClient, BridgeError, SyncOutcome};
 use buaa_core::{
     daily,
     reader::{DeadlinesFilter, Reader, ReaderError, SearchRequest},
@@ -45,6 +46,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "作业与待确认线索（默认最多 20 条精简线索）",
     ),
     ("library", "[--course <COURSE>]", "本地文件"),
+    ("sync", "<courses|timetable|course|lesson> [参数] [--no-wait] [--timeout <SEC>]", "委托运行中的 BUAA Learn 桌面端同步"),
     ("mcp", "", "启动 MCP 标准输入输出服务"),
 ];
 
@@ -61,10 +63,23 @@ fn help(command: Option<&str>) -> Result<()> {
             println!("  {name:12} {title}");
         }
     }
+    if command == Some("sync") {
+        for usage in [
+            "courses",
+            "timetable",
+            "course <COURSE> [--materials]",
+            "lesson <LESSON_ID>",
+        ] {
+            println!("  buaa-learn-cli sync {usage} [--no-wait] [--timeout <SEC>]");
+        }
+        println!(
+            "默认等待完成，超时默认 90 秒（1..=600）。--materials 先等待目录同步，再批量拉取材料。"
+        );
+    }
     if command.is_none_or(|name| {
         matches!(
             name,
-            "lessons" | "digest" | "deadlines" | "library" | "search"
+            "lessons" | "digest" | "deadlines" | "library" | "search" | "sync"
         )
     }) {
         println!("<COURSE> 可用课程 ID 或唯一匹配的课程名关键词");
@@ -97,14 +112,14 @@ impl<'a> Args<'a> {
                 .map_or((arg, None), |(k, v)| (k, Some(v)));
             let value = match key {
                 "--all" | "--full" | "--json" | "--previous" | "--include-done" | "-h"
-                | "--help" | "-V" | "--version"
+                | "--materials" | "--no-wait" | "--help" | "-V" | "--version"
                     if inline.is_none() =>
                 {
                     ""
                 }
                 "--kind" | "--days" | "--data-dir" | "--now" | "--week" | "--from" | "--to"
                 | "--semester" | "--course" | "--lesson" | "--type" | "--limit" | "--offset"
-                | "--start" | "--end" | "--max-chars" | "--at" => inline
+                | "--start" | "--end" | "--max-chars" | "--at" | "--timeout" => inline
                     .or_else(|| iter.next().filter(|v| !v.starts_with('-')))
                     .filter(|v| !v.trim().is_empty())
                     .ok_or_else(|| InvalidArgument(format!("{key} 缺少有效值")))?,
@@ -144,16 +159,59 @@ impl<'a> Args<'a> {
         }
     }
     // Check unused options before touching the workspace.
-    fn open(mut self) -> Result<Reader> {
+    fn data_dir(&mut self) -> Result<Option<&'a Path>> {
         let path = self.take("--data-dir").map(Path::new);
         if let Some(key) = self.options.keys().next() {
             return Err(InvalidArgument(format!("此命令不支持 {key}")));
         }
-        Reader::open(path)
+        Ok(path)
+    }
+    fn open(mut self) -> Result<Reader> {
+        Reader::open(self.data_dir()?)
     }
 }
 
-fn execute(args: &[String], json_mode: bool) -> Result<()> {
+enum CliError {
+    Reader(ReaderError),
+    Bridge(BridgeError),
+}
+impl From<ReaderError> for CliError {
+    fn from(err: ReaderError) -> Self {
+        Self::Reader(err)
+    }
+}
+impl From<BridgeError> for CliError {
+    fn from(err: BridgeError) -> Self {
+        Self::Bridge(err)
+    }
+}
+type CliResult<T> = std::result::Result<T, CliError>;
+
+fn sync(mut args: Args<'_>) -> CliResult<SyncOutcome> {
+    let wait = args.take("--no-wait").is_none();
+    let timeout = args.number::<u64>("--timeout")?.unwrap_or(90);
+    if !(1..=600).contains(&timeout) {
+        return Err(InvalidArgument("--timeout 需要 1..=600 秒".into()).into());
+    }
+    let materials = args.words.get(1) == Some(&"course") && args.take("--materials").is_some();
+    let dir = args.data_dir()?;
+    let connect = || BridgeClient::connect(dir);
+    Ok(match args.words.as_slice() {
+        ["sync", "courses"] => connect()?.sync_courses(wait, timeout)?,
+        ["sync", "timetable"] => connect()?.sync_timetable(wait, timeout)?,
+        ["sync", "course", query] if !query.trim().is_empty() => {
+            let id = Reader::open(dir)?.resolve_course(query)?;
+            connect()?.sync_course(&id, materials, wait, timeout)?
+        }
+        ["sync", "lesson", id] if !id.trim().is_empty() => {
+            Reader::open(dir)?.lesson_brief(id)?;
+            connect()?.sync_lesson(id, wait, timeout)?
+        }
+        _ => return Err(InvalidArgument("请查看 sync --help".into()).into()),
+    })
+}
+
+fn execute(args: &[String], json_mode: bool) -> CliResult<()> {
     let mut a = Args::parse(args)?;
     a.take("--json");
     if a.take("--version").is_some() || a.take("-V").is_some() {
@@ -161,11 +219,25 @@ fn execute(args: &[String], json_mode: bool) -> Result<()> {
         return Ok(());
     }
     if a.take("--help").is_some() || a.take("-h").is_some() {
-        return help(a.words.first().copied());
+        return Ok(help(a.words.first().copied())?);
     }
     let Some(&cmd) = a.words.first() else {
-        return Err(InvalidArgument("缺少命令，请查看 --help".into()));
+        return Err(InvalidArgument("缺少命令，请查看 --help".into()).into());
     };
+    let result = if cmd == "sync" {
+        json!(sync(a)?)
+    } else {
+        query(cmd, a)?
+    };
+    if json_mode {
+        println!("{result}");
+    } else {
+        display::print(cmd, &result);
+    }
+    Ok(())
+}
+
+fn query(cmd: &str, mut a: Args<'_>) -> Result<serde_json::Value> {
     let needs_arg = matches!(
         cmd,
         "digest" | "lessons" | "search" | "brief" | "transcript" | "ppt"
@@ -250,12 +322,7 @@ fn execute(args: &[String], json_mode: bool) -> Result<()> {
         }
         _ => return Err(InvalidArgument(format!("未知命令 {cmd}"))),
     };
-    if json_mode {
-        println!("{result}");
-    } else {
-        display::print(cmd, &result);
-    }
-    Ok(())
+    Ok(result)
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -266,24 +333,40 @@ pub fn run(args: &[String]) -> i32 {
     let Err(err) = execute(args, json_mode) else {
         return 0;
     };
-    let (exit, code) = match err {
-        InvalidArgument(_) => (2, "invalid_argument"),
-        ReaderError::AmbiguousCourse { .. } => (2, "ambiguous_course"),
-        ReaderError::Workspace(_) => (3, "workspace"),
-        ReaderError::Store(StoreError::NotFound) => (3, "database_not_found"),
-        ReaderError::Store(StoreError::NotInitialized) => (3, "database_not_initialized"),
-        ReaderError::NoActiveAccount => (4, "no_active_account"),
-        ReaderError::CourseNotFound(_) => (5, "course_not_found"),
-        ReaderError::LessonNotFound(_) => (5, "lesson_not_found"),
-        _ => (1, "runtime_error"),
+    let (exit, code, message) = match err {
+        CliError::Bridge(err) => {
+            let (exit, code) = match err {
+                BridgeError::AppNotRunning(_) => (6, "app_not_running"),
+                BridgeError::LoginRequired(_) => (4, "login_required"),
+                BridgeError::AuthRejected(_) => (6, "auth_rejected"),
+                BridgeError::Timeout { .. } => (7, "sync_timeout"),
+                BridgeError::Workspace(_) => (3, "workspace"),
+                _ => (1, "bridge_error"),
+            };
+            (exit, code, err.to_string())
+        }
+        CliError::Reader(err) => {
+            let (exit, code) = match err {
+                InvalidArgument(_) => (2, "invalid_argument"),
+                ReaderError::AmbiguousCourse { .. } => (2, "ambiguous_course"),
+                ReaderError::Workspace(_) => (3, "workspace"),
+                ReaderError::Store(StoreError::NotFound) => (3, "database_not_found"),
+                ReaderError::Store(StoreError::NotInitialized) => (3, "database_not_initialized"),
+                ReaderError::NoActiveAccount => (4, "no_active_account"),
+                ReaderError::CourseNotFound(_) => (5, "course_not_found"),
+                ReaderError::LessonNotFound(_) => (5, "lesson_not_found"),
+                _ => (1, "runtime_error"),
+            };
+            (exit, code, err.to_string())
+        }
     };
     if json_mode {
         eprintln!(
             "{}",
-            json!({"ok":false,"error":{"code":code,"message":err.to_string()}})
+            json!({"ok":false,"error":{"code":code,"message":message}})
         );
     } else {
-        eprintln!("{err}");
+        eprintln!("{message}");
     }
     exit
 }

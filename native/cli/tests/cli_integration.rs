@@ -398,3 +398,146 @@ fn compact_deadlines_and_full_context() {
     assert_eq!(full["total_clues"], 1);
     assert!(full["clues"][0]["context_before"].is_string());
 }
+
+fn mock_bridge(dir: &Dir, steps: Vec<(&'static str, u16, Value)>) -> std::thread::JoinHandle<()> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(
+        dir.0.join("runtime-bridge.json"),
+        json!({"port": listener.local_addr().unwrap().port(), "token":"SECRET"}).to_string(),
+    )
+    .unwrap();
+    std::thread::spawn(move || {
+        for (request, code, response) in steps {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut headers = reader.by_ref().lines().map(Result::unwrap);
+            assert_eq!(headers.next().unwrap(), format!("{request} HTTP/1.1"));
+            let headers: Vec<_> = headers.take_while(|line| !line.is_empty()).collect();
+            assert!(headers.iter().any(|h| h == "X-Buaa-Desktop: SECRET"));
+            if request.ends_with("/batch-fetch") {
+                const EXPECTED: &[u8] = br#"{"scope":"all"}"#;
+                let mut body = [0; EXPECTED.len()];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(&body, EXPECTED);
+            }
+            let body = response.to_string();
+            write!(
+                socket,
+                "HTTP/1.1 {code} Mock\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    })
+}
+
+#[test]
+fn sync_course_resolves_keyword_and_waits_for_both_jobs() {
+    let dir = Dir::new();
+    dir.seed()
+        .put(
+            "owner_a",
+            Kind::Course,
+            "c",
+            &json!({"id":"c","name":"线性代数基础"}),
+        )
+        .unwrap();
+    let server = mock_bridge(
+        &dir,
+        vec![
+            (
+                "POST /api/courses/c/sync",
+                200,
+                json!({"id":"a","status":"queued"}),
+            ),
+            (
+                "GET /api/jobs",
+                200,
+                json!({"jobs":[{"id":"a","status":"completed"}]}),
+            ),
+            (
+                "POST /api/courses/c/batch-fetch",
+                200,
+                json!({"id":"b","status":"running"}),
+            ),
+            (
+                "GET /api/jobs",
+                200,
+                json!({"jobs":[{"id":"b","status":"completed"}]}),
+            ),
+        ],
+    );
+    let result = dir.json(&["sync", "course", "线性代数", "--materials"], 0);
+    assert_eq!(result["status"], "completed");
+    assert_eq!(result["target"], "c");
+    assert_eq!(result["waited"], true);
+    assert_eq!(result["jobs"][0]["id"], "a");
+    assert_eq!(result["jobs"][1]["id"], "b");
+    assert_eq!(result["job_id"], "b");
+    server.join().unwrap();
+}
+
+#[test]
+fn sync_lesson_no_wait_and_failed_timetable_return_outcomes() {
+    let dir = Dir::new();
+    dir.seed();
+    let server = mock_bridge(
+        &dir,
+        vec![
+            (
+                "POST /api/lessons/l/materials",
+                200,
+                json!({"id":"j","status":"queued"}),
+            ),
+            (
+                "POST /api/timetable/sync",
+                200,
+                json!({"id":"t","status":"failed","message":"同步失败"}),
+            ),
+        ],
+    );
+    let result = dir.json(&["sync", "lesson", "l", "--no-wait"], 0);
+    assert_eq!(result["waited"], false);
+    assert_eq!(result["job_id"], "j");
+    let failed = dir.json(&["sync", "timetable", "--timeout", "600"], 0);
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["job_id"], "t");
+    assert_eq!(failed["message"], "同步失败");
+    server.join().unwrap();
+}
+
+#[test]
+fn sync_help_validation_and_bridge_errors() {
+    let dir = Dir::new();
+    let help = dir.run(&["sync", "--help"], 0);
+    for usage in [
+        "courses",
+        "timetable",
+        "course <COURSE> [--materials]",
+        "lesson <LESSON_ID>",
+        "--timeout",
+        "--no-wait",
+    ] {
+        assert!(help.contains(usage));
+    }
+    for invalid in ["0", "601", "abc"] {
+        dir.json(&["sync", "courses", "--timeout", invalid], 2);
+    }
+    dir.json(&["sync", "courses", "--materials"], 2);
+    dir.seed();
+    dir.json(&["sync", "lesson", "unknown"], 5);
+    assert_eq!(
+        dir.json(&["sync", "courses"], 6)["error"]["code"],
+        "app_not_running"
+    );
+    for (status, exit, code) in [
+        (401, 4, "login_required"),
+        (403, 6, "auth_rejected"),
+        (500, 1, "bridge_error"),
+    ] {
+        let server = mock_bridge(&dir, vec![("POST /api/sync", status, json!({}))]);
+        assert_eq!(dir.json(&["sync", "courses"], exit)["error"]["code"], code);
+        server.join().unwrap();
+    }
+}

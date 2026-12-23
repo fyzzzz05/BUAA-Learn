@@ -50,18 +50,37 @@ buaa-learn-cli library --course 线性代数
 - 字幕和课件时间以秒计。字幕每次最多 60 段，字符预算默认 8000，范围 200–32000。若 `truncated` 为真，用 `next_start` 更新 `--start`。没有下一段时可增大预算重查。`--previous` 会同时返回前一页。
 - `materials_ready: false` 表示材料未就绪，查看 `missing_reason` 并在 App 同步。作业结果里的 `clues` 仍需核实。
 
+## 委托桌面端同步
+
+保持 BUAA Learn App 运行并登录，CLI 通过本机回环连接提交任务。桌面端负责拉取数据并更新主库。
+
+```text
+buaa-learn-cli sync courses [--no-wait] [--timeout <SEC>] [--json]
+buaa-learn-cli sync timetable [--no-wait] [--timeout <SEC>] [--json]
+buaa-learn-cli sync course <COURSE> [--materials] [--no-wait] [--timeout <SEC>] [--json]
+buaa-learn-cli sync lesson <LESSON_ID> [--no-wait] [--timeout <SEC>] [--json]
+```
+
+前两条分别更新课程列表和课表。`course` 接受当前账号的课程 ID 或唯一匹配的课程名关键词，默认同步课次目录。加 `--materials` 后，目录同步成功才会批量拉取材料。只需一讲时用 `lesson`，传入本地已有的课次 ID。
+
+默认等待任务结束，等待时间默认 90 秒，可设为 1 至 600 秒。两阶段共用等待时间。`--no-wait` 在提交后返回（`waited: false`），与 `--materials` 合用时仍会先等目录同步完成。
+
+拿到任务结果时退出码为 0，`--json` 将完整结果写入 stdout。检查 `status`，只有 `completed` 表示完成，此时可重新查询。`queued` 和 `running` 表示尚未结束。`failed` 表示任务失败，查看 `job_id` 和 `message`。结果还包含 `action`、`target`、`elapsed_ms` 和按阶段排列的 `jobs`。
+
 ## 脚本调用
 
-查询默认输出中文文本。加 `--json` 后，成功时 stdout 只有一个 JSON 对象或数组。失败时 stdout 为空，stderr 输出单个错误对象，例如 `{"ok":false,"error":{"code":"no_active_account","message":"没有当前账号"}}`。
+查询默认输出中文文本。加 `--json` 后，成功时 stdout 只有一个 JSON 对象或数组。非零退出时 stdout 为空，stderr 输出单个错误对象，例如 `{"ok":false,"error":{"code":"no_active_account","message":"没有当前账号"}}`。
 
 | 退出码 | 含义 |
 | --- | --- |
-| 0 | 成功，包括空结果和材料未同步 |
-| 1 | 其他运行时错误 |
+| 0 | 取得查询或任务结果，包括空结果、材料未同步和任务状态 `failed` |
+| 1 | 其他运行时错误，包括 `bridge_error` |
 | 2 | 命令、选项或参数无效，或课程名有歧义（`ambiguous_course`） |
 | 3 | 无法确定目录、数据库缺失或尚未初始化 |
-| 4 | 没有当前登录账号 |
+| 4 | 没有当前登录账号，或需在 App 重新登录（`login_required`） |
 | 5 | 找不到课程或课次 |
+| 6 | 请打开 App（`app_not_running`）或检查桌面端会话（`auth_rejected`） |
+| 7 | 等待同步超时（`sync_timeout`），桌面端任务可能仍在运行 |
 
 ## 安装 Agent Skill
 
@@ -115,3 +134,14 @@ ln -s "$PWD/skills/buaa-learn" ~/.agents/skills/buaa-learn
 | `get_ppt_at` | 定位指定时刻的课件页，可同时取前一页 |
 | `get_deadlines` | 查询已确认作业和待核实线索 |
 | `list_library_files` | 查找已导出的本地文件 |
+
+## 4 个 MCP 同步工具
+
+以下工具会委托运行中的桌面端更新数据。完成后重新调用只读工具获取最新内容。
+
+| 工具 | 用途 |
+| --- | --- |
+| `sync_courses` | 更新课程列表 |
+| `sync_timetable` | 更新课表 |
+| `sync_course` | 更新指定课程目录，可同时拉取材料 |
+| `sync_lesson` | 拉取指定课次材料 |

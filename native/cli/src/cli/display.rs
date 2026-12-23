@@ -89,6 +89,27 @@ pub(super) fn print(cmd: &str, v: &Value) {
         println!("当前第 {week} 教学周");
     }
     match cmd {
+        "sync" => {
+            println!(
+                "同步动作：{}  目标：{}  状态：{}",
+                s(&v["action"]),
+                v["target"].as_str().unwrap_or("全部"),
+                s(&v["status"])
+            );
+            println!(
+                "任务 ID：{}  耗时：{} ms  消息：{}",
+                s(&v["job_id"]),
+                v["elapsed_ms"],
+                s(&v["message"])
+            );
+            for (index, job) in rows(&v["jobs"]).iter().enumerate() {
+                println!(
+                    "阶段 {}：{}",
+                    index + 1,
+                    line(job, &["id", "status", "message"])
+                );
+            }
+        }
         "status" => {
             println!(
                 "{}（{}）  {} 门课程  已同步 {}/{} 课次",
