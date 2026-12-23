@@ -1,3 +1,4 @@
+use crate::bridge_client::{BridgeClient, BridgeError};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use buaa_core::{
     daily,
@@ -15,11 +16,18 @@ pub(super) fn catalog() -> Vec<Value> {
     let date = json!({"type":"string","format":"date"});
     let flag = json!({"type":"boolean","default":false});
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        let sync = name.starts_with("sync_");
         json!({
             "name":name,"description":description,
             "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
-            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+            "annotations":{"readOnlyHint":!sync,"destructiveHint":false,"idempotentHint":true,"openWorldHint":sync}
         })
+    };
+    let sync_tool = |name, description, mut properties: Value, required: &[&str]| {
+        properties["wait"] = json!({"type":"boolean","default":true});
+        properties["timeout_secs"] =
+            json!({"type":"integer","minimum":1,"maximum":600,"default":90});
+        tool(name, description, properties, required)
     };
     vec![
         tool(
@@ -109,6 +117,10 @@ pub(super) fn catalog() -> Vec<Value> {
             json!({"course_id":course}),
             &[],
         ),
+        sync_tool("sync_courses","通过运行中的 BUAA Learn 桌面端同步当前学期课程列表与近期课表",json!({}),&[]),
+        sync_tool("sync_timetable","通过运行中的 BUAA Learn 桌面端同步整学期完整课表",json!({}),&[]),
+        sync_tool("sync_course","通过运行中的 BUAA Learn 桌面端同步指定课程课次目录（course_id 支持精确 ID 或课程名关键词），可选连带批量拉取缺失课堂材料",json!({"course_id":course,"include_materials":flag}),&["course_id"]),
+        sync_tool("sync_lesson","通过运行中的 BUAA Learn 桌面端拉取指定课次的字幕、课件与智学摘要",json!({"lesson_id":string}),&["lesson_id"]),
     ]
 }
 
@@ -154,7 +166,18 @@ pub(super) fn call(tool: &Value, args: Value, dir: Option<&Path>) -> Value {
             content.extend(images);
             json!({"content":content,"isError":false,"structuredContent":data})
         }
-        Err(e) => {
+        Err(ToolError::Bridge(e)) => {
+            let code = match e {
+                BridgeError::AppNotRunning(_) => "APP_NOT_RUNNING",
+                BridgeError::LoginRequired(_) => "LOGIN_REQUIRED",
+                BridgeError::AuthRejected(_) => "AUTH_REJECTED",
+                BridgeError::Timeout { .. } => "SYNC_TIMEOUT",
+                BridgeError::Workspace(_) => "WORKSPACE_ERROR",
+                BridgeError::RequestFailed { .. } | BridgeError::Protocol(_) => "BRIDGE_ERROR",
+            };
+            json!({"isError":true,"content":[{"type":"text","text":format!("{code}: {e}")}]})
+        }
+        Err(ToolError::Reader(e)) => {
             let code = match e {
                 ReaderError::NoActiveAccount => "NO_ACTIVE_ACCOUNT",
                 ReaderError::CourseNotFound(_) => "COURSE_NOT_FOUND",
@@ -177,8 +200,51 @@ pub(super) fn call(tool: &Value, args: Value, dir: Option<&Path>) -> Value {
     }
 }
 
-fn execute(tool: &Value, a: Value, dir: Option<&Path>) -> Result<(Value, Vec<Value>), ReaderError> {
+enum ToolError {
+    Reader(ReaderError),
+    Bridge(BridgeError),
+}
+
+impl From<ReaderError> for ToolError {
+    fn from(error: ReaderError) -> Self {
+        Self::Reader(error)
+    }
+}
+
+impl From<BridgeError> for ToolError {
+    fn from(error: BridgeError) -> Self {
+        Self::Bridge(error)
+    }
+}
+
+fn execute(tool: &Value, a: Value, dir: Option<&Path>) -> Result<(Value, Vec<Value>), ToolError> {
     validate(&tool["inputSchema"], &a)?;
+    let name = tool["name"].as_str().unwrap();
+    let wait = a["wait"].as_bool().unwrap_or(true);
+    let timeout = a["timeout_secs"].as_u64().unwrap_or(90);
+    let outcome = match name {
+        "sync_courses" => BridgeClient::connect(dir)?.sync_courses(wait, timeout)?,
+        "sync_timetable" => BridgeClient::connect(dir)?.sync_timetable(wait, timeout)?,
+        "sync_course" => {
+            let id = Reader::open(dir)?.resolve_course(a["course_id"].as_str().unwrap())?;
+            BridgeClient::connect(dir)?.sync_course(
+                &id,
+                a["include_materials"] == true,
+                wait,
+                timeout,
+            )?
+        }
+        "sync_lesson" => {
+            let id = a["lesson_id"].as_str().unwrap();
+            Reader::open(dir)?.lesson_brief(id)?;
+            BridgeClient::connect(dir)?.sync_lesson(id, wait, timeout)?
+        }
+        _ => return read_tool(name, a, dir).map_err(ToolError::Reader),
+    };
+    Ok((json!(outcome), vec![]))
+}
+
+fn read_tool(name: &str, a: Value, dir: Option<&Path>) -> Result<(Value, Vec<Value>), ReaderError> {
     let now = match a["now"].as_str() {
         Some(s) => DateTime::parse_from_rfc3339(s)
             .map_err(|_| ReaderError::InvalidArgument("now 必须是 RFC3339 时间".into()))?,
@@ -188,7 +254,7 @@ fn execute(tool: &Value, a: Value, dir: Option<&Path>) -> Result<(Value, Vec<Val
     let mut images = vec![];
     let course = a["course_id"].as_str();
     let lesson = a["lesson_id"].as_str().unwrap_or_default();
-    let data = match tool["name"].as_str().unwrap() {
+    let data = match name {
         "get_status" => json!(reader.status()?),
         "get_today" => reader.today(now)?,
         "get_timetable" => {

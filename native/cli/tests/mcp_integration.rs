@@ -188,7 +188,7 @@ fn handshake_notifications_and_catalog() {
     assert_eq!(client.rpc("ping", json!({}))["result"], json!({}));
     let list = client.rpc("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 16);
     for (name, required) in [
         ("get_status", json!([])),
         ("get_today", json!([])),
@@ -202,11 +202,16 @@ fn handshake_notifications_and_catalog() {
         ("get_ppt_at", json!(["lesson_id", "seconds"])),
         ("get_deadlines", json!([])),
         ("list_library_files", json!([])),
+        ("sync_courses", json!([])),
+        ("sync_timetable", json!([])),
+        ("sync_course", json!(["course_id"])),
+        ("sync_lesson", json!(["lesson_id"])),
     ] {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        let sync = name.starts_with("sync_");
         assert_eq!(
             tool["annotations"],
-            json!({"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false})
+            json!({"readOnlyHint":!sync,"destructiveHint":false,"idempotentHint":true,"openWorldHint":sync})
         );
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], "object");
@@ -465,4 +470,94 @@ fn deadlines_limit_compact_clues_and_allow_full_context() {
         assert!(compact["clues"][0].get(field).is_none());
         assert!(full["clues"][0].get(field).is_some(), "{full}");
     }
+}
+
+#[test]
+fn sync_tools_delegate_to_desktop() {
+    use std::{io::Read, net::TcpListener, thread};
+
+    let mut c = Client::start();
+    let bridge = c.dir.join("runtime-bridge.json");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(
+        &bridge,
+        json!({"port":listener.local_addr().unwrap().port(),"token":"SECRET"}).to_string(),
+    )
+    .unwrap();
+    let server = thread::spawn(move || {
+        for (request, status, response) in [
+            ("POST /api/timetable/sync", "401 Unauthorized", json!({})),
+            (
+                "POST /api/courses/c/sync",
+                "200 OK",
+                json!({"id":"directory","status":"queued"}),
+            ),
+            (
+                "GET /api/jobs",
+                "200 OK",
+                json!({"jobs":[{"id":"directory","status":"completed"}]}),
+            ),
+            (
+                "POST /api/courses/c/batch-fetch",
+                "200 OK",
+                json!({"id":"batch","status":"completed"}),
+            ),
+            (
+                "POST /api/lessons/l/materials",
+                "200 OK",
+                json!({"id":"lesson","status":"queued"}),
+            ),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let headers: Vec<_> = reader
+                .by_ref()
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|line| !line.is_empty())
+                .collect();
+            assert_eq!(headers[0], format!("{request} HTTP/1.1"));
+            assert!(headers.iter().any(|line| line == "X-Buaa-Desktop: SECRET"));
+            if request.ends_with("/batch-fetch") {
+                let body = br#"{"scope":"all"}"#;
+                let mut bytes = vec![0; body.len()];
+                reader.read_exact(&mut bytes).unwrap();
+                assert_eq!(&bytes, body);
+            }
+            let body = response.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    c.failure("sync_timetable", json!({}), "LOGIN_REQUIRED");
+    drop(c.seed());
+    let course = c.data(
+        "sync_course",
+        json!({"course_id":"数","include_materials":true}),
+    );
+    assert_eq!(course["status"], "completed");
+    assert_eq!(course["job_id"], "batch");
+    assert_eq!(course["waited"], true);
+    let lesson = c.data("sync_lesson", json!({"lesson_id":"l","wait":false}));
+    assert_eq!(lesson["waited"], false);
+    assert_eq!(lesson["job_id"], "lesson");
+    server.join().unwrap();
+    fs::remove_file(bridge).unwrap();
+    c.failure("sync_courses", json!({}), "APP_NOT_RUNNING");
+    for timeout in [0, 601] {
+        c.failure(
+            "sync_courses",
+            json!({"timeout_secs":timeout}),
+            "INVALID_ARGUMENT",
+        );
+    }
+    c.failure(
+        "sync_lesson",
+        json!({"lesson_id":"missing"}),
+        "LESSON_NOT_FOUND",
+    );
 }
