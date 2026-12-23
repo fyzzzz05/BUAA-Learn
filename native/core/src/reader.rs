@@ -9,13 +9,14 @@ use crate::{
     store::{RecordKind as Kind, Store, StoreError},
     workspace::{self, DataPaths, WorkspaceError},
 };
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::{DateTime, Datelike, Days, FixedOffset, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -28,6 +29,11 @@ pub enum ReaderError {
     NoActiveAccount,
     #[error("课程不存在：{0}")]
     CourseNotFound(String),
+    #[error("课程名称「{query}」匹配到多门课程，请使用具体课程 ID：{}", .candidates.join("、"))]
+    AmbiguousCourse {
+        query: String,
+        candidates: Vec<String>,
+    },
     #[error("课次不存在：{0}")]
     LessonNotFound(String),
     #[error("参数错误：{0}")]
@@ -47,6 +53,8 @@ pub struct StatusSummary {
     pub owner: String,
     pub display_name: String,
     pub semester: Value,
+    pub semester_start: Option<String>,
+    pub current_week: Option<i64>,
     pub data_dir: String,
     pub courses_count: usize,
     pub lessons_count: usize,
@@ -59,6 +67,9 @@ pub struct TimetableResponse {
     pub semester: Value,
     pub start: Option<String>,
     pub weeks: Option<i64>,
+    pub current_week: Option<i64>,
+    pub filtered_by: String,
+    pub total_rows: usize,
     pub complete: bool,
     pub synced_at: Option<String>,
     pub rows: Vec<Value>,
@@ -111,6 +122,29 @@ pub struct LessonBrief {
     pub platform_chapters: Vec<Value>,
     pub analysis_summary: Value,
     pub analysis_sections: Vec<Value>,
+    pub slide_count: usize,
+    pub slide_timestamps: Vec<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CourseDigest {
+    pub course: CourseSummary,
+    pub synced_lessons_count: usize,
+    pub unfetched_lessons_count: usize,
+    pub lessons: Vec<CourseDigestLesson>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CourseDigestLesson {
+    pub id: String,
+    pub title: String,
+    pub date: String,
+    pub duration: Option<u64>,
+    pub has_recording: bool,
+    pub materials_ready: bool,
+    pub slide_count: usize,
+    pub keywords: Vec<String>,
+    pub digest: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -136,10 +170,24 @@ pub struct PptPage {
     pub cached_path: Option<String>,
 }
 
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct DeadlinesFilter {
+    pub course: Option<String>,
+    #[serde(default)]
+    pub include_done: bool,
+    pub kind: Option<String>,
+    pub days: Option<i64>,
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub compact: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct DeadlinesResponse {
     pub tasks: Vec<Value>,
     pub clues: Vec<Value>,
+    pub total_clues: usize,
+    pub truncated: bool,
     pub unfetched_lessons_count: usize,
 }
 
@@ -174,6 +222,68 @@ fn validate_dates(from: Option<&str>, to: Option<&str>) -> Result<(), ReaderErro
         return Err(invalid("开始日期晚于结束日期"));
     }
     Ok(())
+}
+
+fn now_shanghai() -> daily::InstantLocal {
+    let dur = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let utc = DateTime::from_timestamp(dur.as_secs() as i64, dur.subsec_nanos())
+        .unwrap_or_else(|| DateTime::from_timestamp(0, 0).unwrap());
+    utc.with_timezone(&FixedOffset::east_opt(28800).unwrap())
+}
+
+fn week_for_date(start: Option<&str>, weeks: Option<i64>, day: NaiveDate) -> Option<i64> {
+    let first = date(start?).ok()?;
+    let monday =
+        first.checked_sub_days(Days::new(first.weekday().num_days_from_monday().into()))?;
+    let w = (day - monday).num_days().div_euclid(7) + 1;
+    if w < 1 {
+        return None;
+    }
+    if let Some(max_w) = weeks {
+        if w > max_w {
+            return None;
+        }
+    }
+    Some(w)
+}
+
+fn slide_timestamps(material: &Value) -> (usize, Vec<f64>) {
+    let mut times: Vec<f64> = rows(&material["slides"])
+        .iter()
+        .filter_map(|v| {
+            let url = v["url"].as_str()?;
+            let start = v["start"].as_f64()?;
+            (start >= 0.
+                && !url.is_empty()
+                && (url.starts_with("https://") || url.starts_with("http://")))
+            .then_some(start)
+        })
+        .collect();
+    times.sort_by(|a, b| a.total_cmp(b));
+    times.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    let total = times.len();
+    times.truncate(120);
+    (total, times)
+}
+
+fn compact_clue(item: &Value) -> Value {
+    json!({
+        "id": item["id"],
+        "kind": item["kind"],
+        "kind_label": item["kind_label"],
+        "course_id": item["course_id"],
+        "course_name": item["course_name"],
+        "lesson_id": item["lesson_id"],
+        "lesson_title": item["lesson_title"],
+        "lesson_date": item["lesson_date"],
+        "start": item["start"],
+        "end": item["end"],
+        "due_hint": item["due_hint"],
+        "quote": item["quote"],
+        "status": item["status"],
+    })
 }
 
 fn missing(ready: bool, kind: &str) -> Option<String> {
@@ -213,13 +323,55 @@ impl Reader {
         Ok(self.store.get(&self.owner, kind, id)?.unwrap_or_default())
     }
 
-    fn check_course(&self, id: Option<&str>) -> Result<(), ReaderError> {
-        if let Some(id) = id {
-            if self.record(Kind::Course, id)?.is_null() {
-                return Err(ReaderError::CourseNotFound(id.into()));
+    /// Resolve either an exact `course_id` or an unambiguous course name substring.
+    pub fn resolve_course(&self, query: &str) -> Result<String, ReaderError> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Err(invalid("课程标识不能为空"));
+        }
+        if !self.record(Kind::Course, trimmed)?.is_null() {
+            return Ok(trimmed.to_owned());
+        }
+        let needle = trimmed.to_lowercase();
+        let courses = self.store.list(&self.owner, Kind::Course)?;
+        let exact: Vec<_> = courses
+            .iter()
+            .filter(|c| s(&c["name"]).trim().to_lowercase() == needle)
+            .collect();
+        if exact.len() == 1 {
+            return Ok(s(&exact[0]["id"]).to_owned());
+        }
+        let partial: Vec<_> = if !exact.is_empty() {
+            exact
+        } else {
+            courses
+                .iter()
+                .filter(|c| s(&c["name"]).to_lowercase().contains(&needle))
+                .collect()
+        };
+        match partial.len() {
+            0 => Err(ReaderError::CourseNotFound(trimmed.to_owned())),
+            1 => Ok(s(&partial[0]["id"]).to_owned()),
+            _ => {
+                let mut candidates: Vec<String> = partial
+                    .iter()
+                    .map(|c| format!("{} ({})", s(&c["name"]), s(&c["id"])))
+                    .collect();
+                candidates.sort();
+                Err(ReaderError::AmbiguousCourse {
+                    query: trimmed.to_owned(),
+                    candidates,
+                })
             }
         }
-        Ok(())
+    }
+
+    fn resolve_optional_course(&self, query: Option<&str>) -> Result<Option<String>, ReaderError> {
+        query
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|q| self.resolve_course(q))
+            .transpose()
     }
 
     fn lesson(&self, id: &str) -> Result<Value, ReaderError> {
@@ -250,11 +402,27 @@ impl Reader {
     }
 
     pub fn status(&self) -> Result<StatusSummary, ReaderError> {
+        self.status_at(now_shanghai())
+    }
+
+    pub fn status_at(&self, now: daily::InstantLocal) -> Result<StatusSummary, ReaderError> {
         let semester = self.record(Kind::Meta, "semester")?;
+        let schedule = self.record(Kind::Meta, "schedule")?;
+        let table = catalogue::with_teaching_calendar(
+            catalogue::timetable(&self.store, &self.owner, &semester, &schedule)?,
+            &semester,
+        );
+        let semester_start = table["start"].as_str().map(str::to_owned);
+        let weeks = table["weeks"].as_i64();
+        let current_week = week_for_date(
+            semester_start.as_deref(),
+            weeks,
+            daily::local(now).date_naive(),
+        );
         let courses = self.store.list(&self.owner, Kind::Course)?;
         let lessons = self.store.list(&self.owner, Kind::Lesson)?;
         let schedules = [
-            self.record(Kind::Meta, "schedule")?,
+            schedule,
             self.record(Kind::Meta, "semester_schedule")?,
             self.record(Kind::Meta, "automation_schedule")?,
         ];
@@ -275,6 +443,8 @@ impl Reader {
             owner: self.owner.clone(),
             display_name: self.display_name.clone(),
             semester,
+            semester_start,
+            current_week,
             data_dir: self.data_dir.display().to_string(),
             courses_count: courses.len(),
             lessons_count: lessons.len(),
@@ -284,17 +454,22 @@ impl Reader {
     }
 
     pub fn today(&self, now: daily::InstantLocal) -> Result<Value, ReaderError> {
-        let classes = self.timetable(None, None, None)?.rows;
+        let tt = self.timetable_filtered(None, None, None, true, now)?;
         let DeadlinesResponse { tasks, clues, .. } = self.deadlines(None, false)?;
-        Ok(daily::today(
+        let mut out = daily::today(
             daily::Dashboard {
-                classes,
+                classes: tt.rows,
                 tasks,
                 clues,
                 ..Default::default()
             },
             now,
-        ))
+        );
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("current_week".into(), json!(tt.current_week));
+            obj.insert("semester_start".into(), json!(tt.start));
+        }
+        Ok(out)
     }
 
     pub fn timetable(
@@ -302,6 +477,17 @@ impl Reader {
         week: Option<i64>,
         from: Option<&str>,
         to: Option<&str>,
+    ) -> Result<TimetableResponse, ReaderError> {
+        self.timetable_filtered(week, from, to, true, now_shanghai())
+    }
+
+    pub fn timetable_filtered(
+        &self,
+        week: Option<i64>,
+        from: Option<&str>,
+        to: Option<&str>,
+        all: bool,
+        now: daily::InstantLocal,
     ) -> Result<TimetableResponse, ReaderError> {
         validate_dates(from, to)?;
         let semester = self.record(Kind::Meta, "semester")?;
@@ -312,11 +498,14 @@ impl Reader {
         );
         let start = table["start"].as_str().map(str::to_owned);
         let weeks = table["weeks"].as_i64();
+        let today = daily::local(now).date_naive();
+        let current_week = week_for_date(start.as_deref(), weeks, today);
         let mut rows = table["rows"]
             .as_array_mut()
             .map(std::mem::take)
             .unwrap_or_default();
-        if let Some(w) = week {
+        let total_rows = rows.len();
+        let filtered_by = if let Some(w) = week {
             if w < 1 || from.is_some() || to.is_some() {
                 return Err(invalid("教学周从 1 开始，不能与日期范围同时使用"));
             }
@@ -331,17 +520,52 @@ impl Reader {
             rows.retain(|r| {
                 date(s(&r["date"])).is_ok_and(|d| (d - monday).num_days().div_euclid(7) + 1 == w)
             });
+            format!("week:{w}")
         } else if from.is_some() || to.is_some() {
             rows.retain(|r| {
                 r["date"].as_str().is_some_and(|d| {
                     date(d).is_ok() && from.is_none_or(|a| d >= a) && to.is_none_or(|b| d <= b)
                 })
             });
-        }
+            format!(
+                "range:{}..{}",
+                from.unwrap_or_default(),
+                to.unwrap_or_default()
+            )
+        } else if !all {
+            if let Some(w) = current_week {
+                let first = date(start.as_deref().unwrap())?;
+                let monday = first
+                    .checked_sub_days(Days::new(first.weekday().num_days_from_monday().into()))
+                    .ok_or_else(|| invalid("日期越界"))?;
+                rows.retain(|r| {
+                    date(s(&r["date"]))
+                        .is_ok_and(|d| (d - monday).num_days().div_euclid(7) + 1 == w)
+                });
+                format!("current_week:{w}")
+            } else {
+                let from_d = today.to_string();
+                let to_d = today
+                    .checked_add_days(Days::new(6))
+                    .unwrap_or(today)
+                    .to_string();
+                rows.retain(|r| {
+                    r["date"].as_str().is_some_and(|d| {
+                        date(d).is_ok() && d >= from_d.as_str() && d <= to_d.as_str()
+                    })
+                });
+                format!("next_7_days:{from_d}..{to_d}")
+            }
+        } else {
+            "all".into()
+        };
         Ok(TimetableResponse {
             semester,
             start,
             weeks,
+            current_week,
+            filtered_by,
+            total_rows,
             complete: table["complete"] == true,
             synced_at: table["synced_at"].as_str().map(str::to_owned),
             rows,
@@ -391,6 +615,7 @@ impl Reader {
             has_analysis: l["has_analysis"] == true,
             brief: s(&l["brief"]).into(),
         };
+        let (slide_count, slide_timestamps) = slide_timestamps(&m);
         Ok(LessonBrief {
             lesson,
             materials_ready,
@@ -399,18 +624,90 @@ impl Reader {
             platform_chapters: rows(&m["platform_chapters"]).to_vec(),
             analysis_summary: a["summary"].clone(),
             analysis_sections: rows(&a["sections"]).to_vec(),
+            slide_count,
+            slide_timestamps,
         })
     }
 
     pub fn list_lessons(&self, course_id: &str) -> Result<Vec<LessonSummary>, ReaderError> {
-        self.check_course(Some(course_id))?;
+        let cid = self.resolve_course(course_id)?;
         let mut lessons = self.store.list(&self.owner, Kind::Lesson)?;
-        lessons.retain(|l| l["course_id"] == course_id);
+        lessons.retain(|l| l["course_id"] == cid);
         lessons.sort_by(|a, b| s(&b["date"]).cmp(s(&a["date"])));
         lessons
             .into_iter()
             .map(|l| Ok(self.summary(l)?.lesson))
             .collect()
+    }
+
+    pub fn course_digest(&self, course_id: &str) -> Result<CourseDigest, ReaderError> {
+        let cid = self.resolve_course(course_id)?;
+        let course = self
+            .list_courses(None)?
+            .into_iter()
+            .find(|c| c.id == cid)
+            .ok_or_else(|| ReaderError::CourseNotFound(cid.clone()))?;
+        let mut lessons = self.store.list(&self.owner, Kind::Lesson)?;
+        lessons.retain(|l| l["course_id"] == cid);
+        lessons.sort_by(|a, b| {
+            s(&a["date"])
+                .cmp(s(&b["date"]))
+                .then(s(&a["id"]).cmp(s(&b["id"])))
+        });
+        let mut items = Vec::with_capacity(lessons.len());
+        let mut synced_lessons_count = 0;
+        for l in lessons {
+            let lid = s(&l["id"]);
+            let m = self.record(Kind::Material, lid)?;
+            let a = self.record(Kind::Analysis, lid)?;
+            let ready = !m.is_null() || !a.is_null();
+            if ready {
+                synced_lessons_count += 1;
+            }
+            let (slide_count, _) = slide_timestamps(&m);
+            let keywords: Vec<String> = rows(&m["platform_summary"]["keywords"])
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .take(4)
+                .map(str::to_owned)
+                .collect();
+            let digest = [
+                &m["platform_summary"],
+                &m["platform_chapters"],
+                &a["sections"],
+                &m["segments"][0]["text"],
+                &l["title"],
+            ]
+            .into_iter()
+            .map(search::prose)
+            .find(|text| !text.is_empty())
+            .unwrap_or_default()
+            .chars()
+            .take(300)
+            .collect();
+            items.push(CourseDigestLesson {
+                id: lid.into(),
+                title: s(&l["title"]).into(),
+                date: s(&l["date"]).into(),
+                duration: l["duration"]
+                    .as_u64()
+                    .or_else(|| l["duration_seconds"].as_u64()),
+                has_recording: l["has_recording"] == true,
+                materials_ready: !m.is_null(),
+                slide_count,
+                keywords,
+                digest,
+            });
+        }
+        let unfetched_lessons_count = items.len().saturating_sub(synced_lessons_count);
+        Ok(CourseDigest {
+            course,
+            synced_lessons_count,
+            unfetched_lessons_count,
+            lessons: items,
+        })
     }
 
     pub fn lesson_brief(&self, lesson_id: &str) -> Result<LessonBrief, ReaderError> {
@@ -421,9 +718,12 @@ impl Reader {
         let from = req.date_from.filter(|v| !v.is_empty());
         let to = req.date_to.filter(|v| !v.is_empty());
         validate_dates(from.as_deref(), to.as_deref())?;
+        let course_id = self
+            .resolve_optional_course(req.course_id.as_deref())?
+            .unwrap_or_default();
         let filter = search::Filter {
             query: req.query,
-            course_id: req.course_id.unwrap_or_default(),
+            course_id,
             material_type: req.material_type.unwrap_or_default(),
             date_from: from.unwrap_or_default(),
             date_to: to.unwrap_or_default(),
@@ -560,8 +860,44 @@ impl Reader {
         course_id: Option<&str>,
         include_done: bool,
     ) -> Result<DeadlinesResponse, ReaderError> {
-        self.check_course(course_id)?;
-        let matches = |v: &Value| course_id.is_none_or(|c| v["course_id"] == c);
+        self.deadlines_filtered(
+            DeadlinesFilter {
+                course: course_id.map(str::to_owned),
+                include_done,
+                ..Default::default()
+            },
+            now_shanghai(),
+        )
+    }
+
+    pub fn deadlines_filtered(
+        &self,
+        filter: DeadlinesFilter,
+        now: daily::InstantLocal,
+    ) -> Result<DeadlinesResponse, ReaderError> {
+        if let Some(days) = filter.days {
+            if days < 1 {
+                return Err(invalid("days 必须大于等于 1"));
+            }
+        }
+        if let Some(limit) = filter.limit {
+            if limit == 0 {
+                return Err(invalid("limit 必须大于等于 1"));
+            }
+        }
+        let cid_filter = self.resolve_optional_course(filter.course.as_deref())?;
+        let matches = |v: &Value| cid_filter.as_deref().is_none_or(|c| v["course_id"] == c);
+        let cutoff = filter.days.and_then(|d| {
+            daily::local(now)
+                .date_naive()
+                .checked_sub_days(Days::new(d as u64))
+                .map(|day| day.to_string())
+        });
+        let kind_filter = filter
+            .kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
         let mut tasks = self.store.list(&self.owner, Kind::Task)?;
         tasks.retain(|t| {
             matches(t)
@@ -576,7 +912,7 @@ impl Reader {
             .iter()
             .filter_map(|t| t["source_clue_id"].as_str().map(str::to_owned))
             .collect();
-        tasks.retain(|t| include_done || t["done"] != true);
+        tasks.retain(|t| filter.include_done || t["done"] != true);
         let states = self.record(Kind::Meta, "clue_states")?;
         let courses = self.store.list(&self.owner, Kind::Course)?;
         let mut clues = Vec::new();
@@ -594,6 +930,12 @@ impl Reader {
                 unfetched_lessons_count += 1;
                 continue;
             }
+            if let Some(since) = cutoff.as_deref() {
+                let day = s(&l["date"]).split(['T', ' ']).next().unwrap_or_default();
+                if !day.is_empty() && day < since {
+                    continue;
+                }
+            }
             let name = courses
                 .iter()
                 .find(|c| c["id"] == cid)
@@ -609,6 +951,11 @@ impl Reader {
                     continue;
                 }
                 let mut item = json!(clue);
+                if let Some(k) = kind_filter {
+                    if !s(&item["kind"]).eq_ignore_ascii_case(k) {
+                        continue;
+                    }
+                }
                 item["status"] = json!("pending");
                 item["course_id"] = json!(cid);
                 item["course_name"] = name.clone();
@@ -618,15 +965,39 @@ impl Reader {
                 clues.push(item);
             }
         }
+        clues.sort_by(|a, b| {
+            s(&b["lesson_date"])
+                .cmp(s(&a["lesson_date"]))
+                .then_with(|| {
+                    b["start"]
+                        .as_f64()
+                        .unwrap_or_default()
+                        .total_cmp(&a["start"].as_f64().unwrap_or_default())
+                })
+        });
+        let total_clues = clues.len();
+        let mut truncated = false;
+        if let Some(limit) = filter.limit {
+            if clues.len() > limit {
+                clues.truncate(limit);
+                truncated = true;
+            }
+        }
+        if filter.compact {
+            clues = clues.iter().map(compact_clue).collect();
+        }
         Ok(DeadlinesResponse {
             tasks,
             clues,
+            total_clues,
+            truncated,
             unfetched_lessons_count,
         })
     }
 
     pub fn library_files(&self, course_id: Option<&str>) -> Result<Vec<LibraryFile>, ReaderError> {
-        self.check_course(course_id)?;
+        let cid_filter = self.resolve_optional_course(course_id)?;
+        let course_id = cid_filter.as_deref();
         let mut result = Vec::new();
         for (kind, key, meta) in self.store.exported_files(&self.owner)? {
             let aid = s(&meta["artifact_id"]);
@@ -1147,5 +1518,120 @@ mod tests {
         assert_eq!(result["hits"].as_array().unwrap().len(), 1);
         assert_eq!(result["hits"][0]["lesson_id"], "l1");
         drop(writer);
+    }
+
+    #[test]
+    fn current_week_default_timetable_course_resolution_digest_and_compact_deadlines() {
+        let mut r = fixture();
+        put(
+            &mut r,
+            Kind::Course,
+            "c1",
+            json!({"id":"c1","name":"线性代数","semester":"2025-20262"}),
+        );
+        put(
+            &mut r,
+            Kind::Course,
+            "c2",
+            json!({"id":"c2","name":"线性代数A","semester":"2025-20262"}),
+        );
+        put(
+            &mut r,
+            Kind::Course,
+            "c3",
+            json!({"id":"c3","name":"操作系统原理","semester":"2025-20262"}),
+        );
+        put(
+            &mut r,
+            Kind::Lesson,
+            "l2",
+            json!({"id":"l2","course_id":"c3","title":"第 1 讲 进程","date":"2026-03-03","duration":2700,"has_recording":true}),
+        );
+        put(
+            &mut r,
+            Kind::Lesson,
+            "l3",
+            json!({"id":"l3","course_id":"c3","title":"第 2 讲 调度","date":"2026-03-10","duration":2700,"has_recording":true}),
+        );
+        put(
+            &mut r,
+            Kind::Material,
+            "l2",
+            json!({
+                "platform_summary":{"overview":"讲解进程控制块与上下文切换","keywords":["进程","PCB"]},
+                "slides":[{"start":10,"url":"https://a/1"},{"start":10.2,"url":"https://a/1b"},{"start":120,"url":"https://a/2"}],
+                "segments":[{"start":5,"end":10,"text":"本周五提交第一次实验作业，不能迟交。"}]
+            }),
+        );
+        put(&mut r, Kind::Meta, "semester", json!({"id":"2025-20262"}));
+        put(
+            &mut r,
+            Kind::Meta,
+            "semester_schedule",
+            json!({
+                "semester":"2025-20262",
+                "rows":[
+                    {"date":"2026-03-03","time":"08:00-09:35","course_id":"c3"},
+                    {"date":"2026-03-10","time":"08:00-09:35","course_id":"c3"}
+                ]
+            }),
+        );
+
+        let now: daily::InstantLocal = "2026-03-10T09:00:00+08:00".parse().unwrap();
+        let st = r.status_at(now).unwrap();
+        assert_eq!(st.semester_start.as_deref(), Some("2026-03-02"));
+        assert_eq!(st.current_week, Some(2));
+
+        let today = r.today(now).unwrap();
+        assert_eq!(today["current_week"], 2);
+
+        // Default timetable returns current week only (1 row instead of 2).
+        let wk = r.timetable_filtered(None, None, None, false, now).unwrap();
+        assert_eq!(wk.current_week, Some(2));
+        assert_eq!(wk.filtered_by, "current_week:2");
+        assert_eq!(wk.total_rows, 2);
+        assert_eq!(wk.rows.len(), 1);
+        assert_eq!(wk.rows[0]["date"], "2026-03-10");
+
+        // Course resolution by name substring + ambiguity error.
+        assert_eq!(r.resolve_course("操作系统").unwrap(), "c3");
+        assert_eq!(r.list_lessons("操作系统").unwrap().len(), 2);
+        assert!(matches!(
+            r.resolve_course("线性代数"),
+            Ok(id) if id == "c1"
+        ));
+        assert!(matches!(
+            r.resolve_course("代数"),
+            Err(ReaderError::AmbiguousCourse { candidates, .. }) if candidates.len() == 2
+        ));
+
+        // Course digest + brief slide_timestamps.
+        let digest = r.course_digest("操作系统").unwrap();
+        assert_eq!(digest.course.id, "c3");
+        assert_eq!(digest.synced_lessons_count, 1);
+        assert_eq!(digest.unfetched_lessons_count, 1);
+        assert_eq!(digest.lessons[0].slide_count, 2);
+        assert!(digest.lessons[0].digest.contains("进程控制块"));
+
+        let brief = r.lesson_brief("l2").unwrap();
+        assert_eq!(brief.slide_count, 2);
+        assert_eq!(brief.slide_timestamps, vec![10.0, 120.0]);
+
+        // Compact deadlines with limit & days filter.
+        let d = r
+            .deadlines_filtered(
+                DeadlinesFilter {
+                    course: Some("操作系统".into()),
+                    days: Some(14),
+                    limit: Some(1),
+                    compact: true,
+                    ..Default::default()
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(d.clues.len(), 1);
+        assert!(d.clues[0].get("context_before").is_none());
+        assert!(d.clues[0].get("quote").is_some());
     }
 }
