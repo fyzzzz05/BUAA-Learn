@@ -12,8 +12,14 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
   const {courseData, loadingCourse, error, syncError, refreshCatalogue, reloadCourse} = useCourseCatalogue(courseId)
   const [lessonData, setLessonData] = useState<LessonDetailPayload | null>(null)
   const [loadingLesson, setLoadingLesson] = useState(false)
-  const [materialJobId, setMaterialJobId] = useState('')
-  const [materialError, setMaterialError] = useState('')
+  const [trackedJob, setTrackedJob] = useState<{lessonId: string; jobId: string} | null>(null)
+  const [materialErrorState, setMaterialErrorState] = useState<{lessonId: string; message: string} | null>(null)
+  const activeLessonRef = useRef(lessonId)
+  activeLessonRef.current = lessonId
+  const materialRequestGen = useRef(0)
+
+  const materialError = materialErrorState && materialErrorState.lessonId === lessonId ? materialErrorState.message : ''
+  const materialJobId = trackedJob && trackedJob.lessonId === lessonId ? trackedJob.jobId : ''
 
   const owner = state?.auth.profile?.owner || 'local'
 
@@ -35,8 +41,9 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
     setLessonRevision(n => n + 1)
   }, [])
   useEffect(() => {
-    setMaterialJobId('')
-    setMaterialError('')
+    materialRequestGen.current += 1
+    setTrackedJob(null)
+    setMaterialErrorState(null)
   }, [lessonId])
   useEffect(() => {
     setLessonData(prev => prev?.lesson.id === lessonId ? prev : null)
@@ -47,7 +54,7 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
       .then(detail => {
         if (controller.signal.aborted) return
         setLessonData(detail)
-        if (detail.materials) setMaterialError('')
+        if (detail.materials) setMaterialErrorState(null)
         writeStorage(`buaa-last-lesson:${owner}:${courseId}`, lessonId)
       })
       .catch(err => {
@@ -60,11 +67,18 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
   }, [courseId, lessonId, owner, notify, lessonRevision])
 
   const fetchMaterials = useCallback(async (targetLessonId: string, toastMessage?: string) => {
-    setMaterialError('')
+    const gen = ++materialRequestGen.current
+    setMaterialErrorState(null)
     const job = await enqueueAction(lessonPath(targetLessonId, 'materials'), toastMessage, {
-      onError: message => setMaterialError(message),
+      onError: message => {
+        if (activeLessonRef.current === targetLessonId && materialRequestGen.current === gen) {
+          setMaterialErrorState({lessonId: targetLessonId, message})
+        }
+      },
     })
-    if (job?.id) setMaterialJobId(job.id)
+    if (activeLessonRef.current === targetLessonId && materialRequestGen.current === gen && job?.id) {
+      setTrackedJob({lessonId: targetLessonId, jobId: job.id})
+    }
     return job
   }, [enqueueAction])
 
@@ -77,7 +91,7 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
       prevRecordingAuth.current = auth
       if (auth) {
         requestedLesson.current = ''
-        setMaterialError('')
+        setMaterialErrorState(null)
       }
     }
   }, [state?.auth.recording_authorized])
@@ -87,30 +101,38 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
         !state?.auth.logged_in ||
         !item.has_recording || item.has_materials || lessonData.materials) return
     if (requestedLesson.current === item.id) return
-    requestedLesson.current = item.id
-    setMaterialError('')
-    void enqueueAction(lessonPath(item.id, 'open'), undefined, {
+    const targetId = item.id
+    const gen = ++materialRequestGen.current
+    requestedLesson.current = targetId
+    setMaterialErrorState(null)
+    void enqueueAction(lessonPath(targetId, 'open'), undefined, {
       silent: true,
-      onError: message => setMaterialError(message),
+      onError: message => {
+        if (activeLessonRef.current === targetId && materialRequestGen.current === gen) {
+          setMaterialErrorState({lessonId: targetId, message})
+        }
+      },
     }).then(job => {
-      if (job?.id) {
-        setMaterialJobId(job.id)
-      } else if (requestedLesson.current === item.id) {
+      if (!job && requestedLesson.current === targetId) {
         requestedLesson.current = ''
+      }
+      if (activeLessonRef.current !== targetId || materialRequestGen.current !== gen) return
+      if (job?.id) {
+        setTrackedJob({lessonId: targetId, jobId: job.id})
       }
     })
   }, [lessonData, courseId, lessonId, state?.auth.logged_in, state?.auth.recording_authorized, enqueueAction])
 
-  const materialJob = state?.jobs.find(j => j.id === materialJobId)
+  const materialJob = materialJobId ? state?.jobs.find(j => j.id === materialJobId) : undefined
   useEffect(() => {
-    if (!materialJobId || materialJob?.status === 'queued' || materialJob?.status === 'running') return
-    setMaterialJobId('')
+    if (!materialJobId || !lessonId || materialJob?.status === 'queued' || materialJob?.status === 'running') return
+    setTrackedJob(prev => prev?.jobId === materialJobId ? null : prev)
     if (materialJob?.status === 'failed' || materialJob?.status === 'interrupted') {
-      setMaterialError(materialJob.message || '课堂材料尚不可用')
+      setMaterialErrorState({lessonId, message: materialJob.message || '课堂材料尚不可用'})
     } else if (materialJob?.status === 'completed') {
-      setMaterialError('')
+      setMaterialErrorState(prev => prev?.lessonId === lessonId ? null : prev)
     }
-  }, [materialJobId, materialJob])
+  }, [materialJobId, lessonId, materialJob])
 
   // Track this lesson independently: a newer course job can finish in the same poll.
   const completed = state?.jobs.find(j => j.status === 'completed' && j.target === lessonId)
