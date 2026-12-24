@@ -63,7 +63,7 @@ pub fn run() {
     );
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_dialog::init());
-    builder
+    let app = builder
         .setup(move |app| {
             let data_directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_directory)?;
@@ -132,7 +132,17 @@ pub fn run() {
                 })
             };
             let _main = window.build()?;
-            #[cfg(not(target_os = "android"))]
+            #[cfg(target_os = "macos")]
+            {
+                let main = _main.clone();
+                _main.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        let _ = main.hide();
+                        api.prevent_close();
+                    }
+                });
+            }
+            #[cfg(all(desktop, not(target_os = "macos")))]
             {
                 let main = _main.clone();
                 _main.on_window_event(move |event| {
@@ -152,8 +162,22 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(context)
+        .build(context)
         .expect("无法启动 BUAA Learn");
+    app.run(|_app_handle, _event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } = _event
+        {
+            if let Some(main) = _app_handle.get_webview_window("main") {
+                let _ = main.unminimize();
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
+        }
+    });
 }
 
 #[cfg(test)]

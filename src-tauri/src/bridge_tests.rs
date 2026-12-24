@@ -63,7 +63,7 @@ impl Transport for Recording {
             match (mode, lid.as_str()) {
                 ("mixed", "3") => return Err(NetworkError::Transport),
                 ("interrupt", "3") => return Err(NetworkError::LoginRequired),
-                ("mixed", "5") => {
+                ("mixed" | "batch_expired_portal", "5") => {
                     return Ok(network::Response {
                         status: 200,
                         body: r#"{"code":1}"#.into(),
@@ -76,8 +76,9 @@ impl Transport for Recording {
             return Err(NetworkError::Transport);
         }
         if mode == "expired"
+            || (mode == "batch_expired_portal" && path.path().starts_with("/spocnewht/"))
             || (mode == "recording" && path.path().contains("catalogue"))
-            || (mode == "refresh"
+            || (matches!(mode, "refresh" | "refresh_unavailable")
                 && !path.path().ends_with("refreshToken")
                 && request
                     .headers
@@ -90,7 +91,9 @@ impl Transport for Recording {
             });
         }
         let body = match path.path() {
+            "/spocnewht/sys/refreshToken" if mode == "refresh_unavailable" => json!({"code":500}),
             "/spocnewht/sys/refreshToken" => {
+                assert_eq!(request.body, Some(json!({"refreshToken":"refresh-secret"})));
                 json!({"code":200,"content":{"token":"new-secret","refreshToken":"new-refresh"}})
             }
             "/spocnewht/component/queryXnxq" => json!({"code":200,"content":[{"xnxq":"term"}]}),
@@ -108,19 +111,39 @@ impl Transport for Recording {
             "/courseapi/v3/portal-home-setting/get-sub-info" => {
                 json!({"code":0,"data":{"resource_guid":"g","duration":2}})
             }
+            "/courseapi/v3/web-socket/search-trans-result" if mode == "double_empty" => {
+                json!({"code":0,"list":[]})
+            }
+            "/courseapi/v3/web-socket/search-trans-result" if mode == "key_points_only" => {
+                json!({"code":0,"list":[]})
+            }
+            "/courseapi/v3/web-socket/search-trans-result" if mode == "trans_non_json" => {
+                return Ok(network::Response {
+                    status: 200,
+                    body: "<html>gateway error</html>".into(),
+                });
+            }
             "/courseapi/v3/web-socket/search-trans-result" if mode == "clues" => {
                 json!({"code":0,"list":[{"all_content":[{"Text":"下周交作业","BeginSec":0,"EndSec":2}]}]})
             }
             "/courseapi/v3/web-socket/search-trans-result" => {
                 json!({"code":0,"list":[{"all_content":[{"Text":"课堂内容","BeginSec":0,"EndSec":2}]}]})
             }
+            "/pptnote/v1/schedule/search-ppt" if mode == "ppt_code_error" => {
+                json!({"code":5009,"msg":"backend busy"})
+            }
             "/pptnote/v1/schedule/search-ppt"
                 if matches!(mode, "mixed" | "interrupt" | "retry") =>
             {
                 json!({"code":0,"list":[{"created_sec":0,"content":{"pptimgurl":"https://classroom.msa.buaa.edu.cn/a.png"}}]})
             }
-            "/courseapi/v2/intelligent-summary/detail" if lid == "4" => {
+            "/courseapi/v2/intelligent-summary/detail" if lid == "4" || mode == "double_empty" => {
                 json!({"success":false})
+            }
+            "/courseapi/v2/intelligent-summary/detail" if mode == "key_points_only" => {
+                json!({"success":true,"result":{"code":200,"data":[
+                    {"type":"MeetingAssistance","content":{"KeySentences":[{"Text":"重点：留数定理与围道积分"}]}}
+                ]}})
             }
             "/pptnote/v1/schedule/search-ppt" => json!({"code":0,"list":[]}),
             "/courseapi/v2/intelligent-summary/detail" => {
@@ -1595,11 +1618,23 @@ async fn mock_school(
                 json!({"token":"t+1"})
             );
             let role = if mode == "teacher" { "02" } else { "01" };
+            if mode == "reissued" {
+                return Json(json!({"code":200,"content":{"jsdm":role,"yhdm":"abc",
+                    "user":{"token":"portal-secret","refreshToken":"refresh-secret"}}}))
+                .into_response();
+            }
             Json(json!({"code":200,"content":{"jsdm":role,"yhdm":"abc","xm":"同学"}}))
                 .into_response()
         }
         (_, path) if path.starts_with("/spocnewht/") => {
-            assert_eq!(headers["token"], "Inco-t+1");
+            assert_eq!(
+                headers["token"],
+                if mode == "reissued" {
+                    "Inco-portal-secret"
+                } else {
+                    "Inco-t+1"
+                }
+            );
             assert_eq!(headers["rolecode"], "01");
             let content = match path {
                 "/spocnewht/component/queryXnxq" => json!([{"xnxq":"term"}]),
@@ -2153,6 +2188,54 @@ async fn login_restore_sync_and_materials() {
         Arc::new(|| Ok(Box::new(Recording::default()))),
     );
     assert_eq!(restored.status(), state["auth"]);
+}
+#[tokio::test]
+async fn restored_cas_session_survives_refresh_outage_and_rotates_on_next_sync() {
+    let s = school_server("reissued").await;
+    let result = s
+        .write_json(
+            Method::POST,
+            DIRECT,
+            json!({
+                "username":"student", "password":TEST_PASSWORD, "auto_login":true
+            }),
+            200,
+        )
+        .await;
+    assert_eq!(result["status"], "ok");
+    s.settle().await;
+    let owner = derive_owner_id("abc");
+    let saved = || s.secrets.load(&owner).unwrap().unwrap();
+    let initial = saved();
+    assert!(initial.token == "portal-secret" && initial.refresh == "refresh-secret");
+
+    // Reopen the same store with an expired access token. A failed refresh
+    // must not prevent another restart from renewing without a password.
+    for (mode, expected) in [("refresh_unavailable", "failed"), ("refresh", "completed")] {
+        let school = Recording::default();
+        *school.0.lock().unwrap() = mode;
+        let auth = AuthManager::restore_from_store(
+            Store::open(&s.dir.path().join("test.sqlite3")).unwrap(),
+            s.secrets.clone(),
+            s.host.clone(),
+            Arc::new(move || Ok(Box::new(school.clone()))),
+        );
+        let sync = crate::auth::SyncService::new(auth.clone(), None);
+        let job = sync.enqueue(Work::Timetable).unwrap();
+        let state = s.settle().await;
+        let row = rows(&state["jobs"])
+            .iter()
+            .find(|j| j["id"] == job["id"])
+            .unwrap();
+        assert_eq!(row["status"], expected);
+        assert_eq!(auth.status()["logged_in"], true);
+        if expected == "failed" {
+            assert!(saved() == initial);
+        }
+    }
+    let renewed = saved();
+    assert!(renewed.token == "new-secret" && renewed.refresh == "new-refresh");
+    assert!(renewed.recording == initial.recording);
 }
 #[tokio::test]
 async fn refresh_transport_and_expiry() {
@@ -3221,4 +3304,152 @@ fn teaching_calendar_extends_late_semester_weeks_and_handles_unknown_terms() {
     );
     assert_eq!(future["start"], "2028-09-04");
     assert_eq!(future["weeks"], 17);
+}
+
+#[tokio::test]
+async fn missing_materials_keeps_auth_connected_and_recovers_missing_recording_id() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let owner = derive_owner_id("abc");
+    // Lesson 5 has get-sub-info returning {"code":1} in "mixed" mode -> MissingMaterials.
+    s.seed_lessons(&owner, &["5"]);
+    *s.school.0.lock().unwrap() = "mixed";
+    let failed = s.job("/api/lessons/5/open", "failed").await;
+    assert_eq!(failed["auth"]["state"], "connected");
+    assert_eq!(failed["auth"]["recording_authorized"], true);
+    let job = rows(&failed["jobs"])
+        .iter()
+        .find(|j| j["target"] == "5" && j["kind"] == "materials")
+        .unwrap();
+    assert_eq!(job["message"], "课堂材料尚不可用");
+
+    // Lesson with missing/zero recording_course_id recovers via course/signed entry.
+    *s.school.0.lock().unwrap() = "ok";
+    {
+        let mut db = s.auth.db.lock().unwrap();
+        db.put(
+            &owner,
+            Kind::Lesson,
+            "9",
+            &json!({"course_id":"c","id":"9","date":"2026-09-09","title":"第九讲","has_recording":true,"recording_course_id":"0"}),
+        )
+        .unwrap();
+    }
+    let ok = s.job("/api/lessons/9/open", "completed").await;
+    assert_eq!(ok["auth"]["state"], "connected");
+    let detail = s.get("/api/lessons/9").await;
+    assert_eq!(detail["lesson"]["has_materials"], true);
+    assert_eq!(detail["lesson"]["recording_course_id"], "r");
+}
+
+#[tokio::test]
+async fn material_fetch_layers_double_empty_protocol_and_storage_errors() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let owner = derive_owner_id("abc");
+    s.seed_lessons(&owner, &["10", "11", "12", "13", "14"]);
+
+    // 1. Double-empty (no segments, slides, videos, summary) -> MissingMaterials, not InvalidResponse.
+    *s.school.0.lock().unwrap() = "double_empty";
+    let state = s.job("/api/lessons/10/open", "failed").await;
+    assert_eq!(state["auth"]["state"], "connected");
+    let job = rows(&state["jobs"])
+        .iter()
+        .find(|j| j["target"] == "10" && j["kind"] == "materials")
+        .unwrap();
+    assert_eq!(job["message"], "课堂材料尚不可用");
+
+    // 2. Double-empty segments & slides WITH key_points-only summary saves and enriches lesson brief.
+    *s.school.0.lock().unwrap() = "key_points_only";
+    let state = s.job("/api/lessons/11/open", "completed").await;
+    assert_eq!(state["auth"]["state"], "connected");
+    let detail = s.get("/api/lessons/11").await;
+    assert_eq!(detail["lesson"]["has_materials"], true);
+    assert_eq!(detail["lesson"]["has_platform_summary"], true);
+    assert_eq!(detail["lesson"]["brief"], "重点：留数定理与围道积分");
+    assert_eq!(
+        detail["materials"]["platform_summary"]["key_points"],
+        json!(["重点：留数定理与围道积分"])
+    );
+
+    // 3. Non-JSON response reports endpoint and HTTP status.
+    *s.school.0.lock().unwrap() = "trans_non_json";
+    let state = s.job("/api/lessons/12/open", "failed").await;
+    let job = rows(&state["jobs"])
+        .iter()
+        .find(|j| j["target"] == "12" && j["kind"] == "materials")
+        .unwrap();
+    assert_eq!(
+        job["message"],
+        "学校接口返回非 JSON 响应（search-trans-result，HTTP 200）"
+    );
+
+    // 4. Business error code reports endpoint and code.
+    *s.school.0.lock().unwrap() = "ppt_code_error";
+    let state = s.job("/api/lessons/13/open", "failed").await;
+    let job = rows(&state["jobs"])
+        .iter()
+        .find(|j| j["target"] == "13" && j["kind"] == "materials")
+        .unwrap();
+    assert_eq!(
+        job["message"],
+        "学校接口返回业务异常（search-ppt，业务码 5009）"
+    );
+
+    // 5. Local storage failure (missing course record makes save_materials fail) does not report school API error.
+    *s.school.0.lock().unwrap() = "ok";
+    {
+        let mut db = s.auth.db.lock().unwrap();
+        db.put(
+            &owner,
+            Kind::Lesson,
+            "14",
+            &json!({"course_id":"missing-course","id":"14","date":"2026-09-14","title":"第十四讲","has_recording":true,"recording_course_id":"r"}),
+        )
+        .unwrap();
+    }
+    let state = s.job("/api/lessons/14/open", "failed").await;
+    assert_eq!(state["auth"]["state"], "connected");
+    let job = rows(&state["jobs"])
+        .iter()
+        .find(|j| j["target"] == "14" && j["kind"] == "materials")
+        .unwrap();
+    assert!(
+        job["message"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("本地存储失败"),
+        "unexpected message: {job}"
+    );
+}
+
+#[tokio::test]
+async fn batch_missing_materials_with_expired_portal_token_does_not_log_out_user() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let owner = derive_owner_id("abc");
+    s.seed_lessons(&owner, &["5"]);
+    // Simulate a manual batch fetch where the portal access token has expired (401 on portal)
+    // while recording token is still valid and lesson 5 returns MissingMaterials.
+    *s.school.0.lock().unwrap() = "batch_expired_portal";
+    {
+        let mut db = s.auth.db.lock().unwrap();
+        let mut course = db.get(&owner, Kind::Course, "c").unwrap().unwrap();
+        course["recording_id"] = json!("r");
+        db.put(&owner, Kind::Course, "c", &course).unwrap();
+    }
+    let state = s
+        .write_json(Method::POST, "/api/courses/c/batch-fetch", json!({}), 202)
+        .await;
+    assert_eq!(state["kind"], "batch-fetch");
+    let settled = s.settle().await;
+    assert_eq!(settled["auth"]["logged_in"], true);
+    assert_eq!(settled["auth"]["state"], "connected");
+    let progress = s.get("/api/courses/c/batch-fetch").await;
+    let lesson5 = rows(&progress["lessons"])
+        .iter()
+        .find(|l| l["lesson_id"] == "5")
+        .unwrap();
+    assert_eq!(lesson5["status"], "partial");
+    assert_eq!(lesson5["message"], "课堂材料尚不可用");
 }

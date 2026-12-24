@@ -32,14 +32,13 @@ import {
   SkeletonBlock,
   StatusBadge,
 } from '@/shared/ui/workbench'
-
-const MISSING_LABELS: Record<string, string> = {
-  no_recording: '无回放',
-  no_transcript: '无字幕',
-  no_platform_summary: '缺智学摘要',
-  no_slides: '缺课件',
-  partial_slide_images: '部分本地课件图片缺失',
-}
+import {
+  completedCourseJobKey,
+  needsOverviewReconcile,
+  resolvePackAvailability,
+  selectCourseRunState,
+  type CourseScopedRunState,
+} from './packState'
 
 const MIME_BY_FORMAT: Record<PackFormat, string> = {
   zip: 'application/zip',
@@ -103,14 +102,18 @@ export function CoursePackPage({
   const [overview, setOverview] = useState<CoursePackOverview | null>(null)
   const [batch, setBatch] = useState<BatchFetchState | null>(null)
   const [config, setConfig] = useState<CoursePackConfig | null>(null)
-  const [runState, setRunState] = useState<CoursePackRunState | null>(null)
+  const [runEntry, setRunEntry] = useState<CourseScopedRunState | null>(null)
+  const runState = selectCourseRunState(runEntry, selectedCourseId)
   const [loadingPack, setLoadingPack] = useState(false)
   const [startingRun, setStartingRun] = useState(false)
   const [refreshingMaterials, setRefreshingMaterials] = useState(false)
   const [error, setError] = useState('')
   const [lessonsOpen, setLessonsOpen] = useState(false)
   const [lessonFilterOpen, setLessonFilterOpen] = useState(false)
-  const handledRunIdRef = useRef<string | null>(null)
+  const handledRunIdsRef = useRef<Set<string>>(new Set())
+  const prevBatchRunningRef = useRef(false)
+  const lastCompletedJobRef = useRef<{courseId: string; key: string}>({courseId: '', key: ''})
+  const reconciledKeyRef = useRef<string>('')
   const loadSeqRef = useRef(0)
 
   const canPickSavePath = Boolean(appInfo?.can_pick_save_path)
@@ -156,13 +159,13 @@ export function CoursePackPage({
         api<CoursePackRunState>(`/courses/${encodeURIComponent(id)}/pack/run`),
       ])
       if (loadSeqRef.current !== seq) return
+      if (runData.status !== 'running' && runData.run_id && !silent) {
+        handledRunIdsRef.current.add(runData.run_id)
+      }
       setOverview(packData)
       setBatch(batchData)
       setConfig(normalizeToCustom(packData.config))
-      setRunState(runData)
-      if (runData.status !== 'running' && runData.run_id && !silent) {
-        handledRunIdRef.current = runData.run_id
-      }
+      setRunEntry({courseId: id, state: runData})
     } catch (err) {
       if (loadSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : '无法加载课程资料包')
@@ -173,66 +176,117 @@ export function CoursePackPage({
 
   useEffect(() => {
     if (selectedCourseId) {
-      handledRunIdRef.current = null
-      setRunState(null)
+      prevBatchRunningRef.current = false
+      reconciledKeyRef.current = ''
+      setRunEntry(null)
       void loadCoursePack(selectedCourseId)
     }
   }, [selectedCourseId, loadCoursePack])
 
+  const courseJobRunning = Boolean(
+    selectedCourseId &&
+      state?.jobs.some(
+        j =>
+          (j.status === 'queued' || j.status === 'running') &&
+          (j.kind === 'batch-fetch' || j.kind === 'course-sync') &&
+          j.target === selectedCourseId,
+      ),
+  )
   const pipelineRunning =
-    startingRun || runState?.status === 'running' || batch?.status === 'running'
+    startingRun || runState?.status === 'running' || batch?.status === 'running' || courseJobRunning
+
+  const completedJobKey = useMemo(
+    () => completedCourseJobKey(state?.jobs, selectedCourseId),
+    [state?.jobs, selectedCourseId],
+  )
+
+  useEffect(() => {
+    prevBatchRunningRef.current = batch?.status === 'running'
+  }, [batch?.status])
+
+  useEffect(() => {
+    if (!selectedCourseId) return
+    const prev = lastCompletedJobRef.current
+    if (prev.courseId !== selectedCourseId) {
+      lastCompletedJobRef.current = {courseId: selectedCourseId, key: completedJobKey}
+      return
+    }
+    if (!completedJobKey || prev.key === completedJobKey) return
+    lastCompletedJobRef.current = {courseId: selectedCourseId, key: completedJobKey}
+    void loadCoursePack(selectedCourseId, true)
+  }, [selectedCourseId, completedJobKey, loadCoursePack])
+
+  const reconcileKey = useMemo(
+    () => needsOverviewReconcile(overview, batch, selectedCourseId),
+    [overview, batch, selectedCourseId],
+  )
+
+  useEffect(() => {
+    if (!selectedCourseId || !reconcileKey || pipelineRunning) return
+    if (reconciledKeyRef.current === reconcileKey) return
+    reconciledKeyRef.current = reconcileKey
+    void loadCoursePack(selectedCourseId, true)
+  }, [selectedCourseId, reconcileKey, pipelineRunning, loadCoursePack])
+
+  useEffect(() => {
+    if (!selectedCourseId || !runState?.run_id) return
+    if (runState.status !== 'completed' && runState.status !== 'failed') return
+    if (handledRunIdsRef.current.has(runState.run_id)) return
+    handledRunIdsRef.current.add(runState.run_id)
+    void (async () => {
+      void refresh()
+      if (runState.status === 'completed') {
+        const result = runState.result
+        if (result?.empty_diff) {
+          notify(result.message || '自上次导出以来没有新增或变更课次', 'default')
+        } else if (result?.download_url && result.filename) {
+          const fmt: PackFormat = result.filename.endsWith('.pdf') ? 'pdf' : 'zip'
+          const outcome = await triggerDownload(
+            result.download_url,
+            result.filename,
+            fmt,
+            selectedCourse?.name || 'BUAA Learn 资料包',
+          )
+          if (outcome === 'fallback' || outcome === 'shared') {
+            notify(`已导出 ${result.included_lessons} 讲（${result.filename}）`, 'success')
+          } else if (outcome === 'cancelled') {
+            notify('已生成资料包，可随时点击「下载上次」选择保存位置', 'default')
+          }
+        }
+      } else {
+        notify(runState.error || '资料包导出失败', 'danger')
+      }
+      await loadCoursePack(selectedCourseId, true)
+    })()
+  }, [runState, selectedCourseId, selectedCourse?.name, loadCoursePack, notify, triggerDownload, refresh])
 
   useEffect(() => {
     if (!pipelineRunning || !selectedCourseId) return
+    let cancelled = false
     const timer = window.setInterval(async () => {
       try {
         const [nextRun, nextBatch] = await Promise.all([
           api<CoursePackRunState>(`/courses/${encodeURIComponent(selectedCourseId)}/pack/run`),
           api<BatchFetchState>(`/courses/${encodeURIComponent(selectedCourseId)}/batch-fetch`),
         ])
-        setRunState(nextRun)
+        if (cancelled) return
+        const batchFinished = prevBatchRunningRef.current && nextBatch.status !== 'running'
+        prevBatchRunningRef.current = nextBatch.status === 'running'
+        setRunEntry({courseId: selectedCourseId, state: nextRun})
         setBatch(nextBatch)
-        if (
-          nextRun.status === 'completed' &&
-          nextRun.run_id &&
-          handledRunIdRef.current !== nextRun.run_id
-        ) {
-          handledRunIdRef.current = nextRun.run_id
+        if (batchFinished && nextRun.status !== 'completed' && nextRun.status !== 'failed') {
           void refresh()
-          const result = nextRun.result
-          if (result?.empty_diff) {
-            notify(result.message || '自上次导出以来没有新增或变更课次', 'default')
-          } else if (result?.download_url && result.filename) {
-            const fmt: PackFormat = result.filename.endsWith('.pdf') ? 'pdf' : 'zip'
-            const outcome = await triggerDownload(
-              result.download_url,
-              result.filename,
-              fmt,
-              selectedCourse?.name || 'BUAA Learn 资料包',
-            )
-            if (outcome === 'fallback' || outcome === 'shared') {
-              notify(`已导出 ${result.included_lessons} 讲（${result.filename}）`, 'success')
-            } else if (outcome === 'cancelled') {
-              notify('已生成资料包，可随时点击「下载上次」选择保存位置', 'default')
-            }
-          }
-          await loadCoursePack(selectedCourseId, true)
-        } else if (
-          nextRun.status === 'failed' &&
-          nextRun.run_id &&
-          handledRunIdRef.current !== nextRun.run_id
-        ) {
-          handledRunIdRef.current = nextRun.run_id
-          void refresh()
-          notify(nextRun.error || '资料包导出失败', 'danger')
           await loadCoursePack(selectedCourseId, true)
         }
       } catch {
         // Ignore transient poll errors.
       }
     }, 450)
-    return () => window.clearInterval(timer)
-  }, [pipelineRunning, selectedCourseId, selectedCourse?.name, loadCoursePack, notify, triggerDownload, refresh])
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [pipelineRunning, selectedCourseId, loadCoursePack, refresh])
 
   const saveConfig = useCallback(
     async (next: CoursePackConfig) => {
@@ -287,7 +341,7 @@ export function CoursePackPage({
             }),
           },
         )
-        setRunState(started)
+        setRunEntry({courseId: selectedCourseId, state: started})
       } catch (err) {
         notify(err instanceof Error ? err.message : '无法启动导出任务', 'danger')
       } finally {
@@ -369,13 +423,12 @@ export function CoursePackPage({
   }
 
   const summary = overview?.summary
+  const {availableLessons, totalLessons} = resolvePackAvailability(overview, batch)
   const incrementalCount = (summary?.new_lessons || 0) + (summary?.updated_lessons || 0)
   const hasLastExport = Boolean(overview?.last_export)
   const needsFetch = Boolean(
     state?.auth.logged_in &&
-      ((summary?.total_lessons ?? 0) === 0 ||
-        (batch?.pending ?? 0) > 0 ||
-        (batch?.failed ?? 0) > 0),
+      (totalLessons === 0 || (batch?.pending ?? 0) > 0 || (batch?.failed ?? 0) > 0),
   )
 
   const hasTextSelected = Boolean(
@@ -478,8 +531,8 @@ export function CoursePackPage({
         <div className="wb-pack-course-bar-meta">
           {selectedCourse?.teachers && <span className="wb-pack-msg">{selectedCourse.teachers}</span>}
           {overview && (
-            <StatusBadge tone={(summary?.available_lessons ?? 0) > 0 ? 'blue' : 'neutral'}>
-              已就绪 {summary?.available_lessons ?? 0} / {summary?.total_lessons ?? 0} 讲
+            <StatusBadge tone={availableLessons > 0 ? 'blue' : 'neutral'}>
+              已就绪 {availableLessons} / {totalLessons} 讲
             </StatusBadge>
           )}
           {state?.auth.logged_in && (
@@ -574,11 +627,6 @@ export function CoursePackPage({
                             }}
                           />
                           <span>{row.title}</span>
-                          {row.missing.length > 0 && (
-                            <small>
-                              {row.missing.map(m => MISSING_LABELS[m] || m).join(' · ')}
-                            </small>
-                          )}
                         </label>
                       )
                     })}
@@ -650,7 +698,7 @@ export function CoursePackPage({
                   disabled={
                     pipelineRunning ||
                     !hasAnyContentSelected ||
-                    (!needsFetch && (summary?.available_lessons ?? 0) === 0) ||
+                    (!needsFetch && availableLessons === 0) ||
                     (overview.lessons.length > 0 && selectedLessonCount === 0)
                   }
                   onClick={() => void handleOneStepExport('full')}
