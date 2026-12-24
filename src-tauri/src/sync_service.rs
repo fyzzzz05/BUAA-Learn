@@ -314,8 +314,11 @@ impl SyncService {
                         )
                         .map_err(|_| SyncError::LocalStorage("更新录播课程标识"))
                 };
+                let allow_portal_recovery =
+                    matches!(reason, FetchReason::Open | FetchReason::Refresh);
                 let mut refreshed_entry = false;
-                if !cid.is_empty()
+                if allow_portal_recovery
+                    && !cid.is_empty()
                     && (!s.credentials()["recording"].is_string()
                         || (lesson_rid.is_empty() && course_rid.is_empty()))
                 {
@@ -328,9 +331,7 @@ impl SyncService {
                 match self.materials.fetch(o, s, id.clone(), reason) {
                     Ok(()) => return Ok(()),
                     Err(SyncError::Network(Error::MissingMaterials))
-                        if !refreshed_entry
-                            && !cid.is_empty()
-                            && matches!(reason, FetchReason::Open | FetchReason::Refresh) =>
+                        if allow_portal_recovery && !refreshed_entry && !cid.is_empty() =>
                     {
                         match self.auth.recording_id(a, s, &cid, &task_id) {
                             Ok(fresh_rid) => {
@@ -530,7 +531,17 @@ impl SyncService {
         };
         let mut items = load()?;
         save(&items, true, Value::Null)?;
+        let course_missing_rid = {
+            let db = self.db.lock().unwrap();
+            db.get(o, Kind::Course, id)
+                .map_err(|_| SyncError::LocalStorage("读取课程记录"))?
+                .is_some_and(|c| {
+                    let rid = field(&c, "recording_id").trim();
+                    rid.is_empty() || rid == "0"
+                })
+        };
         if items.is_empty()
+            || course_missing_rid
             || !s.credentials()["recording"].is_string()
             || matches!(b.scope.as_deref(), Some("daily" | "backfill"))
         {
@@ -589,7 +600,7 @@ impl SyncService {
             let reason_for_fetch = if matches!(b.scope.as_deref(), Some("daily" | "backfill")) {
                 FetchReason::Automation
             } else {
-                FetchReason::Refresh
+                FetchReason::Batch
             };
             let worker_count = targets.len().min(4);
             std::thread::scope(|scope| {

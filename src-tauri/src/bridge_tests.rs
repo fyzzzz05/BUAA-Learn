@@ -63,7 +63,7 @@ impl Transport for Recording {
             match (mode, lid.as_str()) {
                 ("mixed", "3") => return Err(NetworkError::Transport),
                 ("interrupt", "3") => return Err(NetworkError::LoginRequired),
-                ("mixed", "5") => {
+                ("mixed" | "batch_expired_portal", "5") => {
                     return Ok(network::Response {
                         status: 200,
                         body: r#"{"code":1}"#.into(),
@@ -76,6 +76,7 @@ impl Transport for Recording {
             return Err(NetworkError::Transport);
         }
         if mode == "expired"
+            || (mode == "batch_expired_portal" && path.path().starts_with("/spocnewht/"))
             || (mode == "recording" && path.path().contains("catalogue"))
             || (matches!(mode, "refresh" | "refresh_unavailable")
                 && !path.path().ends_with("refreshToken")
@@ -3420,4 +3421,35 @@ async fn material_fetch_layers_double_empty_protocol_and_storage_errors() {
             .starts_with("本地存储失败"),
         "unexpected message: {job}"
     );
+}
+
+#[tokio::test]
+async fn batch_missing_materials_with_expired_portal_token_does_not_log_out_user() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let owner = derive_owner_id("abc");
+    s.seed_lessons(&owner, &["5"]);
+    // Simulate a manual batch fetch where the portal access token has expired (401 on portal)
+    // while recording token is still valid and lesson 5 returns MissingMaterials.
+    *s.school.0.lock().unwrap() = "batch_expired_portal";
+    {
+        let mut db = s.auth.db.lock().unwrap();
+        let mut course = db.get(&owner, Kind::Course, "c").unwrap().unwrap();
+        course["recording_id"] = json!("r");
+        db.put(&owner, Kind::Course, "c", &course).unwrap();
+    }
+    let state = s
+        .write_json(Method::POST, "/api/courses/c/batch-fetch", json!({}), 202)
+        .await;
+    assert_eq!(state["kind"], "batch-fetch");
+    let settled = s.settle().await;
+    assert_eq!(settled["auth"]["logged_in"], true);
+    assert_eq!(settled["auth"]["state"], "connected");
+    let progress = s.get("/api/courses/c/batch-fetch").await;
+    let lesson5 = rows(&progress["lessons"])
+        .iter()
+        .find(|l| l["lesson_id"] == "5")
+        .unwrap();
+    assert_eq!(lesson5["status"], "partial");
+    assert_eq!(lesson5["message"], "课堂材料尚不可用");
 }
