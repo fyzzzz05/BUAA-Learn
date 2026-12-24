@@ -12,6 +12,8 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
   const {courseData, loadingCourse, error, syncError, refreshCatalogue, reloadCourse} = useCourseCatalogue(courseId)
   const [lessonData, setLessonData] = useState<LessonDetailPayload | null>(null)
   const [loadingLesson, setLoadingLesson] = useState(false)
+  const [materialJobId, setMaterialJobId] = useState('')
+  const [materialError, setMaterialError] = useState('')
 
   const owner = state?.auth.profile?.owner || 'local'
 
@@ -33,6 +35,10 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
     setLessonRevision(n => n + 1)
   }, [])
   useEffect(() => {
+    setMaterialJobId('')
+    setMaterialError('')
+  }, [lessonId])
+  useEffect(() => {
     setLessonData(prev => prev?.lesson.id === lessonId ? prev : null)
     if (!lessonId) return
     const controller = new AbortController()
@@ -41,6 +47,7 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
       .then(detail => {
         if (controller.signal.aborted) return
         setLessonData(detail)
+        if (detail.materials) setMaterialError('')
         writeStorage(`buaa-last-lesson:${owner}:${courseId}`, lessonId)
       })
       .catch(err => {
@@ -52,6 +59,15 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
     return () => controller.abort()
   }, [courseId, lessonId, owner, notify, lessonRevision])
 
+  const fetchMaterials = useCallback(async (targetLessonId: string, toastMessage?: string) => {
+    setMaterialError('')
+    const job = await enqueueAction(lessonPath(targetLessonId, 'materials'), toastMessage, {
+      onError: message => setMaterialError(message),
+    })
+    if (job?.id) setMaterialJobId(job.id)
+    return job
+  }, [enqueueAction])
+
   // Direct links and the initially selected week take the same path as a click.
   const requestedLesson = useRef('')
   const prevRecordingAuth = useRef(state?.auth.recording_authorized)
@@ -61,6 +77,7 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
       prevRecordingAuth.current = auth
       if (auth) {
         requestedLesson.current = ''
+        setMaterialError('')
       }
     }
   }, [state?.auth.recording_authorized])
@@ -71,12 +88,29 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
         !item.has_recording || item.has_materials || lessonData.materials) return
     if (requestedLesson.current === item.id) return
     requestedLesson.current = item.id
-    void enqueueAction(lessonPath(item.id, 'open')).then(job => {
-      if (!job && requestedLesson.current === item.id) {
+    setMaterialError('')
+    void enqueueAction(lessonPath(item.id, 'open'), undefined, {
+      silent: true,
+      onError: message => setMaterialError(message),
+    }).then(job => {
+      if (job?.id) {
+        setMaterialJobId(job.id)
+      } else if (requestedLesson.current === item.id) {
         requestedLesson.current = ''
       }
     })
   }, [lessonData, courseId, lessonId, state?.auth.logged_in, state?.auth.recording_authorized, enqueueAction])
+
+  const materialJob = state?.jobs.find(j => j.id === materialJobId)
+  useEffect(() => {
+    if (!materialJobId || materialJob?.status === 'queued' || materialJob?.status === 'running') return
+    setMaterialJobId('')
+    if (materialJob?.status === 'failed' || materialJob?.status === 'interrupted') {
+      setMaterialError(materialJob.message || '课堂材料尚不可用')
+    } else if (materialJob?.status === 'completed') {
+      setMaterialError('')
+    }
+  }, [materialJobId, materialJob])
 
   // Track this lesson independently: a newer course job can finish in the same poll.
   const completed = state?.jobs.find(j => j.status === 'completed' && j.target === lessonId)
@@ -96,5 +130,16 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
     reloadCourse()
   }, [fetched, reloadCourse])
 
-  return {lessonData, loadingLesson, courseData, loadingCourse, error, syncError, refreshCatalogue, reloadLesson}
+  return {
+    lessonData,
+    loadingLesson,
+    courseData,
+    loadingCourse,
+    error,
+    syncError,
+    materialError,
+    refreshCatalogue,
+    reloadLesson,
+    fetchMaterials,
+  }
 }

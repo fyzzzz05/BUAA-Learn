@@ -45,9 +45,15 @@ export function useCourseCatalogue(courseId: string) {
   const refreshCatalogue = useCallback(async () => {
     setSyncError('')
     setRequesting(true)
-    const job = await enqueueAction(`${path}/sync`, undefined, {silent: true})
+    let errMsg = ''
+    const job = await enqueueAction(`${path}/sync`, undefined, {
+      silent: true,
+      onError: message => {
+        errMsg = message
+      },
+    })
     if (job?.id) setJobId(job.id)
-    else setSyncError('课次加载失败，请检查连接后重试')
+    else setSyncError(errMsg || '课次加载失败，请检查连接后重试')
     setRequesting(false)
   }, [path, enqueueAction])
 

@@ -71,6 +71,53 @@ fn endpoint(host: &str, path: &str, params: &[(&str, String)]) -> String {
     }
     result
 }
+fn json_code(body: &Value) -> Option<i64> {
+    match body.get("code") {
+        Some(Value::Number(n)) => n.as_i64(),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+fn looks_like_recording_auth_error(body: &Value) -> bool {
+    let text = body
+        .get("msg")
+        .or_else(|| body.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    !text.is_empty()
+        && [
+            "未登录",
+            "请登录",
+            "请先登录",
+            "重新登录",
+            "登录过期",
+            "登录失效",
+            "登录超时",
+            "token",
+            "unauthorized",
+            "auth",
+            "授权",
+        ]
+        .iter()
+        .any(|needle| text.contains(needle))
+}
+
+fn non_empty_id(value: Option<&Value>) -> Option<String> {
+    match value {
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty() && trimmed != "0").then(|| trimmed.to_owned())
+        }
+        Some(Value::Number(n)) => {
+            let s = n.to_string();
+            (s != "0").then_some(s)
+        }
+        _ => None,
+    }
+}
+
 fn json_response(response: Response) -> Result<Value, NetworkError> {
     if response.status != 200 {
         return Err(NetworkError::Transport);
@@ -353,10 +400,7 @@ impl<T: Transport> SchoolSession<T> {
         let status = response.status;
         let body: Value =
             serde_json::from_str(&response.body).map_err(|_| NetworkError::InvalidResponse)?;
-        if matches!(
-            body.get("code").and_then(Value::as_i64),
-            Some(401 | 403 | 5002)
-        ) {
+        if matches!(json_code(&body), Some(401 | 403 | 5002)) {
             return Err(NetworkError::RecordingAuth);
         }
         if status != 200 {
@@ -398,98 +442,23 @@ impl<T: Transport> SchoolSession<T> {
             &params,
         )?)
         .map_err(|_| NetworkError::InvalidResponse)?;
-        if info.get("code").and_then(Value::as_i64) != Some(0) {
+        if !matches!(json_code(&info), Some(0 | 200)) {
+            if looks_like_recording_auth_error(&info) {
+                return Err(NetworkError::RecordingAuth);
+            }
             return Err(NetworkError::MissingMaterials);
         }
         let info = info
             .get("data")
             .and_then(Value::as_object)
             .ok_or(NetworkError::MissingMaterials)?;
-        let guid = match info.get("resource_guid") {
-            Some(Value::String(s)) if !s.is_empty() => s.clone(),
-            Some(Value::Number(n)) => n.to_string(),
-            _ => return Err(NetworkError::MissingMaterials),
-        };
-        let transcript = self.recording(
-            "yjapi.msa.buaa.edu.cn",
-            "/courseapi/v3/web-socket/search-trans-result",
-            &[
-                ("sub_id", lesson_id.into()),
-                ("format", "json".into()),
-                ("resource_guid", guid.clone()),
-            ],
-        )?;
-        let segments =
-            materials::parse_segments(&transcript).map_err(|_| NetworkError::InvalidResponse)?;
-        let mut rows = Vec::new();
-        for page in 1..=100 {
-            let body = self.recording(
-                "classroom.msa.buaa.edu.cn",
-                "/pptnote/v1/schedule/search-ppt",
-                &[
-                    ("course_id", course_id.into()),
-                    ("sub_id", lesson_id.into()),
-                    ("resource_guid", guid.clone()),
-                    ("page", page.to_string()),
-                    ("per_page", "100".into()),
-                ],
-            )?;
-            let json: Value =
-                serde_json::from_str(&body).map_err(|_| NetworkError::InvalidResponse)?;
-            if json.get("code").and_then(Value::as_i64) != Some(0) {
-                return Err(NetworkError::InvalidResponse);
-            }
-            let page_rows = match json.get("list") {
-                None | Some(Value::Null) => Vec::new(),
-                Some(Value::Array(values)) => values.clone(),
-                _ => return Err(NetworkError::InvalidResponse),
-            };
-            let done = page_rows.is_empty();
-            rows.extend(page_rows);
-            let total = json
-                .get("total")
-                .and_then(Value::as_u64)
-                .map(|v| v as usize)
-                .unwrap_or(rows.len());
-            if done || rows.len() >= total {
-                break;
-            }
-            if page == 100 {
-                return Err(NetworkError::InvalidResponse);
-            }
-        }
-        let slides = materials::parse_slides(&rows).map_err(|_| NetworkError::InvalidResponse)?;
-        let duration = info
-            .get("duration")
-            .and_then(|value| match value {
-                Value::Number(value) => value.as_f64(),
-                Value::String(value) => value.parse().ok(),
-                _ => None,
-            })
-            .filter(|value| value.is_finite() && *value >= 0.0)
-            .filter(|duration| *duration > 0.0)
-            .unwrap_or(lesson_duration);
-        // Some recordings never receive an intelligent summary.
-        let (platform_chapters, platform_summary) = self
-            .recording(
-                "classroom.msa.buaa.edu.cn",
-                "/courseapi/v2/intelligent-summary/detail",
-                &[("sub_id", lesson_id.into()), ("resource_guid", guid)],
-            )
-            .map(|body| {
-                (
-                    materials::parse_platform_chapters(&body, duration),
-                    materials::parse_platform_summary(&body),
-                )
-            })
-            .unwrap_or_default();
         let video_rows: Vec<&Value> = match info.get("video_list") {
             Some(Value::Array(rows)) => rows.iter().collect(),
             Some(Value::Object(rows)) => rows.values().collect(),
             _ => vec![],
         };
-        let videos = video_rows
-            .into_iter()
+        let videos: Vec<Video> = video_rows
+            .iter()
             .filter_map(|row| {
                 let url = row
                     .get("preview_url")
@@ -512,6 +481,99 @@ impl<T: Transport> SchoolSession<T> {
                 })
             })
             .collect();
+        let guid = non_empty_id(info.get("resource_guid")).or_else(|| {
+            video_rows
+                .iter()
+                .find_map(|row| non_empty_id(row.get("resource_guid")))
+        });
+        let duration = info
+            .get("duration")
+            .and_then(|value| match value {
+                Value::Number(value) => value.as_f64(),
+                Value::String(value) => value.parse().ok(),
+                _ => None,
+            })
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .filter(|duration| *duration > 0.0)
+            .or_else(|| {
+                videos
+                    .iter()
+                    .map(|v| v.duration)
+                    .filter(|d| *d > 0.0)
+                    .max_by(|a, b| a.total_cmp(b))
+            })
+            .unwrap_or(lesson_duration);
+        let (segments, slides, platform_chapters, platform_summary) = if let Some(guid) = guid {
+            let transcript = self.recording(
+                "yjapi.msa.buaa.edu.cn",
+                "/courseapi/v3/web-socket/search-trans-result",
+                &[
+                    ("sub_id", lesson_id.into()),
+                    ("format", "json".into()),
+                    ("resource_guid", guid.clone()),
+                ],
+            )?;
+            let segments = materials::parse_segments(&transcript)
+                .map_err(|_| NetworkError::InvalidResponse)?;
+            let mut rows = Vec::new();
+            for page in 1..=100 {
+                let body = self.recording(
+                    "classroom.msa.buaa.edu.cn",
+                    "/pptnote/v1/schedule/search-ppt",
+                    &[
+                        ("course_id", course_id.into()),
+                        ("sub_id", lesson_id.into()),
+                        ("resource_guid", guid.clone()),
+                        ("page", page.to_string()),
+                        ("per_page", "100".into()),
+                    ],
+                )?;
+                let json: Value =
+                    serde_json::from_str(&body).map_err(|_| NetworkError::InvalidResponse)?;
+                if !matches!(json_code(&json), Some(0 | 200)) {
+                    return Err(NetworkError::InvalidResponse);
+                }
+                let page_rows = match json.get("list") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::Array(values)) => values.clone(),
+                    _ => return Err(NetworkError::InvalidResponse),
+                };
+                let done = page_rows.is_empty();
+                rows.extend(page_rows);
+                let total = json
+                    .get("total")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                    .unwrap_or(rows.len());
+                if done || rows.len() >= total {
+                    break;
+                }
+                if page == 100 {
+                    return Err(NetworkError::InvalidResponse);
+                }
+            }
+            let slides =
+                materials::parse_slides(&rows).map_err(|_| NetworkError::InvalidResponse)?;
+            // Some recordings never receive an intelligent summary.
+            let (platform_chapters, platform_summary) = self
+                .recording(
+                    "classroom.msa.buaa.edu.cn",
+                    "/courseapi/v2/intelligent-summary/detail",
+                    &[("sub_id", lesson_id.into()), ("resource_guid", guid)],
+                )
+                .map(|body| {
+                    (
+                        materials::parse_platform_chapters(&body, duration),
+                        materials::parse_platform_summary(&body),
+                    )
+                })
+                .unwrap_or_default();
+            (segments, slides, platform_chapters, platform_summary)
+        } else if !videos.is_empty() {
+            (Vec::new(), Vec::new(), None, None)
+        } else {
+            return Err(NetworkError::MissingMaterials);
+        };
         let coverage =
             materials::coverage(&segments, duration).map_err(|_| NetworkError::InvalidResponse)?;
         use sha2::{Digest, Sha256};
@@ -841,5 +903,53 @@ mod tests {
                 json.get("platform_chapters").is_none() && json.get("platform_summary").is_none()
             );
         }
+    }
+
+    #[test]
+    fn get_sub_info_handles_video_only_string_codes_and_auth_errors() {
+        // Video-only lesson without resource_guid still succeeds with playable video.
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![response(
+                r#"{"code":"0","data":{"resource_guid":"","video_list":[{"type":2,"preview_url":"https://resource.msa.buaa.edu.cn/only.mp4?sign=1","duration":90}]}}"#,
+            )]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        let material = session.materials("c", "l").unwrap();
+        assert!(material.segments.is_empty());
+        assert!(material.slides.is_empty());
+        assert_eq!(material.videos.len(), 1);
+        assert_eq!(
+            material.videos[0].url,
+            "https://resource.msa.buaa.edu.cn/only.mp4"
+        );
+        assert_eq!(material.duration, 90.0);
+
+        // Auth-like non-zero code in get-sub-info maps to RecordingAuth, not MissingMaterials.
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![response(
+                r#"{"code":10001,"msg":"用户未登录或token已过期"}"#,
+            )]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        assert_eq!(
+            session.materials("c", "l").err(),
+            Some(NetworkError::RecordingAuth)
+        );
+
+        // Truly missing data without video still reports MissingMaterials.
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![response(r#"{"code":0,"data":{"resource_guid":""}}"#)]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        assert_eq!(
+            session.materials("c", "l").err(),
+            Some(NetworkError::MissingMaterials)
+        );
     }
 }

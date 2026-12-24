@@ -565,33 +565,42 @@ impl AuthManager {
         if !s.current(a) {
             return Err(EXPIRED);
         }
-        let failed = result.is_err();
-        if let Err(e) = result {
-            match e {
-                Error::LoginRequired => {
-                    s.active = None;
-                    s.pending_recording = None;
-                    s.saved = None;
-                    s.recording = false;
-                    if self.secrets.clear(&a.owner).is_err() {
-                        s.fail(STORAGE);
-                        return Err(STORAGE);
+        let missing_materials = matches!(result, Err(Error::MissingMaterials));
+        let err_msg = match result {
+            Ok(()) => None,
+            Err(Error::MissingMaterials) => Some(message(Error::MissingMaterials)),
+            Err(e) => {
+                match e {
+                    Error::LoginRequired => {
+                        s.active = None;
+                        s.pending_recording = None;
+                        s.saved = None;
+                        s.recording = false;
+                        if self.secrets.clear(&a.owner).is_err() {
+                            s.fail(STORAGE);
+                            return Err(STORAGE);
+                        }
                     }
+                    Error::RecordingAuth => {
+                        s.recording = false;
+                        session.clear_recording_token();
+                    }
+                    _ => {}
                 }
-                Error::RecordingAuth => {
-                    s.recording = false;
-                    session.clear_recording_token();
-                }
-                _ => {}
+                let msg = message(e);
+                s.fail(msg);
+                Some(msg)
             }
-            s.fail(message(e));
-        }
+        };
         if s.active.is_some() {
             s.recording = session.credentials()["recording"].is_string();
             self.persist_rotation(&mut s, a, session)?;
+            if missing_materials && (s.recording || s.message != RECORDING) {
+                s.connected();
+            }
         }
-        if failed {
-            return Err(s.message);
+        if let Some(msg) = err_msg {
+            return Err(msg);
         }
         if s.recording || s.message != RECORDING {
             s.connected();

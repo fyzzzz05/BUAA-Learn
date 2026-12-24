@@ -3222,3 +3222,39 @@ fn teaching_calendar_extends_late_semester_weeks_and_handles_unknown_terms() {
     assert_eq!(future["start"], "2028-09-04");
     assert_eq!(future["weeks"], 17);
 }
+
+#[tokio::test]
+async fn missing_materials_keeps_auth_connected_and_recovers_missing_recording_id() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let owner = derive_owner_id("abc");
+    // Lesson 5 has get-sub-info returning {"code":1} in "mixed" mode -> MissingMaterials.
+    s.seed_lessons(&owner, &["5"]);
+    *s.school.0.lock().unwrap() = "mixed";
+    let failed = s.job("/api/lessons/5/open", "failed").await;
+    assert_eq!(failed["auth"]["state"], "connected");
+    assert_eq!(failed["auth"]["recording_authorized"], true);
+    let job = rows(&failed["jobs"])
+        .iter()
+        .find(|j| j["target"] == "5" && j["kind"] == "materials")
+        .unwrap();
+    assert_eq!(job["message"], "课堂材料尚不可用");
+
+    // Lesson with missing/zero recording_course_id recovers via course/signed entry.
+    *s.school.0.lock().unwrap() = "ok";
+    {
+        let mut db = s.auth.db.lock().unwrap();
+        db.put(
+            &owner,
+            Kind::Lesson,
+            "9",
+            &json!({"course_id":"c","id":"9","date":"2026-09-09","title":"第九讲","has_recording":true,"recording_course_id":"0"}),
+        )
+        .unwrap();
+    }
+    let ok = s.job("/api/lessons/9/open", "completed").await;
+    assert_eq!(ok["auth"]["state"], "connected");
+    let detail = s.get("/api/lessons/9").await;
+    assert_eq!(detail["lesson"]["has_materials"], true);
+    assert_eq!(detail["lesson"]["recording_course_id"], "r");
+}
