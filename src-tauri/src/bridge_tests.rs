@@ -77,7 +77,7 @@ impl Transport for Recording {
         }
         if mode == "expired"
             || (mode == "recording" && path.path().contains("catalogue"))
-            || (mode == "refresh"
+            || (matches!(mode, "refresh" | "refresh_unavailable")
                 && !path.path().ends_with("refreshToken")
                 && request
                     .headers
@@ -90,7 +90,9 @@ impl Transport for Recording {
             });
         }
         let body = match path.path() {
+            "/spocnewht/sys/refreshToken" if mode == "refresh_unavailable" => json!({"code":500}),
             "/spocnewht/sys/refreshToken" => {
+                assert_eq!(request.body, Some(json!({"refreshToken":"refresh-secret"})));
                 json!({"code":200,"content":{"token":"new-secret","refreshToken":"new-refresh"}})
             }
             "/spocnewht/component/queryXnxq" => json!({"code":200,"content":[{"xnxq":"term"}]}),
@@ -1595,11 +1597,23 @@ async fn mock_school(
                 json!({"token":"t+1"})
             );
             let role = if mode == "teacher" { "02" } else { "01" };
+            if mode == "reissued" {
+                return Json(json!({"code":200,"content":{"jsdm":role,"yhdm":"abc",
+                    "user":{"token":"portal-secret","refreshToken":"refresh-secret"}}}))
+                .into_response();
+            }
             Json(json!({"code":200,"content":{"jsdm":role,"yhdm":"abc","xm":"同学"}}))
                 .into_response()
         }
         (_, path) if path.starts_with("/spocnewht/") => {
-            assert_eq!(headers["token"], "Inco-t+1");
+            assert_eq!(
+                headers["token"],
+                if mode == "reissued" {
+                    "Inco-portal-secret"
+                } else {
+                    "Inco-t+1"
+                }
+            );
             assert_eq!(headers["rolecode"], "01");
             let content = match path {
                 "/spocnewht/component/queryXnxq" => json!([{"xnxq":"term"}]),
@@ -2153,6 +2167,54 @@ async fn login_restore_sync_and_materials() {
         Arc::new(|| Ok(Box::new(Recording::default()))),
     );
     assert_eq!(restored.status(), state["auth"]);
+}
+#[tokio::test]
+async fn restored_cas_session_survives_refresh_outage_and_rotates_on_next_sync() {
+    let s = school_server("reissued").await;
+    let result = s
+        .write_json(
+            Method::POST,
+            DIRECT,
+            json!({
+                "username":"student", "password":TEST_PASSWORD, "auto_login":true
+            }),
+            200,
+        )
+        .await;
+    assert_eq!(result["status"], "ok");
+    s.settle().await;
+    let owner = derive_owner_id("abc");
+    let saved = || s.secrets.load(&owner).unwrap().unwrap();
+    let initial = saved();
+    assert!(initial.token == "portal-secret" && initial.refresh == "refresh-secret");
+
+    // Reopen the same store with an expired access token. A failed refresh
+    // must not prevent another restart from renewing without a password.
+    for (mode, expected) in [("refresh_unavailable", "failed"), ("refresh", "completed")] {
+        let school = Recording::default();
+        *school.0.lock().unwrap() = mode;
+        let auth = AuthManager::restore_from_store(
+            Store::open(&s.dir.path().join("test.sqlite3")).unwrap(),
+            s.secrets.clone(),
+            s.host.clone(),
+            Arc::new(move || Ok(Box::new(school.clone()))),
+        );
+        let sync = crate::auth::SyncService::new(auth.clone(), None);
+        let job = sync.enqueue(Work::Timetable).unwrap();
+        let state = s.settle().await;
+        let row = rows(&state["jobs"])
+            .iter()
+            .find(|j| j["id"] == job["id"])
+            .unwrap();
+        assert_eq!(row["status"], expected);
+        assert_eq!(auth.status()["logged_in"], true);
+        if expected == "failed" {
+            assert!(saved() == initial);
+        }
+    }
+    let renewed = saved();
+    assert!(renewed.token == "new-secret" && renewed.refresh == "new-refresh");
+    assert!(renewed.recording == initial.recording);
 }
 #[tokio::test]
 async fn refresh_transport_and_expiry() {

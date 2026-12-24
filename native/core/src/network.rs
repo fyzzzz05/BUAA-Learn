@@ -71,11 +71,21 @@ fn endpoint(host: &str, path: &str, params: &[(&str, String)]) -> String {
     }
     result
 }
-fn json_response(response: Response) -> Result<Value, NetworkError> {
-    if response.status != 200 {
-        return Err(NetworkError::Transport);
+// LoginRequired can delete the saved session. Only use it for explicit
+// authentication failures, never a server error or an incomplete response.
+fn portal_response(response: &Response) -> Result<Value, NetworkError> {
+    match response.status {
+        401 | 403 => return Err(NetworkError::LoginRequired),
+        200 => {}
+        _ => return Err(NetworkError::Transport),
     }
-    serde_json::from_str(&response.body).map_err(|_| NetworkError::InvalidResponse)
+    let body: Value =
+        serde_json::from_str(&response.body).map_err(|_| NetworkError::InvalidResponse)?;
+    match body["code"].as_i64() {
+        Some(1 | 401 | 403) => Err(NetworkError::LoginRequired),
+        Some(200) => Ok(body),
+        _ => Err(NetworkError::InvalidResponse),
+    }
 }
 
 /// Credentials are held in memory only. Do not derive Debug, Clone or Serialize.
@@ -137,27 +147,22 @@ impl<T: Transport> SchoolSession<T> {
             headers: self.portal_headers(),
             body: Some(json!({"refreshToken":self.refresh_token})),
         };
-        let raw = self.transport.send(&request)?;
-        if [401, 403].contains(&raw.status) {
-            return Err(NetworkError::LoginRequired);
-        }
-        let response = json_response(raw)?;
+        let response = portal_response(&self.transport.send(&request)?)?;
         let data = response
             .get("content")
             .and_then(Value::as_object)
-            .ok_or(NetworkError::LoginRequired)?;
+            .ok_or(NetworkError::InvalidResponse)?;
         let token = data
             .get("token")
             .and_then(Value::as_str)
+            .map(str::trim)
             .filter(|token| !token.is_empty())
-            .ok_or(NetworkError::LoginRequired)?;
-        if response.get("code").and_then(Value::as_i64) != Some(200) {
-            return Err(NetworkError::LoginRequired);
-        }
+            .ok_or(NetworkError::InvalidResponse)?;
         self.portal_token = token.into();
         if let Some(refresh) = data
             .get("refreshToken")
             .and_then(Value::as_str)
+            .map(str::trim)
             .filter(|v| !v.is_empty())
         {
             self.refresh_token = refresh.into();
@@ -182,28 +187,11 @@ impl<T: Transport> SchoolSession<T> {
                 },
             };
             let response = self.transport.send(&request)?;
-            let status = response.status;
-            if [401, 403].contains(&status) {
-                if retry && !self.refresh_token.is_empty() {
-                    self.refresh()?;
-                    continue;
-                }
-                return Err(NetworkError::LoginRequired);
+            match portal_response(&response) {
+                Ok(_) => return Ok(response.body),
+                Err(NetworkError::LoginRequired) if retry => self.refresh()?,
+                Err(error) => return Err(error),
             }
-            let body: Value =
-                serde_json::from_str(&response.body).map_err(|_| NetworkError::InvalidResponse)?;
-            let code = body.get("code").and_then(Value::as_i64);
-            if matches!(code, Some(1 | 401 | 403)) {
-                if retry && !self.refresh_token.is_empty() {
-                    self.refresh()?;
-                    continue;
-                }
-                return Err(NetworkError::LoginRequired);
-            }
-            if status != 200 || code != Some(200) {
-                return Err(NetworkError::InvalidResponse);
-            }
-            return Ok(response.body);
         }
         Err(NetworkError::LoginRequired)
     }
@@ -658,6 +646,48 @@ mod tests {
         assert_eq!(session.semesters().unwrap(), vec!["term"]);
         assert_eq!(session.transport.requests.borrow().len(), 3);
         assert_eq!(session.portal_token, "new");
+    }
+    #[test]
+    fn refresh_only_expires_on_an_auth_rejection() {
+        for (body, expected) in [
+            (r#"{"code":500}"#, NetworkError::InvalidResponse),
+            (
+                r#"{"code":200,"content":{}}"#,
+                NetworkError::InvalidResponse,
+            ),
+            (
+                r#"{"code":200,"content":{"token":"  "}}"#,
+                NetworkError::InvalidResponse,
+            ),
+            (r#"{"code":1}"#, NetworkError::LoginRequired),
+            (r#"{"code":401}"#, NetworkError::LoginRequired),
+            (r#"{"code":403}"#, NetworkError::LoginRequired),
+        ] {
+            let stub = Stub {
+                requests: RefCell::new(Vec::new()),
+                responses: RefCell::new(vec![response(r#"{"code":403}"#), response(body)]),
+            };
+            let mut session =
+                SchoolSession::new(stub, "old".into(), "refresh".into(), "01".into()).unwrap();
+            assert_eq!(session.semesters().unwrap_err(), expected);
+            assert_eq!(session.portal_token, "old");
+            assert_eq!(session.refresh_token, "refresh");
+            assert_eq!(session.transport.requests.borrow().len(), 2);
+        }
+    }
+    #[test]
+    fn portal_server_error_does_not_trigger_a_refresh() {
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![Response {
+                status: 503,
+                body: r#"{"code":1}"#.into(),
+            }]),
+        };
+        let mut session =
+            SchoolSession::new(stub, "old".into(), "refresh".into(), "01".into()).unwrap();
+        assert_eq!(session.semesters().unwrap_err(), NetworkError::Transport);
+        assert_eq!(session.transport.requests.borrow().len(), 1);
     }
     #[test]
     fn temporary_refresh_failure_does_not_become_login_expiry() {
