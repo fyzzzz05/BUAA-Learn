@@ -1,13 +1,28 @@
-import type {BatchFetchState, CoursePackOverview, JobItem} from '../../app/types'
+import type {BatchFetchLesson, BatchFetchState, CoursePackOverview, JobItem} from '../../app/types'
 
-export function countBatchAvailableLessons(batch: Pick<BatchFetchState, 'completed' | 'partial'> | null | undefined): number {
+export function hasExportableBatchMaterial(
+  lesson: Pick<BatchFetchLesson, 'has_transcript' | 'has_slides' | 'has_summary' | 'has_chapters'>,
+): boolean {
+  return Boolean(lesson.has_transcript || lesson.has_slides || lesson.has_summary || lesson.has_chapters)
+}
+
+export function countBatchAvailableLessons(
+  batch: Pick<BatchFetchState, 'completed'> & {
+    lessons?: ReadonlyArray<Pick<BatchFetchLesson, 'has_transcript' | 'has_slides' | 'has_summary' | 'has_chapters'>>
+  } | null | undefined,
+): number {
   if (!batch) return 0
-  return (batch.completed ?? 0) + (batch.partial ?? 0)
+  if (Array.isArray(batch.lessons)) {
+    return batch.lessons.filter(hasExportableBatchMaterial).length
+  }
+  return batch.completed ?? 0
 }
 
 export function resolvePackAvailability(
   overview: Pick<CoursePackOverview, 'course_id' | 'summary'> | null | undefined,
-  batch: Pick<BatchFetchState, 'course_id' | 'completed' | 'partial' | 'total'> | null | undefined,
+  batch: (Pick<BatchFetchState, 'course_id' | 'completed' | 'total'> & {
+    lessons?: ReadonlyArray<Pick<BatchFetchLesson, 'has_transcript' | 'has_slides' | 'has_summary' | 'has_chapters'>>
+  }) | null | undefined,
 ): {batchAvailable: number; availableLessons: number; totalLessons: number} {
   const alignedBatch = !overview || !batch || overview.course_id === batch.course_id ? batch : null
   const batchAvailable = countBatchAvailableLessons(alignedBatch)
@@ -18,7 +33,9 @@ export function resolvePackAvailability(
 
 export function needsOverviewReconcile(
   overview: Pick<CoursePackOverview, 'course_id' | 'summary' | 'lessons'> | null | undefined,
-  batch: Pick<BatchFetchState, 'course_id' | 'completed' | 'partial' | 'lessons'> | null | undefined,
+  batch: (Pick<BatchFetchState, 'course_id' | 'completed'> & {
+    lessons: ReadonlyArray<Pick<BatchFetchLesson, 'has_transcript' | 'has_slides' | 'has_summary' | 'has_chapters'>>
+  }) | null | undefined,
   selectedCourseId: string,
 ): string | null {
   if (!selectedCourseId || !overview || !batch) return null

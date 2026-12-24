@@ -156,13 +156,13 @@ export function CoursePackPage({
         api<CoursePackRunState>(`/courses/${encodeURIComponent(id)}/pack/run`),
       ])
       if (loadSeqRef.current !== seq) return
+      if (runData.status !== 'running' && runData.run_id && !silent) {
+        handledRunIdRef.current = runData.run_id
+      }
       setOverview(packData)
       setBatch(batchData)
       setConfig(normalizeToCustom(packData.config))
       setRunState(runData)
-      if (runData.status !== 'running' && runData.run_id && !silent) {
-        handledRunIdRef.current = runData.run_id
-      }
     } catch (err) {
       if (loadSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : '无法加载课程资料包')
@@ -227,6 +227,38 @@ export function CoursePackPage({
   }, [selectedCourseId, reconcileKey, pipelineRunning, loadCoursePack])
 
   useEffect(() => {
+    if (!selectedCourseId || !runState?.run_id) return
+    if (runState.status !== 'completed' && runState.status !== 'failed') return
+    if (handledRunIdRef.current === runState.run_id) return
+    handledRunIdRef.current = runState.run_id
+    void (async () => {
+      void refresh()
+      if (runState.status === 'completed') {
+        const result = runState.result
+        if (result?.empty_diff) {
+          notify(result.message || '自上次导出以来没有新增或变更课次', 'default')
+        } else if (result?.download_url && result.filename) {
+          const fmt: PackFormat = result.filename.endsWith('.pdf') ? 'pdf' : 'zip'
+          const outcome = await triggerDownload(
+            result.download_url,
+            result.filename,
+            fmt,
+            selectedCourse?.name || 'BUAA Learn 资料包',
+          )
+          if (outcome === 'fallback' || outcome === 'shared') {
+            notify(`已导出 ${result.included_lessons} 讲（${result.filename}）`, 'success')
+          } else if (outcome === 'cancelled') {
+            notify('已生成资料包，可随时点击「下载上次」选择保存位置', 'default')
+          }
+        }
+      } else {
+        notify(runState.error || '资料包导出失败', 'danger')
+      }
+      await loadCoursePack(selectedCourseId, true)
+    })()
+  }, [runState, selectedCourseId, selectedCourse?.name, loadCoursePack, notify, triggerDownload, refresh])
+
+  useEffect(() => {
     if (!pipelineRunning || !selectedCourseId) return
     let cancelled = false
     const timer = window.setInterval(async () => {
@@ -240,41 +272,7 @@ export function CoursePackPage({
         prevBatchRunningRef.current = nextBatch.status === 'running'
         setRunState(nextRun)
         setBatch(nextBatch)
-        if (
-          nextRun.status === 'completed' &&
-          nextRun.run_id &&
-          handledRunIdRef.current !== nextRun.run_id
-        ) {
-          handledRunIdRef.current = nextRun.run_id
-          void refresh()
-          const result = nextRun.result
-          if (result?.empty_diff) {
-            notify(result.message || '自上次导出以来没有新增或变更课次', 'default')
-          } else if (result?.download_url && result.filename) {
-            const fmt: PackFormat = result.filename.endsWith('.pdf') ? 'pdf' : 'zip'
-            const outcome = await triggerDownload(
-              result.download_url,
-              result.filename,
-              fmt,
-              selectedCourse?.name || 'BUAA Learn 资料包',
-            )
-            if (outcome === 'fallback' || outcome === 'shared') {
-              notify(`已导出 ${result.included_lessons} 讲（${result.filename}）`, 'success')
-            } else if (outcome === 'cancelled') {
-              notify('已生成资料包，可随时点击「下载上次」选择保存位置', 'default')
-            }
-          }
-          await loadCoursePack(selectedCourseId, true)
-        } else if (
-          nextRun.status === 'failed' &&
-          nextRun.run_id &&
-          handledRunIdRef.current !== nextRun.run_id
-        ) {
-          handledRunIdRef.current = nextRun.run_id
-          void refresh()
-          notify(nextRun.error || '资料包导出失败', 'danger')
-          await loadCoursePack(selectedCourseId, true)
-        } else if (batchFinished) {
+        if (batchFinished && nextRun.status !== 'completed' && nextRun.status !== 'failed') {
           void refresh()
           await loadCoursePack(selectedCourseId, true)
         }
@@ -286,7 +284,7 @@ export function CoursePackPage({
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [pipelineRunning, selectedCourseId, selectedCourse?.name, loadCoursePack, notify, triggerDownload, refresh])
+  }, [pipelineRunning, selectedCourseId, loadCoursePack, refresh])
 
   const saveConfig = useCallback(
     async (next: CoursePackConfig) => {

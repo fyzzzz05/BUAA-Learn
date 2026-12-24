@@ -6,15 +6,47 @@ import {
   resolvePackAvailability,
 } from './packState.ts'
 
-test('resolvePackAvailability uses batch availability when overview snapshot is stale', () => {
+const readyLesson = {has_transcript: true, has_slides: true, has_summary: true, has_chapters: true}
+const partialWithSlides = {has_transcript: false, has_slides: true, has_summary: false, has_chapters: false}
+const emptyPartialLesson = {has_transcript: false, has_slides: false, has_summary: false, has_chapters: false}
+
+test('resolvePackAvailability uses batch lessons with actual materials and excludes empty partials', () => {
   const overview = {
     course_id: 'c1',
     summary: {total_lessons: 7, available_lessons: 0, new_lessons: 0, updated_lessons: 0, unchanged_lessons: 7, missing_items: []},
   }
-  const batch = {course_id: 'c1', completed: 4, partial: 2, total: 7}
+  const batch = {
+    course_id: 'c1',
+    completed: 4,
+    partial: 3,
+    total: 7,
+    lessons: [
+      readyLesson,
+      readyLesson,
+      readyLesson,
+      readyLesson,
+      partialWithSlides,
+      emptyPartialLesson,
+      emptyPartialLesson,
+    ],
+  }
   assert.deepEqual(resolvePackAvailability(overview, batch), {
-    batchAvailable: 6,
-    availableLessons: 6,
+    batchAvailable: 5,
+    availableLessons: 5,
+    totalLessons: 7,
+  })
+
+  // All partial lessons empty -> available stays 0 so export is not enabled prematurely.
+  const emptyBatch = {
+    course_id: 'c1',
+    completed: 0,
+    partial: 2,
+    total: 2,
+    lessons: [emptyPartialLesson, emptyPartialLesson],
+  }
+  assert.deepEqual(resolvePackAvailability(overview, emptyBatch), {
+    batchAvailable: 0,
+    availableLessons: 0,
     totalLessons: 7,
   })
 })
@@ -24,7 +56,13 @@ test('resolvePackAvailability ignores mismatched course batch state', () => {
     course_id: 'c1',
     summary: {total_lessons: 3, available_lessons: 1, new_lessons: 0, updated_lessons: 0, unchanged_lessons: 3, missing_items: []},
   }
-  const batch = {course_id: 'c2', completed: 5, partial: 1, total: 6}
+  const batch = {
+    course_id: 'c2',
+    completed: 5,
+    partial: 1,
+    total: 6,
+    lessons: Array.from({length: 6}, () => readyLesson),
+  }
   assert.deepEqual(resolvePackAvailability(overview, batch), {
     batchAvailable: 0,
     availableLessons: 1,
@@ -42,7 +80,15 @@ test('needsOverviewReconcile flags when batch reports more ready lessons or more
     course_id: 'c1',
     completed: 4,
     partial: 2,
-    lessons: Array.from({length: 7}, (_, i) => ({lesson_id: `l${i}`})),
+    lessons: [
+      readyLesson,
+      readyLesson,
+      readyLesson,
+      readyLesson,
+      partialWithSlides,
+      partialWithSlides,
+      emptyPartialLesson,
+    ],
   }
   assert.equal(needsOverviewReconcile(staleOverview, freshBatch, 'c1'), 'c1:6:7')
   assert.equal(needsOverviewReconcile(staleOverview, freshBatch, 'c2'), null)
@@ -55,7 +101,7 @@ test('needsOverviewReconcile flags when batch reports more ready lessons or more
 
   const moreLessonsBatch = {
     ...freshBatch,
-    lessons: Array.from({length: 8}, (_, i) => ({lesson_id: `l${i}`})),
+    lessons: [...freshBatch.lessons, emptyPartialLesson],
   }
   assert.equal(needsOverviewReconcile(syncedOverview, moreLessonsBatch, 'c1'), 'c1:6:8')
 })
