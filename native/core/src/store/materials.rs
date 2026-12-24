@@ -29,9 +29,6 @@ impl Store {
                 .cloned()
                 .ok_or(StoreError::InvalidAnalysis)?,
         )?;
-        if segments.is_empty() && slides.is_empty() {
-            return Err(StoreError::InvalidAnalysis);
-        }
         let mut ids = HashSet::new();
         for (i, row) in segments.iter().enumerate() {
             if row.id != format!("s{i}")
@@ -144,6 +141,22 @@ impl Store {
                 videos.push(serde_json::json!({"url":url,"type":kind,"duration":duration}));
             }
             stored["videos"] = serde_json::json!(videos);
+        }
+        let has_chapters = stored
+            .get("platform_chapters")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| !rows.is_empty());
+        let has_summary = stored
+            .get("platform_summary")
+            .and_then(Value::as_object)
+            .is_some_and(|obj| !obj.is_empty());
+        let has_videos = stored
+            .get("videos")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| !rows.is_empty());
+        if segments.is_empty() && slides.is_empty() && !has_videos && !has_chapters && !has_summary
+        {
+            return Err(StoreError::InvalidAnalysis);
         }
         if let Some(rows) = material.get("limitations") {
             if !rows

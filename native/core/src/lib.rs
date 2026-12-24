@@ -237,7 +237,11 @@ pub fn parse_catalogue(body: &str) -> Result<Vec<Lesson>, PortalDataError> {
                 .and_then(|v| v.get("contents"))
                 .is_some_and(|v| match v {
                     Value::Null | Value::Bool(false) => false,
-                    Value::String(s) => !s.is_empty(),
+                    Value::String(s) => {
+                        let trimmed = s.trim();
+                        !trimmed.is_empty()
+                            && !matches!(trimmed, "[]" | "{}" | "null" | "false" | "0")
+                    }
                     Value::Array(a) => !a.is_empty(),
                     Value::Object(o) => !o.is_empty(),
                     Value::Number(n) => n.as_f64().is_some_and(|v| v != 0.0),
@@ -247,7 +251,7 @@ pub fn parse_catalogue(body: &str) -> Result<Vec<Lesson>, PortalDataError> {
                 .get("playback")
                 .and_then(|v| v.get("url"))
                 .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty());
+                .is_some_and(|s| !s.trim().is_empty());
             let duration = playback.and_then(|v| v.get("contents_duration"));
             let duration_seconds = match duration {
                 None | Some(Value::Null) => 0,
@@ -258,11 +262,15 @@ pub fn parse_catalogue(body: &str) -> Result<Vec<Lesson>, PortalDataError> {
                 }
                 _ => return Err(PortalDataError::InvalidResponse),
             };
+            let recording_course_id = scalar(row.get("course_id"))
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty() && s != "0")
+                .unwrap_or_default();
             Ok(Lesson {
                 id,
                 title,
                 teachers: scalar(row.get("lecturer_name")).unwrap_or_default(),
-                recording_course_id: scalar(row.get("course_id")).unwrap_or_default(),
+                recording_course_id,
                 start_at,
                 has_recording: has_contents || has_url,
                 duration_seconds,
@@ -335,12 +343,14 @@ mod tests {
     }
     #[test]
     fn catalogue_distinguishes_recordings_and_future_lessons() {
-        let body = r#"{"code":0,"result":{"data":[{"sub_id":4,"title":"第一课","start_at":123,"content":"{\"save_playback\":{\"contents\":[1],\"contents_duration\":60}}"},{"sub_id":"5","content":"{}"}]}}"#;
+        let body = r#"{"code":0,"result":{"data":[{"sub_id":4,"course_id":0,"title":"第一课","start_at":123,"content":"{\"save_playback\":{\"contents\":[1],\"contents_duration\":60}}"},{"sub_id":"5","content":"{}"},{"sub_id":"6","content":"{\"save_playback\":{\"contents\":\"[]\"},\"playback\":{\"url\":\"  \"}}"}]}}"#;
         let lessons = parse_catalogue(body).unwrap();
-        assert_eq!(lessons.len(), 2);
+        assert_eq!(lessons.len(), 3);
         assert!(lessons[0].has_recording);
+        assert_eq!(lessons[0].recording_course_id, "");
         assert_eq!(lessons[0].duration_seconds, 60);
         assert!(!lessons[1].has_recording);
+        assert!(!lessons[2].has_recording);
     }
     #[test]
     fn catalogue_does_not_silently_accept_failures_or_corrupt_lesson_content() {

@@ -251,7 +251,9 @@ impl SyncService {
                     let mut body = json!(l);
                     body["course_id"] = json!(id);
                     body["course_name"] = c["name"].clone();
-                    if l.recording_course_id.is_empty() {
+                    if l.recording_course_id.trim().is_empty()
+                        || l.recording_course_id.trim() == "0"
+                    {
                         body["recording_course_id"] = json!(rid);
                     }
                     if let Some(t) =
@@ -266,31 +268,83 @@ impl SyncService {
                 records
             }
             Work::Materials(id, reason) => {
-                if !s.credentials()["recording"].is_string() {
-                    let course_info = {
-                        let db = self.db.lock().unwrap();
-                        let lesson = db.get(o, Kind::Lesson, &id).map_err(invalid)?;
-                        let cid = lesson
-                            .as_ref()
-                            .map(|l| field(l, "course_id").to_owned())
-                            .unwrap_or_default();
-                        let task_id = if cid.is_empty() {
-                            String::new()
-                        } else {
-                            db.get(o, Kind::Course, &cid)
-                                .map_err(invalid)?
-                                .map(|c| field(&c, "task_id").to_owned())
-                                .unwrap_or_default()
-                        };
-                        (cid, task_id)
+                let (cid, task_id, lesson_rid, course_rid) = {
+                    let db = self.db.lock().unwrap();
+                    let lesson = db.get(o, Kind::Lesson, &id).map_err(invalid)?;
+                    let cid = lesson
+                        .as_ref()
+                        .map(|l| field(l, "course_id").to_owned())
+                        .unwrap_or_default();
+                    let lesson_rid = lesson
+                        .as_ref()
+                        .map(|l| field(l, "recording_course_id").trim().to_owned())
+                        .filter(|v| !v.is_empty() && v != "0")
+                        .unwrap_or_default();
+                    let course = if cid.is_empty() {
+                        None
+                    } else {
+                        db.get(o, Kind::Course, &cid).map_err(invalid)?
                     };
-                    if !course_info.0.is_empty() {
-                        let _ = self
-                            .auth
-                            .recording_id(a, s, &course_info.0, &course_info.1)?;
+                    let task_id = course
+                        .as_ref()
+                        .map(|c| field(c, "task_id").to_owned())
+                        .unwrap_or_default();
+                    let course_rid = course
+                        .as_ref()
+                        .map(|c| field(c, "recording_id").trim().to_owned())
+                        .filter(|v| !v.is_empty() && v != "0")
+                        .unwrap_or_default();
+                    (cid, task_id, lesson_rid, course_rid)
+                };
+                let persist_rid = |fresh_rid: &str| -> Result<(), Error> {
+                    if fresh_rid.is_empty() || fresh_rid == "0" || cid.is_empty() {
+                        return Ok(());
+                    }
+                    self.db
+                        .lock()
+                        .unwrap()
+                        .merge_school_records(
+                            o,
+                            &[
+                                json!({"kind":"course","id":cid,"body":{"recording_id":fresh_rid}}),
+                                json!({"kind":"lesson","id":id,"body":{"course_id":cid,"recording_course_id":fresh_rid}}),
+                            ],
+                        )
+                        .map_err(invalid)
+                };
+                let mut refreshed_entry = false;
+                if !cid.is_empty()
+                    && (!s.credentials()["recording"].is_string()
+                        || (lesson_rid.is_empty() && course_rid.is_empty()))
+                {
+                    let fresh_rid = self.auth.recording_id(a, s, &cid, &task_id)?;
+                    refreshed_entry = true;
+                    if lesson_rid.is_empty() {
+                        persist_rid(&fresh_rid)?;
                     }
                 }
-                return self.materials.fetch(o, s, id, reason);
+                match self.materials.fetch(o, s, id.clone(), reason) {
+                    Ok(()) => return Ok(()),
+                    Err(Error::MissingMaterials)
+                        if !refreshed_entry
+                            && !cid.is_empty()
+                            && matches!(reason, FetchReason::Open | FetchReason::Refresh) =>
+                    {
+                        match self.auth.recording_id(a, s, &cid, &task_id) {
+                            Ok(fresh_rid) => {
+                                if !fresh_rid.is_empty() && fresh_rid != "0" {
+                                    persist_rid(&fresh_rid)?;
+                                }
+                                return self.materials.fetch(o, s, id, reason);
+                            }
+                            Err(e @ (Error::LoginRequired | Error::RecordingAuth)) => {
+                                return Err(e);
+                            }
+                            Err(_) => return Err(Error::MissingMaterials),
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
             }
         };
         self.db

@@ -107,8 +107,18 @@ export function LessonWorkspacePage({
   onNavigate: (href: string) => void
 }) {
   const {state, login, enqueueAction, notify} = useApp()
-  const {courseData, loadingCourse, error, syncError, refreshCatalogue, reloadLesson, lessonData, loadingLesson} =
-    useLessonWorkspace(courseId, lessonId, onNavigate)
+  const {
+    courseData,
+    loadingCourse,
+    error,
+    syncError,
+    materialError,
+    refreshCatalogue,
+    reloadLesson,
+    fetchMaterials,
+    lessonData,
+    loadingLesson,
+  } = useLessonWorkspace(courseId, lessonId, onNavigate)
   const [refiningClues, setRefiningClues] = useState(false)
 
   const [catalogOpen, setCatalogOpen] = useState(() =>
@@ -533,12 +543,7 @@ export function LessonWorkspacePage({
                       type="button"
                       className="wb-btn wb-btn-primary"
                       disabled={!state?.auth.logged_in || !lesson.has_recording || busyLesson}
-                      onClick={() =>
-                        void enqueueAction(
-                          lessonPath(lesson.id, 'materials'),
-                          '正在获取课堂材料与字幕…',
-                        )
-                      }
+                      onClick={() => void fetchMaterials(lesson.id, '正在获取课堂材料与字幕…')}
                     >
                       <Download size={14} aria-hidden="true" />
                       <span>{busyLesson ? '获取中…' : '获取材料'}</span>
@@ -597,12 +602,7 @@ export function LessonWorkspacePage({
                       type="button"
                       className="wb-btn wb-btn-ghost wb-btn-xs"
                       disabled={busyLesson}
-                      onClick={() =>
-                        void enqueueAction(
-                          lessonPath(lesson.id, 'materials'),
-                          '正在刷新课堂材料…',
-                        )
-                      }
+                      onClick={() => void fetchMaterials(lesson.id, '正在刷新课堂材料…')}
                     >
                       <RefreshCw size={13} aria-hidden="true" />
                       <span>刷新材料</span>
@@ -684,6 +684,41 @@ export function LessonWorkspacePage({
                       <SkeletonBlock className="h-32 w-full" />
                       <SkeletonBlock className="h-32 w-full" />
                     </div>
+                  ) : materialError && !materials ? (
+                    <EmptyState
+                      compact
+                      icon={<AlertTriangle size={24} />}
+                      title={materialError}
+                      description={
+                        materialError.includes('尚不可用')
+                          ? '该课次可能仍在学校平台处理或暂未开放，可稍后重试或切换左侧其他课次。'
+                          : undefined
+                      }
+                      action={
+                        <div className="wb-inline-actions">
+                          {state?.auth.logged_in && lesson.has_recording && (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-secondary wb-btn-sm"
+                              disabled={busyLesson}
+                              onClick={() => void fetchMaterials(lesson.id, '正在重新获取课堂材料…')}
+                            >
+                              <RefreshCw size={14} aria-hidden="true" />
+                              <span>重试获取</span>
+                            </button>
+                          )}
+                          {(state?.auth.recording_authorized === false || /重新登录|录播授权/.test(materialError)) && (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-primary wb-btn-sm"
+                              onClick={() => void login()}
+                            >
+                              重新登录
+                            </button>
+                          )}
+                        </div>
+                      }
+                    />
                   ) : null}
                 </div>
               )}
@@ -902,12 +937,7 @@ export function LessonWorkspacePage({
                                 type="button"
                                 className="wb-btn wb-btn-primary wb-btn-sm"
                                 disabled={busyLesson}
-                                onClick={() =>
-                                  void enqueueAction(
-                                    lessonPath(lesson.id, 'materials'),
-                                    '正在获取课堂材料与字幕…',
-                                  )
-                                }
+                                onClick={() => void fetchMaterials(lesson.id, '正在获取课堂材料与字幕…')}
                               >
                                 <Download size={14} aria-hidden="true" />
                                 <span>获取材料</span>

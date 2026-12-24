@@ -39,20 +39,44 @@ impl MaterialService {
         {
             return Ok(());
         }
-        let l = self
+        let mut l = self
             .db
             .lock()
             .unwrap()
             .get(o, Kind::Lesson, &id)
             .map_err(invalid)?
             .ok_or(Error::InvalidResponse)?;
-        let rid = field(&l, "recording_course_id");
-        let course = field(&l, "course_id");
-        if l["has_recording"] != true || rid.is_empty() {
+        let course = field(&l, "course_id").to_owned();
+        if l["has_recording"] != true {
             return Err(Error::MissingMaterials);
         }
+        let mut rid = field(&l, "recording_course_id").trim().to_owned();
+        if rid.is_empty() || rid == "0" {
+            let fallback = if course.is_empty() {
+                String::new()
+            } else {
+                self.db
+                    .lock()
+                    .unwrap()
+                    .get(o, Kind::Course, &course)
+                    .map_err(invalid)?
+                    .map(|c| field(&c, "recording_id").trim().to_owned())
+                    .filter(|v| !v.is_empty() && v != "0")
+                    .unwrap_or_default()
+            };
+            if fallback.is_empty() {
+                return Err(Error::MissingMaterials);
+            }
+            rid = fallback;
+            l["recording_course_id"] = json!(rid);
+            self.db
+                .lock()
+                .unwrap()
+                .put(o, Kind::Lesson, &id, &l)
+                .map_err(invalid)?;
+        }
         let mut m = json!(s.materials_with_duration(
-            rid,
+            &rid,
             &id,
             l["duration_seconds"].as_f64().unwrap_or_default()
         )?);
@@ -61,7 +85,7 @@ impl MaterialService {
         self.db
             .lock()
             .unwrap()
-            .save_materials(o, course, &id, &m)
+            .save_materials(o, &course, &id, &m)
             .map_err(invalid)?;
         // Selecting a lesson must never opt the student into model calls.
         if opening_lesson {
