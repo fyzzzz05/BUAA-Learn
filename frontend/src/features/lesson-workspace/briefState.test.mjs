@@ -7,7 +7,7 @@ const {outputFiles: [bundle]} = buildSync({
   entryPoints: [fileURLToPath(new URL('./briefState.ts', import.meta.url))],
   bundle: true, write: false, format: 'esm', target: 'es2022',
 })
-const {extractPlatformBrief, resolveBriefViewState} = await import(
+const {extractPlatformBrief, resolveBriefViewState, reconcileTrackedMaterialJobs} = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.text).toString('base64')}`
 )
 
@@ -116,4 +116,34 @@ test('resolveBriefViewState distinguishes loading, error, no_summary, and unfetc
     }),
     'unfetched',
   )
+})
+
+test('reconcileTrackedMaterialJobs preserves and settles per-lesson failures across lesson switches', () => {
+  const initialTracked = {lessonA: 'job-a', lessonC: 'job-c'}
+  const initialErrors = {}
+
+  // While job-a is still queued/running, tracking stays intact (even if user is viewing cached lessonB).
+  const running = reconcileTrackedMaterialJobs(initialTracked, initialErrors, [
+    {id: 'job-a', kind: 'materials', target: 'lessonA', status: 'running'},
+    {id: 'job-c', kind: 'materials', target: 'lessonC', status: 'queued'},
+  ])
+  assert.equal(running.changed, false)
+  assert.deepEqual(running.trackedJobs, initialTracked)
+
+  // When job-a fails while viewing lessonB, lessonA's failure message is recorded so returning to A shows it.
+  const settled = reconcileTrackedMaterialJobs(initialTracked, {lessonC: 'old error'}, [
+    {
+      id: 'job-a',
+      kind: 'materials',
+      target: 'lessonA',
+      status: 'failed',
+      message: '学校接口返回业务异常（search-ppt，业务码 5009）',
+    },
+    {id: 'job-c', kind: 'materials', target: 'lessonC', status: 'completed'},
+  ])
+  assert.equal(settled.changed, true)
+  assert.deepEqual(settled.trackedJobs, {})
+  assert.deepEqual(settled.materialErrors, {
+    lessonA: '学校接口返回业务异常（search-ppt，业务码 5009）',
+  })
 })

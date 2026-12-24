@@ -1,4 +1,4 @@
-import type {LessonMaterials, PlatformChapter} from '@/app/types'
+import type {JobItem, LessonMaterials, PlatformChapter} from '@/app/types'
 
 export interface PlatformBriefContent {
   chapters: PlatformChapter[]
@@ -17,6 +17,41 @@ export type BriefViewState =
   | 'no_recording'
   | 'login_required'
   | 'unfetched'
+
+export interface TrackedMaterialJobUpdate {
+  trackedJobs: Record<string, string>
+  materialErrors: Record<string, string>
+  changed: boolean
+}
+
+export function reconcileTrackedMaterialJobs(
+  trackedJobs: Record<string, string>,
+  materialErrors: Record<string, string>,
+  jobs: JobItem[] | undefined,
+): TrackedMaterialJobUpdate {
+  if (!jobs?.length) return {trackedJobs, materialErrors, changed: false}
+  let nextTracked = trackedJobs
+  let nextErrors = materialErrors
+  let changed = false
+
+  for (const [lessonId, jobId] of Object.entries(trackedJobs)) {
+    const job = jobs.find(item => item.id === jobId)
+    if (!job || job.status === 'queued' || job.status === 'running') continue
+    if (!changed) {
+      nextTracked = {...trackedJobs}
+      nextErrors = {...materialErrors}
+      changed = true
+    }
+    delete nextTracked[lessonId]
+    if (job.status === 'failed' || job.status === 'interrupted') {
+      nextErrors[lessonId] = job.message || '课堂材料尚不可用'
+    } else if (job.status === 'completed') {
+      delete nextErrors[lessonId]
+    }
+  }
+
+  return {trackedJobs: nextTracked, materialErrors: nextErrors, changed}
+}
 
 export function extractPlatformBrief(materials?: LessonMaterials | null): PlatformBriefContent {
   const chapters = materials?.platform_chapters ?? []
