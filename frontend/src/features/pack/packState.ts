@@ -1,4 +1,17 @@
-import type {BatchFetchLesson, BatchFetchState, CoursePackOverview, JobItem} from '../../app/types'
+import type {BatchFetchLesson, BatchFetchState, CoursePackOverview, CoursePackRunState, JobItem} from '../../app/types'
+
+export interface CourseScopedRunState {
+  courseId: string
+  state: CoursePackRunState
+}
+
+export function selectCourseRunState(
+  entry: CourseScopedRunState | null | undefined,
+  selectedCourseId: string,
+): CoursePackRunState | null {
+  if (!entry || !selectedCourseId || entry.courseId !== selectedCourseId) return null
+  return entry.state
+}
 
 export function hasExportableBatchMaterial(
   lesson: Pick<BatchFetchLesson, 'has_transcript' | 'has_slides' | 'has_summary' | 'has_chapters'>,

@@ -6,6 +6,7 @@ use super::*;
 pub enum FetchReason {
     Open,
     Refresh,
+    Batch,
     Automation,
 }
 pub(crate) struct MaterialEvent {

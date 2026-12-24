@@ -36,6 +36,8 @@ import {
   completedCourseJobKey,
   needsOverviewReconcile,
   resolvePackAvailability,
+  selectCourseRunState,
+  type CourseScopedRunState,
 } from './packState'
 
 const MIME_BY_FORMAT: Record<PackFormat, string> = {
@@ -100,14 +102,15 @@ export function CoursePackPage({
   const [overview, setOverview] = useState<CoursePackOverview | null>(null)
   const [batch, setBatch] = useState<BatchFetchState | null>(null)
   const [config, setConfig] = useState<CoursePackConfig | null>(null)
-  const [runState, setRunState] = useState<CoursePackRunState | null>(null)
+  const [runEntry, setRunEntry] = useState<CourseScopedRunState | null>(null)
+  const runState = selectCourseRunState(runEntry, selectedCourseId)
   const [loadingPack, setLoadingPack] = useState(false)
   const [startingRun, setStartingRun] = useState(false)
   const [refreshingMaterials, setRefreshingMaterials] = useState(false)
   const [error, setError] = useState('')
   const [lessonsOpen, setLessonsOpen] = useState(false)
   const [lessonFilterOpen, setLessonFilterOpen] = useState(false)
-  const handledRunIdRef = useRef<string | null>(null)
+  const handledRunIdsRef = useRef<Set<string>>(new Set())
   const prevBatchRunningRef = useRef(false)
   const lastCompletedJobRef = useRef<{courseId: string; key: string}>({courseId: '', key: ''})
   const reconciledKeyRef = useRef<string>('')
@@ -157,12 +160,12 @@ export function CoursePackPage({
       ])
       if (loadSeqRef.current !== seq) return
       if (runData.status !== 'running' && runData.run_id && !silent) {
-        handledRunIdRef.current = runData.run_id
+        handledRunIdsRef.current.add(runData.run_id)
       }
       setOverview(packData)
       setBatch(batchData)
       setConfig(normalizeToCustom(packData.config))
-      setRunState(runData)
+      setRunEntry({courseId: id, state: runData})
     } catch (err) {
       if (loadSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : '无法加载课程资料包')
@@ -173,10 +176,9 @@ export function CoursePackPage({
 
   useEffect(() => {
     if (selectedCourseId) {
-      handledRunIdRef.current = null
       prevBatchRunningRef.current = false
       reconciledKeyRef.current = ''
-      setRunState(null)
+      setRunEntry(null)
       void loadCoursePack(selectedCourseId)
     }
   }, [selectedCourseId, loadCoursePack])
@@ -229,8 +231,8 @@ export function CoursePackPage({
   useEffect(() => {
     if (!selectedCourseId || !runState?.run_id) return
     if (runState.status !== 'completed' && runState.status !== 'failed') return
-    if (handledRunIdRef.current === runState.run_id) return
-    handledRunIdRef.current = runState.run_id
+    if (handledRunIdsRef.current.has(runState.run_id)) return
+    handledRunIdsRef.current.add(runState.run_id)
     void (async () => {
       void refresh()
       if (runState.status === 'completed') {
@@ -270,7 +272,7 @@ export function CoursePackPage({
         if (cancelled) return
         const batchFinished = prevBatchRunningRef.current && nextBatch.status !== 'running'
         prevBatchRunningRef.current = nextBatch.status === 'running'
-        setRunState(nextRun)
+        setRunEntry({courseId: selectedCourseId, state: nextRun})
         setBatch(nextBatch)
         if (batchFinished && nextRun.status !== 'completed' && nextRun.status !== 'failed') {
           void refresh()
@@ -339,7 +341,7 @@ export function CoursePackPage({
             }),
           },
         )
-        setRunState(started)
+        setRunEntry({courseId: selectedCourseId, state: started})
       } catch (err) {
         notify(err instanceof Error ? err.message : '无法启动导出任务', 'danger')
       } finally {

@@ -4,6 +4,7 @@ import {
   completedCourseJobKey,
   needsOverviewReconcile,
   resolvePackAvailability,
+  selectCourseRunState,
 } from './packState.ts'
 
 const readyLesson = {has_transcript: true, has_slides: true, has_summary: true, has_chapters: true}
@@ -118,4 +119,14 @@ test('completedCourseJobKey tracks completed batch-fetch and course-sync jobs fo
     'j1:2026-12-22T01:00:00Z|j4:2026-12-22T04:00:00Z',
   )
   assert.equal(completedCourseJobKey(jobs, 'c2'), 'j3:2026-12-22T03:00:00Z')
+})
+
+test('selectCourseRunState ignores stale run state from a previously selected course', () => {
+  const completedC1 = {
+    courseId: 'c1',
+    state: {run_id: 'r1', status: 'completed', stage: 'done', label: '', done: 1, total: 1, percent: 100},
+  }
+  assert.equal(selectCourseRunState(completedC1, 'c1')?.run_id, 'r1')
+  assert.equal(selectCourseRunState(completedC1, 'c2'), null)
+  assert.equal(selectCourseRunState(null, 'c1'), null)
 })
