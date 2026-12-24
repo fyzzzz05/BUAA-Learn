@@ -498,6 +498,26 @@ mod tests {
         let mut empty = material.clone();
         empty["segments"] = serde_json::json!([]);
         assert!(store.save_materials("a", "c", "l", &empty).is_err());
+        let mut video_only = material.clone();
+        video_only["segments"] = serde_json::json!([]);
+        video_only["slides"] = serde_json::json!([]);
+        let video_only_digest = format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&serde_json::json!({"segments":[],"slides":[]})).unwrap()
+            )
+        );
+        video_only["digest"] = serde_json::json!(video_only_digest);
+        video_only["videos"] = serde_json::json!([
+            {"url":"https://resource.msa.buaa.edu.cn/only.mp4","type":"PPT","duration":60.0}
+        ]);
+        store.save_materials("a", "c", "l", &video_only).unwrap();
+        assert_eq!(
+            store.get("a", RecordKind::Material, "l").unwrap().unwrap()["videos"][0]["url"],
+            "https://resource.msa.buaa.edu.cn/only.mp4"
+        );
+        // Restore fixture before testing trigger rollback.
+        store.save_materials("a", "c", "l", &material).unwrap();
         store.db.execute_batch("CREATE TRIGGER fail_lesson BEFORE UPDATE ON records WHEN NEW.kind='lesson' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;").unwrap();
         let mut updated = material.clone();
         updated["fetched_at"] = serde_json::json!("2026-11-02T00:00:00Z");

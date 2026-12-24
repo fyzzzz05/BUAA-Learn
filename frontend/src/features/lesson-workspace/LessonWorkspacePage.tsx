@@ -35,6 +35,7 @@ import {
   StatusBadge,
 } from '@/shared/ui/workbench'
 import {lessonWeek} from './catalogue'
+import {extractPlatformBrief, resolveBriefViewState} from './briefState'
 import {lessonFindings} from './findings'
 import {useLessonWorkspace} from './useLessonWorkspace'
 import {ReplayVideo, SlidesGridView} from './LessonMedia'
@@ -107,8 +108,18 @@ export function LessonWorkspacePage({
   onNavigate: (href: string) => void
 }) {
   const {state, login, enqueueAction, notify} = useApp()
-  const {courseData, loadingCourse, error, syncError, refreshCatalogue, reloadLesson, lessonData, loadingLesson} =
-    useLessonWorkspace(courseId, lessonId, onNavigate)
+  const {
+    courseData,
+    loadingCourse,
+    error,
+    syncError,
+    materialError,
+    refreshCatalogue,
+    reloadLesson,
+    fetchMaterials,
+    lessonData,
+    loadingLesson,
+  } = useLessonWorkspace(courseId, lessonId, onNavigate)
   const [refiningClues, setRefiningClues] = useState(false)
 
   const [catalogOpen, setCatalogOpen] = useState(() =>
@@ -251,13 +262,14 @@ export function LessonWorkspacePage({
   }, [allSegments, analysis?.evidence])
 
   const slides = useMemo(() => materials?.slides ?? [], [materials?.slides])
-  const platformChapters = materials?.platform_chapters ?? []
-  const platformSummary = materials?.platform_summary
-  const hasPlatformBrief = Boolean(
-    platformChapters.length > 0 ||
-      platformSummary?.overview?.trim() ||
-      (platformSummary?.keywords && platformSummary.keywords.length > 0),
-  )
+  const {
+    chapters: platformChapters,
+    overview: platformOverview,
+    keywords: platformKeywords,
+    keyPoints: platformKeyPoints,
+    qaPairs: platformQaPairs,
+    hasBrief: hasPlatformBrief,
+  } = useMemo(() => extractPlatformBrief(materials), [materials])
   const clueStatus = lessonData?.clue_status
   const cluesRefining = refiningClues || Boolean(clueStatus?.running)
 
@@ -313,6 +325,14 @@ export function LessonWorkspacePage({
         (j.status === 'queued' || j.status === 'running'),
     ),
   )
+  const briefViewState = resolveBriefViewState({
+    hasBrief: hasPlatformBrief,
+    hasMaterials: Boolean(materials),
+    busyLesson,
+    materialError,
+    hasRecording: Boolean(lesson?.has_recording),
+    loggedIn: Boolean(state?.auth.logged_in),
+  })
   function openSectionSource(sec: {title: string; start: number; end: number}) {
     const inRange = allSegments.filter(s => s.start >= sec.start - 1 && s.end <= sec.end + 1)
     setInspector({
@@ -528,17 +548,12 @@ export function LessonWorkspacePage({
                 </div>
 
                 <div className="wb-stage-primary-actions">
-                  {allSegments.length === 0 && (
+                  {!materials && (
                     <button
                       type="button"
                       className="wb-btn wb-btn-primary"
                       disabled={!state?.auth.logged_in || !lesson.has_recording || busyLesson}
-                      onClick={() =>
-                        void enqueueAction(
-                          lessonPath(lesson.id, 'materials'),
-                          '正在获取课堂材料与字幕…',
-                        )
-                      }
+                      onClick={() => void fetchMaterials(lesson.id, '正在获取课堂材料与字幕…')}
                     >
                       <Download size={14} aria-hidden="true" />
                       <span>{busyLesson ? '获取中…' : '获取材料'}</span>
@@ -592,20 +607,15 @@ export function LessonWorkspacePage({
                       <span>TXT</span>
                     </FileLink>
                   )}
-                  {state?.auth.logged_in && lesson.has_recording && allSegments.length > 0 && (
+                  {state?.auth.logged_in && lesson.has_recording && Boolean(materials) && (
                     <button
                       type="button"
                       className="wb-btn wb-btn-ghost wb-btn-xs"
                       disabled={busyLesson}
-                      onClick={() =>
-                        void enqueueAction(
-                          lessonPath(lesson.id, 'materials'),
-                          '正在刷新课堂材料…',
-                        )
-                      }
+                      onClick={() => void fetchMaterials(lesson.id, '正在刷新课堂材料…')}
                     >
                       <RefreshCw size={13} aria-hidden="true" />
-                      <span>刷新材料</span>
+                      <span>{busyLesson ? '刷新中…' : '刷新材料'}</span>
                     </button>
                   )}
                 </div>
@@ -616,10 +626,38 @@ export function LessonWorkspacePage({
               {/* Tab 1: Zhixue BUAA Smart Brief */}
               {activeTab === 'timeline' && (
                 <div className="wb-timeline-pane">
-                  {platformSummary?.keywords && platformSummary.keywords.length > 0 && (
+                  {materialError && materials && (
+                    <div className="wb-brief-error-bar" role="alert">
+                      <span>{materialError}</span>
+                      <div className="wb-inline-actions">
+                        {state?.auth.logged_in && lesson.has_recording && (
+                          <button
+                            type="button"
+                            className="wb-btn wb-btn-secondary wb-btn-xs"
+                            disabled={busyLesson}
+                            onClick={() => void fetchMaterials(lesson.id, '正在重新获取课堂材料…')}
+                          >
+                            <RefreshCw size={13} aria-hidden="true" />
+                            <span>重试</span>
+                          </button>
+                        )}
+                        {(state?.auth.recording_authorized === false || /重新登录|录播授权/.test(materialError)) && (
+                          <button
+                            type="button"
+                            className="wb-btn wb-btn-primary wb-btn-xs"
+                            onClick={() => void login()}
+                          >
+                            重新登录
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {platformKeywords.length > 0 && (
                     <div className="wb-keywords-bar" aria-label="本讲关键词">
                       <span className="wb-keywords-title">关键词</span>
-                      {platformSummary.keywords.map(kw => (
+                      {platformKeywords.map(kw => (
                         <span key={kw} className="wb-keyword-chip">
                           {kw}
                         </span>
@@ -627,12 +665,23 @@ export function LessonWorkspacePage({
                     </div>
                   )}
 
-                  {hasPlatformBrief ? (
+                  {briefViewState === 'brief' ? (
                     <div className="wb-platform-brief">
-                      {platformSummary?.overview && (
+                      {platformOverview && (
                         <div className="wb-platform-banner">
-                          <p className="wb-platform-overview">{platformSummary.overview}</p>
+                          <p className="wb-platform-overview">{platformOverview}</p>
                         </div>
+                      )}
+
+                      {platformKeyPoints.length > 0 && (
+                        <section className="wb-platform-section" aria-label="核心要点">
+                          <h3>核心要点</h3>
+                          <ul className="wb-platform-points">
+                            {platformKeyPoints.map((point, idx) => (
+                              <li key={idx}>{point}</li>
+                            ))}
+                          </ul>
+                        </section>
                       )}
 
                       {platformChapters.length > 0 && (
@@ -678,13 +727,147 @@ export function LessonWorkspacePage({
                           })}
                         </ol>
                       )}
+
+                      {platformQaPairs.length > 0 && (
+                        <section className="wb-platform-section" aria-label="课堂问答">
+                          <h3>课堂问答</h3>
+                          <dl className="wb-platform-qa">
+                            {platformQaPairs.map((pair, idx) => (
+                              <div key={idx} className="wb-platform-qa-item">
+                                <dt>{pair.question}</dt>
+                                <dd>{pair.answer}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                        </section>
+                      )}
                     </div>
-                  ) : busyLesson && !materials ? (
+                  ) : briefViewState === 'loading' ? (
                     <div className="wb-skeleton-stack" role="status" aria-label="正在获取本节课堂材料">
                       <SkeletonBlock className="h-32 w-full" />
                       <SkeletonBlock className="h-32 w-full" />
                     </div>
-                  ) : null}
+                  ) : briefViewState === 'error' ? (
+                    <EmptyState
+                      compact
+                      icon={<AlertTriangle size={24} />}
+                      title={materialError}
+                      description={
+                        materialError.includes('尚不可用')
+                          ? '该课次可能仍在学校平台处理或暂未开放，可稍后重试或切换左侧其他课次。'
+                          : undefined
+                      }
+                      action={
+                        <div className="wb-inline-actions">
+                          {state?.auth.logged_in && lesson.has_recording && (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-secondary wb-btn-sm"
+                              disabled={busyLesson}
+                              onClick={() => void fetchMaterials(lesson.id, '正在重新获取课堂材料…')}
+                            >
+                              <RefreshCw size={14} aria-hidden="true" />
+                              <span>重试获取</span>
+                            </button>
+                          )}
+                          {(state?.auth.recording_authorized === false || /重新登录|录播授权/.test(materialError)) && (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-primary wb-btn-sm"
+                              onClick={() => void login()}
+                            >
+                              重新登录
+                            </button>
+                          )}
+                        </div>
+                      }
+                    />
+                  ) : briefViewState === 'no_summary' ? (
+                    <EmptyState
+                      compact
+                      icon={<BookOpen size={24} />}
+                      title="本节暂无智学课堂速览"
+                      action={
+                        <div className="wb-inline-actions">
+                          {activeVideoUrl && (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-secondary wb-btn-sm"
+                              onClick={() => setActiveTab('video')}
+                            >
+                              <Play size={14} aria-hidden="true" />
+                              <span>观看回放视频</span>
+                            </button>
+                          )}
+                          {allSegments.length > 0 && (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-secondary wb-btn-sm"
+                              onClick={() => setActiveTab('transcript')}
+                            >
+                              <FileText size={14} aria-hidden="true" />
+                              <span>查看原始字幕</span>
+                            </button>
+                          )}
+                          {slides.length > 0 && (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-secondary wb-btn-sm"
+                              onClick={() => setActiveTab('slides')}
+                            >
+                              <Images size={14} aria-hidden="true" />
+                              <span>浏览 PPT 截图</span>
+                            </button>
+                          )}
+                          {state?.auth.logged_in && lesson.has_recording && (
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-ghost wb-btn-sm"
+                              disabled={busyLesson}
+                              onClick={() => void fetchMaterials(lesson.id, '正在刷新课堂材料…')}
+                            >
+                              <RefreshCw size={14} aria-hidden="true" />
+                              <span>{busyLesson ? '刷新中…' : '刷新材料'}</span>
+                            </button>
+                          )}
+                        </div>
+                      }
+                    />
+                  ) : briefViewState === 'no_recording' ? (
+                    <EmptyState compact icon={<BookOpen size={24} />} title="本节尚无课堂回放" />
+                  ) : briefViewState === 'login_required' ? (
+                    <EmptyState
+                      compact
+                      icon={<BookOpen size={24} />}
+                      title="登录后可获取课堂材料"
+                      action={
+                        <button
+                          type="button"
+                          className="wb-btn wb-btn-primary wb-btn-sm"
+                          onClick={() => void login()}
+                        >
+                          登录学校账号
+                        </button>
+                      }
+                    />
+                  ) : (
+                    <EmptyState
+                      compact
+                      icon={<Download size={24} />}
+                      title="尚未获取课堂材料"
+                      action={
+                        <button
+                          type="button"
+                          className="wb-btn wb-btn-primary wb-btn-sm"
+                          disabled={busyLesson}
+                          onClick={() => void fetchMaterials(lesson.id, '正在获取课堂材料与字幕…')}
+                        >
+                          <Download size={14} aria-hidden="true" />
+                          <span>获取材料</span>
+                        </button>
+                      }
+                    />
+                  )}
                 </div>
               )}
 
@@ -902,12 +1085,7 @@ export function LessonWorkspacePage({
                                 type="button"
                                 className="wb-btn wb-btn-primary wb-btn-sm"
                                 disabled={busyLesson}
-                                onClick={() =>
-                                  void enqueueAction(
-                                    lessonPath(lesson.id, 'materials'),
-                                    '正在获取课堂材料与字幕…',
-                                  )
-                                }
+                                onClick={() => void fetchMaterials(lesson.id, '正在获取课堂材料与字幕…')}
                               >
                                 <Download size={14} aria-hidden="true" />
                                 <span>获取材料</span>

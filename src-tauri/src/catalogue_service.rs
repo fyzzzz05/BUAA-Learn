@@ -167,10 +167,36 @@ pub(super) fn enrich(lesson: &mut Value, analysis: &Value, material: &Value) {
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let brief = if let Some(text) = overview {
+    let key_points = rows(&summary["key_points"])
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    let qa_pairs = rows(&summary["qa_pairs"])
+        .iter()
+        .filter(|pair| {
+            pair["question"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+                && pair["answer"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+        })
+        .collect::<Vec<_>>();
+    let brief: String = if let Some(text) = overview {
         text.chars().take(80).collect()
     } else {
-        titles(chapters.iter())
+        let chapter_titles = titles(chapters.iter());
+        if !chapter_titles.is_empty() {
+            chapter_titles
+        } else if let Some(first_point) = key_points.first() {
+            first_point.chars().take(80).collect()
+        } else if let Some(first_qa) = qa_pairs.first().and_then(|p| p["question"].as_str()) {
+            first_qa.trim().chars().take(80).collect()
+        } else {
+            String::new()
+        }
     };
     let keywords = rows(&summary["keywords"])
         .iter()
@@ -185,8 +211,13 @@ pub(super) fn enrich(lesson: &mut Value, analysis: &Value, material: &Value) {
     if !keywords.is_empty() {
         lesson["keywords"] = json!(keywords);
     }
-    lesson["has_platform_summary"] =
-        json!(!chapters.is_empty() || overview.is_some() || !keywords.is_empty());
+    lesson["has_platform_summary"] = json!(
+        !chapters.is_empty()
+            || overview.is_some()
+            || !keywords.is_empty()
+            || !key_points.is_empty()
+            || !qa_pairs.is_empty()
+    );
     lesson["has_materials"] = json!(!material.is_null());
     lesson["has_analysis"] = json!(!analysis.is_null());
     if lesson["duration"].is_null() && lesson["duration_seconds"].is_number() {
