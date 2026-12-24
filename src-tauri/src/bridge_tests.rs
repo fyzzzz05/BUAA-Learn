@@ -757,6 +757,8 @@ async fn account_routes_require_an_owner_even_with_a_valid_local_session() {
         s.request(Method::GET, "/api/lessons/1/slides/pdf"),
         s.request(Method::POST, "/api/lessons/1/slides/export"),
         s.request(Method::PUT, "/api/model"),
+        s.request(Method::POST, "/api/model/test"),
+        s.request(Method::POST, "/api/model/models"),
         s.request(Method::POST, "/api/assistant/runs"),
         s.request(Method::GET, "/api/assistant/runs/x/events"),
         s.request(Method::POST, "/api/assistant/runs/x/cancel"),
@@ -3221,4 +3223,170 @@ fn teaching_calendar_extends_late_semester_weeks_and_handles_unknown_terms() {
     );
     assert_eq!(future["start"], "2028-09-04");
     assert_eq!(future["weeks"], 17);
+}
+
+#[tokio::test]
+async fn model_probes_use_endpoint_scoped_credentials_without_saving() {
+    let server = Server::start(true).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let chat = move |Path(case): Path<String>, headers: HeaderMap, Json(body): Json<Value>| {
+        let tx = tx.clone();
+        async move {
+            tx.send((headers, body)).unwrap();
+            match case.as_str() {
+                "bad" => (StatusCode::OK, "not json"),
+                "shape" => (StatusCode::OK, "{}"),
+                "400" => (
+                    StatusCode::BAD_REQUEST,
+                    r#"{"error":{"message":"Model not found: secret"}}"#,
+                ),
+                "saved" | "local" => (StatusCode::OK, r#"{"choices":[]}"#),
+                _ => (
+                    StatusCode::from_u16(case.parse().unwrap()).unwrap(),
+                    "secret",
+                ),
+            }
+        }
+    };
+    let models = |Path(case): Path<String>, headers: HeaderMap| async move {
+        match case.as_str() {
+            "saved" => {
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer stored");
+                (
+                    StatusCode::OK,
+                    r#"{"data":[{"id":" z "},{"id":"a"},{"id":"z"},{"id":" "},{}]}"#,
+                )
+            }
+            "ollama" => (
+                StatusCode::OK,
+                r#"{"models":[{"name":"local"},{"id":"other"}]}"#,
+            ),
+            "empty" => (StatusCode::OK, r#"{"data":[]}"#),
+            "bad" => (StatusCode::OK, "not json"),
+            _ => (
+                StatusCode::from_u16(case.parse().unwrap()).unwrap(),
+                "secret",
+            ),
+        }
+    };
+    let app = Router::new()
+        .route("/{case}/chat/completions", post(chat))
+        .route("/{case}/models", get(models));
+    let mock = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    server
+        .write_json(
+            Method::PUT,
+            "/api/model",
+            json!({"base_url":format!("{base}/saved"),"api_key":"stored","model":"original"}),
+            200,
+        )
+        .await;
+
+    for (case, key, expected, status, code) in [
+        ("saved", Some(" secret "), Some("Bearer secret"), "ok", 200),
+        ("saved", None, Some("Bearer stored"), "ok", 200),
+        ("local", None, None, "ok", 200),
+        ("401", None, None, "auth_error", 401),
+        ("404", None, None, "not_found", 404),
+        ("429", None, None, "rate_limited", 429),
+        ("400", None, None, "not_found", 400),
+        ("bad", None, None, "invalid_response", 200),
+        ("shape", None, None, "invalid_response", 200),
+    ] {
+        let result = server
+            .write_json(
+                Method::POST,
+                "/api/model/test",
+                json!({"base_url":format!(" {base}/{case}/ "),"model":" test ","api_key":key}),
+                200,
+            )
+            .await;
+        assert_eq!(result["status"], status, "{case}");
+        assert_eq!(result["http_status"], code);
+        assert_eq!(result["ok"], status == "ok");
+        assert!(result["latency_ms"].is_u64());
+        assert!(!result.to_string().contains("secret"));
+        let (headers, body) = rx.try_recv().unwrap();
+        assert_eq!(
+            headers
+                .get(header::AUTHORIZATION)
+                .map(|v| v.to_str().unwrap()),
+            expected
+        );
+        assert_eq!(
+            body,
+            json!({"model":"test","messages":[{"role":"user","content":"Hi"}],"max_tokens":16})
+        );
+    }
+    for (case, status, models, code) in [
+        ("saved", "ok", json!(["a", "z"]), 200),
+        ("ollama", "ok", json!(["local", "other"]), 200),
+        ("empty", "ok", json!([]), 200),
+        ("bad", "unavailable", json!([]), 200),
+        ("404", "unavailable", json!([]), 404),
+        ("401", "auth_error", json!([]), 401),
+    ] {
+        let result = server
+            .write_json(
+                Method::POST,
+                "/api/model/models",
+                json!({"base_url":format!("{base}/{case}")}),
+                200,
+            )
+            .await;
+        assert_eq!(result["status"], status);
+        assert_eq!(result["models"], models);
+        assert_eq!(result["ok"], status == "ok");
+        assert_eq!(result["http_status"], code);
+    }
+    for (url, model, status) in [
+        ("https://example.invalid/v1", "test", "missing_key"),
+        ("https://user@example.org", "test", "invalid_url"),
+        ("http://localhost", " ", "invalid_model"),
+    ] {
+        for path in ["/api/model/test", "/api/model/models"] {
+            if path.ends_with("models") && status == "invalid_model" {
+                continue;
+            }
+            let result = server
+                .write_json(
+                    Method::POST,
+                    path,
+                    json!({"base_url":url,"model":model}),
+                    200,
+                )
+                .await;
+            assert_eq!(result["status"], status);
+            assert!(result["http_status"].is_null());
+            assert_eq!(result["ok"], false);
+            if path.ends_with("test") {
+                assert_eq!(result["latency_ms"], 0);
+            } else {
+                assert_eq!(result["models"], json!([]));
+            }
+        }
+    }
+    mock.abort();
+}
+
+#[test]
+fn provider_links_are_exact() {
+    let allowed = |value: &str| crate::updates::external_link(&url::Url::parse(value).unwrap());
+    assert!(!allowed("https://example.org/api-keys"));
+    for link in [
+        "https://open.bigmodel.cn/usercenter/apikeys",
+        "https://cloud.siliconflow.cn/account/ak",
+        "https://platform.deepseek.com/api_keys",
+        "https://bailian.console.aliyun.com/",
+        "https://bailian.console.aliyun.com",
+        "https://platform.moonshot.cn/console/api-keys",
+        "https://platform.openai.com/api-keys",
+        "https://ollama.com/download",
+    ] {
+        assert!(allowed(link));
+        assert!(!allowed(&format!("{link}?next=evil")));
+        assert!(!allowed(&format!("{}/extra", link.trim_end_matches('/'))));
+    }
 }

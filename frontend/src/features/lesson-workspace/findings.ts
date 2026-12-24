@@ -8,9 +8,14 @@ type Finding = FindingItem & {
   hint?: string
 }
 
+export interface LessonFindingsOptions {
+  includeUnrefinedClues?: boolean
+}
+
 // Keep saved notes available offline, including older analyses that only
 // stored findings in timeline sections. Prefer their wording for the same cue.
-export function lessonFindings(detail: LessonDetailPayload | null) {
+export function lessonFindings(detail: LessonDetailPayload | null, options?: LessonFindingsOptions) {
+  const includeUnrefinedClues = options?.includeUnrefinedClues ?? true
   const analysis = detail?.analysis
   const segments = detail?.materials?.segments ?? []
   const collect = (key: 'assignments' | 'notices') => {
@@ -19,6 +24,7 @@ export function lessonFindings(detail: LessonDetailPayload | null) {
     for (const clue of detail?.clues ?? []) {
       if (clue.lesson_id !== detail?.lesson.id || clue.status === 'ignored' ||
           (clue.kind === 'homework') !== (key === 'assignments')) continue
+      if (!includeUnrefinedClues && !clue.refined && clue.status === 'pending') continue
       const ids = segments
         .filter(s => s.start >= clue.start && s.start <= clue.end && s.end <= clue.end)
         .map(s => s.id)

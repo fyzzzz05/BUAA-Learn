@@ -67,6 +67,7 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
 
   const tasks = state?.tasks ?? []
   const notices = state?.notices ?? []
+  const modelReady = Boolean(state?.model.ready)
 
   const loadClues = useCallback(async () => {
     setCluesLoading(true)
@@ -84,17 +85,18 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
   }, [courseFilter])
 
   useEffect(() => {
+    if (!modelReady) return
     void loadClues()
-  }, [loadClues])
+  }, [loadClues, modelReady])
 
   useEffect(() => {
-    if (tab !== 'clues') return
+    if (tab !== 'clues' || !modelReady) return
     void api<ClueRefineStatus>('/clues/refine')
       .then(res => {
         setRefineStatus(res)
       })
       .catch(() => undefined)
-  }, [tab])
+  }, [tab, modelReady])
 
   const refineRunning =
     refineStarting || refineStatus?.status === 'running' || Boolean(cluesData?.refinement?.running)
@@ -304,7 +306,7 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
           onChange={setTab}
           ariaLabel="作业与事项分类"
           options={[
-            {value: 'clues', label: '课堂线索', count: pendingClueCount},
+            {value: 'clues', label: '课堂线索', count: modelReady ? pendingClueCount : undefined},
             {value: 'todo', label: '待完成作业', count: todoCount},
             {value: 'notices', label: '重要事项', count: totalNoticesCount},
             {value: 'done', label: '已完成', count: doneCount},
@@ -328,6 +330,23 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
       </div>
 
       {tab === 'clues' ? (
+        !modelReady ? (
+          <EmptyState
+            compact
+            icon={<Sparkles size={24} />}
+            title="配置模型 API 后即可使用课堂线索"
+            description="配置后可自动从课堂字幕提取作业、考试与课程变动。"
+            action={
+              <button
+                type="button"
+                className="wb-btn wb-btn-primary wb-btn-sm"
+                onClick={() => onNavigate('#/settings')}
+              >
+                前往配置
+              </button>
+            }
+          />
+        ) : (
         <div className="wb-clues-section">
           <div className="wb-clues-filters">
             <SegmentedTabs<ClueStatusFilter>
@@ -605,6 +624,7 @@ export function TasksPage({onNavigate}: {onNavigate: (href: string) => void}) {
             </div>
           )}
         </div>
+        )
       ) : tab === 'notices' ? (
         totalNoticesCount === 0 ? (
           <EmptyState compact icon={<Bell size={24} />} title="暂无重要事项" />

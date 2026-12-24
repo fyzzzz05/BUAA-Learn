@@ -101,12 +101,16 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
     [load, refresh, notify],
   )
 
+  const modelReady = Boolean(state?.model.ready)
   const pendingClues = useMemo(
     () =>
       (data?.pending_clues ?? []).filter(
-        c => ALLOWED_CLUE_KINDS.has(c.kind) && (!c.status || c.status === 'pending'),
+        c =>
+          ALLOWED_CLUE_KINDS.has(c.kind) &&
+          (!c.status || c.status === 'pending') &&
+          (modelReady || Boolean(c.refined)),
       ),
-    [data?.pending_clues],
+    [data?.pending_clues, modelReady],
   )
 
   if (loading && !data) {
