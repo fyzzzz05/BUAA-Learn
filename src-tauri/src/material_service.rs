@@ -25,8 +25,7 @@ impl MaterialService {
         s: &mut Session,
         id: String,
         reason: FetchReason,
-    ) -> Result<(), Error> {
-        let invalid = |_| Error::InvalidResponse;
+    ) -> Result<(), SyncError> {
         let opening_lesson = reason == FetchReason::Open;
         if opening_lesson
             && self
@@ -34,7 +33,7 @@ impl MaterialService {
                 .lock()
                 .unwrap()
                 .get(o, Kind::Material, &id)
-                .map_err(invalid)?
+                .map_err(|_| SyncError::LocalStorage("读取缓存材料"))?
                 .is_some()
         {
             return Ok(());
@@ -44,11 +43,11 @@ impl MaterialService {
             .lock()
             .unwrap()
             .get(o, Kind::Lesson, &id)
-            .map_err(invalid)?
-            .ok_or(Error::InvalidResponse)?;
+            .map_err(|_| SyncError::LocalStorage("读取课次记录"))?
+            .ok_or(SyncError::LocalStorage("未找到本地课次记录"))?;
         let course = field(&l, "course_id").to_owned();
         if l["has_recording"] != true {
-            return Err(Error::MissingMaterials);
+            return Err(Error::MissingMaterials.into());
         }
         let mut rid = field(&l, "recording_course_id").trim().to_owned();
         if rid.is_empty() || rid == "0" {
@@ -59,13 +58,13 @@ impl MaterialService {
                     .lock()
                     .unwrap()
                     .get(o, Kind::Course, &course)
-                    .map_err(invalid)?
+                    .map_err(|_| SyncError::LocalStorage("读取课程记录"))?
                     .map(|c| field(&c, "recording_id").trim().to_owned())
                     .filter(|v| !v.is_empty() && v != "0")
                     .unwrap_or_default()
             };
             if fallback.is_empty() {
-                return Err(Error::MissingMaterials);
+                return Err(Error::MissingMaterials.into());
             }
             rid = fallback;
             l["recording_course_id"] = json!(rid);
@@ -73,7 +72,7 @@ impl MaterialService {
                 .lock()
                 .unwrap()
                 .put(o, Kind::Lesson, &id, &l)
-                .map_err(invalid)?;
+                .map_err(|_| SyncError::LocalStorage("更新课次记录"))?;
         }
         let mut m = json!(s.materials_with_duration(
             &rid,
@@ -86,7 +85,13 @@ impl MaterialService {
             .lock()
             .unwrap()
             .save_materials(o, &course, &id, &m)
-            .map_err(invalid)?;
+            .map_err(|err| match err {
+                buaa_core::store::StoreError::InvalidAnalysis
+                | buaa_core::store::StoreError::MaterialsChanged => {
+                    SyncError::LocalStorage("校验课堂材料快照")
+                }
+                _ => SyncError::LocalStorage("写入课堂材料"),
+            })?;
         // Selecting a lesson must never opt the student into model calls.
         if opening_lesson {
             return Ok(());

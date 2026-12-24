@@ -3596,6 +3596,73 @@ details[open] > summary .wb-tl-chevron {
   line-height: 1.8;
   color: var(--wb-ink);
 }
+.wb-platform-section {
+  padding: 15px 18px;
+  border-radius: 14px;
+  background: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wb-platform-section h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--wb-ink-2);
+}
+.wb-platform-points {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--wb-ink);
+}
+.wb-platform-qa {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wb-platform-qa-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--wb-border);
+}
+.wb-platform-qa-item:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+.wb-platform-qa-item dt {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--wb-ink);
+}
+.wb-platform-qa-item dd {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--wb-ink-2);
+}
+.wb-brief-error-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  background: var(--wb-danger-soft, #fef2f2);
+  border: 1px solid var(--wb-danger-border, #fecaca);
+  color: var(--wb-danger, #b91c1c);
+  font-size: 13px;
+}
 
 .wb-scenario-grid {
   display: grid;

@@ -110,19 +110,39 @@ impl Transport for Recording {
             "/courseapi/v3/portal-home-setting/get-sub-info" => {
                 json!({"code":0,"data":{"resource_guid":"g","duration":2}})
             }
+            "/courseapi/v3/web-socket/search-trans-result" if mode == "double_empty" => {
+                json!({"code":0,"list":[]})
+            }
+            "/courseapi/v3/web-socket/search-trans-result" if mode == "key_points_only" => {
+                json!({"code":0,"list":[]})
+            }
+            "/courseapi/v3/web-socket/search-trans-result" if mode == "trans_non_json" => {
+                return Ok(network::Response {
+                    status: 200,
+                    body: "<html>gateway error</html>".into(),
+                });
+            }
             "/courseapi/v3/web-socket/search-trans-result" if mode == "clues" => {
                 json!({"code":0,"list":[{"all_content":[{"Text":"下周交作业","BeginSec":0,"EndSec":2}]}]})
             }
             "/courseapi/v3/web-socket/search-trans-result" => {
                 json!({"code":0,"list":[{"all_content":[{"Text":"课堂内容","BeginSec":0,"EndSec":2}]}]})
             }
+            "/pptnote/v1/schedule/search-ppt" if mode == "ppt_code_error" => {
+                json!({"code":5009,"msg":"backend busy"})
+            }
             "/pptnote/v1/schedule/search-ppt"
                 if matches!(mode, "mixed" | "interrupt" | "retry") =>
             {
                 json!({"code":0,"list":[{"created_sec":0,"content":{"pptimgurl":"https://classroom.msa.buaa.edu.cn/a.png"}}]})
             }
-            "/courseapi/v2/intelligent-summary/detail" if lid == "4" => {
+            "/courseapi/v2/intelligent-summary/detail" if lid == "4" || mode == "double_empty" => {
                 json!({"success":false})
+            }
+            "/courseapi/v2/intelligent-summary/detail" if mode == "key_points_only" => {
+                json!({"success":true,"result":{"code":200,"data":[
+                    {"type":"MeetingAssistance","content":{"KeySentences":[{"Text":"重点：留数定理与围道积分"}]}}
+                ]}})
             }
             "/pptnote/v1/schedule/search-ppt" => json!({"code":0,"list":[]}),
             "/courseapi/v2/intelligent-summary/detail" => {
@@ -3319,4 +3339,85 @@ async fn missing_materials_keeps_auth_connected_and_recovers_missing_recording_i
     let detail = s.get("/api/lessons/9").await;
     assert_eq!(detail["lesson"]["has_materials"], true);
     assert_eq!(detail["lesson"]["recording_course_id"], "r");
+}
+
+#[tokio::test]
+async fn material_fetch_layers_double_empty_protocol_and_storage_errors() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let owner = derive_owner_id("abc");
+    s.seed_lessons(&owner, &["10", "11", "12", "13", "14"]);
+
+    // 1. Double-empty (no segments, slides, videos, summary) -> MissingMaterials, not InvalidResponse.
+    *s.school.0.lock().unwrap() = "double_empty";
+    let state = s.job("/api/lessons/10/open", "failed").await;
+    assert_eq!(state["auth"]["state"], "connected");
+    let job = rows(&state["jobs"])
+        .iter()
+        .find(|j| j["target"] == "10" && j["kind"] == "materials")
+        .unwrap();
+    assert_eq!(job["message"], "课堂材料尚不可用");
+
+    // 2. Double-empty segments & slides WITH key_points-only summary saves and enriches lesson brief.
+    *s.school.0.lock().unwrap() = "key_points_only";
+    let state = s.job("/api/lessons/11/open", "completed").await;
+    assert_eq!(state["auth"]["state"], "connected");
+    let detail = s.get("/api/lessons/11").await;
+    assert_eq!(detail["lesson"]["has_materials"], true);
+    assert_eq!(detail["lesson"]["has_platform_summary"], true);
+    assert_eq!(detail["lesson"]["brief"], "重点：留数定理与围道积分");
+    assert_eq!(
+        detail["materials"]["platform_summary"]["key_points"],
+        json!(["重点：留数定理与围道积分"])
+    );
+
+    // 3. Non-JSON response reports endpoint and HTTP status.
+    *s.school.0.lock().unwrap() = "trans_non_json";
+    let state = s.job("/api/lessons/12/open", "failed").await;
+    let job = rows(&state["jobs"])
+        .iter()
+        .find(|j| j["target"] == "12" && j["kind"] == "materials")
+        .unwrap();
+    assert_eq!(
+        job["message"],
+        "学校接口返回非 JSON 响应（search-trans-result，HTTP 200）"
+    );
+
+    // 4. Business error code reports endpoint and code.
+    *s.school.0.lock().unwrap() = "ppt_code_error";
+    let state = s.job("/api/lessons/13/open", "failed").await;
+    let job = rows(&state["jobs"])
+        .iter()
+        .find(|j| j["target"] == "13" && j["kind"] == "materials")
+        .unwrap();
+    assert_eq!(
+        job["message"],
+        "学校接口返回业务异常（search-ppt，业务码 5009）"
+    );
+
+    // 5. Local storage failure (missing course record makes save_materials fail) does not report school API error.
+    *s.school.0.lock().unwrap() = "ok";
+    {
+        let mut db = s.auth.db.lock().unwrap();
+        db.put(
+            &owner,
+            Kind::Lesson,
+            "14",
+            &json!({"course_id":"missing-course","id":"14","date":"2026-09-14","title":"第十四讲","has_recording":true,"recording_course_id":"r"}),
+        )
+        .unwrap();
+    }
+    let state = s.job("/api/lessons/14/open", "failed").await;
+    assert_eq!(state["auth"]["state"], "connected");
+    let job = rows(&state["jobs"])
+        .iter()
+        .find(|j| j["target"] == "14" && j["kind"] == "materials")
+        .unwrap();
+    assert!(
+        job["message"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("本地存储失败"),
+        "unexpected message: {job}"
+    );
 }

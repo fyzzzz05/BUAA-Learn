@@ -125,11 +125,11 @@ export function useLessonWorkspace(courseId: string, lessonId: string | undefine
 
   const materialJob = materialJobId ? state?.jobs.find(j => j.id === materialJobId) : undefined
   useEffect(() => {
-    if (!materialJobId || !lessonId || materialJob?.status === 'queued' || materialJob?.status === 'running') return
+    if (!materialJobId || !lessonId || !materialJob || materialJob.status === 'queued' || materialJob.status === 'running') return
     setTrackedJob(prev => prev?.jobId === materialJobId ? null : prev)
-    if (materialJob?.status === 'failed' || materialJob?.status === 'interrupted') {
+    if (materialJob.status === 'failed' || materialJob.status === 'interrupted') {
       setMaterialErrorState({lessonId, message: materialJob.message || '课堂材料尚不可用'})
-    } else if (materialJob?.status === 'completed') {
+    } else if (materialJob.status === 'completed') {
       setMaterialErrorState(prev => prev?.lessonId === lessonId ? null : prev)
     }
   }, [materialJobId, lessonId, materialJob])

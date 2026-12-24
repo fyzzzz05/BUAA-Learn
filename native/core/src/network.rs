@@ -9,6 +9,31 @@ use crate::{
     Course, Lesson,
 };
 
+fn format_business_code(code: &Option<i64>) -> String {
+    match code {
+        Some(value) => format!("业务码 {value}"),
+        None => "缺少业务码".into(),
+    }
+}
+
+fn endpoint_label(path: &'static str) -> &'static str {
+    match path {
+        "/spocnewht/sys/refreshToken" => "refreshToken",
+        "/spocnewht/component/queryXnxq" => "queryXnxq",
+        "/spocnewht/jxkj/queryKclb" => "queryKclb",
+        "/spocnewht/kc/queryYhSflx" => "queryYhSflx",
+        "/spocnewht/lbsp/queryRwhList" => "queryRwhList",
+        "/spocnewht/yun/getHxyTimestampAndSignature2" => "getHxyTimestampAndSignature2",
+        "/spocnewht/jxkj/queryRlData" => "queryRlData",
+        "/courseapi/v2/course/catalogue" => "catalogue",
+        "/courseapi/v3/portal-home-setting/get-sub-info" => "get-sub-info",
+        "/courseapi/v3/web-socket/search-trans-result" => "search-trans-result",
+        "/pptnote/v1/schedule/search-ppt" => "search-ppt",
+        "/courseapi/v2/intelligent-summary/detail" => "intelligent-summary",
+        _ => path,
+    }
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum NetworkError {
     #[error("学校网络暂时无法连接，请稍后重试")]
@@ -17,6 +42,18 @@ pub enum NetworkError {
     LoginRequired,
     #[error("录播授权未完成或已过期，请重新登录")]
     RecordingAuth,
+    #[error("学校接口返回非 JSON 响应（{endpoint}，HTTP {status}）")]
+    NonJsonResponse { endpoint: &'static str, status: u16 },
+    #[error("学校接口返回业务异常（{endpoint}，{}）", format_business_code(code))]
+    ApiBusinessError {
+        endpoint: &'static str,
+        code: Option<i64>,
+    },
+    #[error("学校接口数据解析失败（{endpoint}，{stage}）")]
+    ParseError {
+        endpoint: &'static str,
+        stage: &'static str,
+    },
     #[error("学校接口返回异常")]
     InvalidResponse,
     #[error("课堂材料尚不可用")]
@@ -120,18 +157,22 @@ fn non_empty_id(value: Option<&Value>) -> Option<String> {
 
 // LoginRequired can delete the saved session. Only use it for explicit
 // authentication failures, never a server error or an incomplete response.
-fn portal_response(response: &Response) -> Result<Value, NetworkError> {
+fn portal_response(path: &'static str, response: &Response) -> Result<Value, NetworkError> {
+    let endpoint = endpoint_label(path);
     match response.status {
         401 | 403 => return Err(NetworkError::LoginRequired),
         200 => {}
         _ => return Err(NetworkError::Transport),
     }
     let body: Value =
-        serde_json::from_str(&response.body).map_err(|_| NetworkError::InvalidResponse)?;
+        serde_json::from_str(&response.body).map_err(|_| NetworkError::NonJsonResponse {
+            endpoint,
+            status: response.status,
+        })?;
     match json_code(&body) {
         Some(1 | 401 | 403) => Err(NetworkError::LoginRequired),
         Some(200) => Ok(body),
-        _ => Err(NetworkError::InvalidResponse),
+        code => Err(NetworkError::ApiBusinessError { endpoint, code }),
     }
 }
 
@@ -194,17 +235,27 @@ impl<T: Transport> SchoolSession<T> {
             headers: self.portal_headers(),
             body: Some(json!({"refreshToken":self.refresh_token})),
         };
-        let response = portal_response(&self.transport.send(&request)?)?;
-        let data = response
-            .get("content")
-            .and_then(Value::as_object)
-            .ok_or(NetworkError::InvalidResponse)?;
+        let response = portal_response(
+            "/spocnewht/sys/refreshToken",
+            &self.transport.send(&request)?,
+        )?;
+        let data =
+            response
+                .get("content")
+                .and_then(Value::as_object)
+                .ok_or(NetworkError::ParseError {
+                    endpoint: "refreshToken",
+                    stage: "刷新令牌字段缺失",
+                })?;
         let token = data
             .get("token")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|token| !token.is_empty())
-            .ok_or(NetworkError::InvalidResponse)?;
+            .ok_or(NetworkError::ParseError {
+                endpoint: "refreshToken",
+                stage: "刷新令牌字段缺失",
+            })?;
         self.portal_token = token.into();
         if let Some(refresh) = data
             .get("refreshToken")
@@ -234,7 +285,7 @@ impl<T: Transport> SchoolSession<T> {
                 },
             };
             let response = self.transport.send(&request)?;
-            match portal_response(&response) {
+            match portal_response(path, &response) {
                 Ok(_) => return Ok(response.body),
                 Err(NetworkError::LoginRequired) if retry => self.refresh()?,
                 Err(error) => return Err(error),
@@ -244,7 +295,10 @@ impl<T: Transport> SchoolSession<T> {
     }
     pub fn semesters(&mut self) -> Result<Vec<String>, NetworkError> {
         let body = self.portal("/spocnewht/component/queryXnxq", &[], Method::Post)?;
-        crate::parse_semesters(&body).map_err(|_| NetworkError::InvalidResponse)
+        crate::parse_semesters(&body).map_err(|_| NetworkError::ParseError {
+            endpoint: "queryXnxq",
+            stage: "学期列表解析失败",
+        })
     }
     pub fn courses(&mut self, semester: &str) -> Result<Vec<Course>, NetworkError> {
         if semester.trim().is_empty() {
@@ -255,7 +309,10 @@ impl<T: Transport> SchoolSession<T> {
             &[("xnxq", semester.into()), ("lx", "1".into())],
             Method::Get,
         )?;
-        crate::parse_courses(&body, semester).map_err(|_| NetworkError::InvalidResponse)
+        crate::parse_courses(&body, semester).map_err(|_| NetworkError::ParseError {
+            endpoint: "queryKclb",
+            stage: "课程列表解析失败",
+        })
     }
     /// Obtain the short-lived signed entry using the same refreshable portal session.
     /// The result is sensitive and must not be logged or persisted.
@@ -263,21 +320,32 @@ impl<T: Transport> SchoolSession<T> {
         if course.trim().is_empty() {
             return Err(NetworkError::InvalidResponse);
         }
-        let parse = |body: &str| -> Result<Value, NetworkError> {
+        let parse = |endpoint: &'static str, body: &str| -> Result<Value, NetworkError> {
             serde_json::from_str::<Value>(body)
                 .ok()
                 .and_then(|v| v.get("content").cloned())
-                .ok_or(NetworkError::InvalidResponse)
+                .ok_or(NetworkError::ParseError {
+                    endpoint,
+                    stage: "响应内容字段缺失",
+                })
         };
-        let role = parse(&self.portal(
-            "/spocnewht/kc/queryYhSflx",
-            &[("kcid", course.into())],
-            Method::Get,
-        )?)?;
+        let role = parse(
+            "queryYhSflx",
+            &self.portal(
+                "/spocnewht/kc/queryYhSflx",
+                &[("kcid", course.into())],
+                Method::Get,
+            )?,
+        )?;
         let role = match role {
             Value::String(s) => s,
             Value::Number(n) => n.to_string(),
-            _ => return Err(NetworkError::InvalidResponse),
+            _ => {
+                return Err(NetworkError::ParseError {
+                    endpoint: "queryYhSflx",
+                    stage: "角色字段格式异常",
+                })
+            }
         };
         let student = !["1", "3", "6"].contains(&role.as_str());
         let mut params = vec![
@@ -286,12 +354,18 @@ impl<T: Transport> SchoolSession<T> {
             ("isxs", if student { "1" } else { "0" }.into()),
         ];
         if !student {
-            let rows = parse(&self.portal(
-                "/spocnewht/lbsp/queryRwhList",
-                &[("kcid", course.into())],
-                Method::Get,
-            )?)?;
-            let rows = rows.as_array().ok_or(NetworkError::InvalidResponse)?;
+            let rows = parse(
+                "queryRwhList",
+                &self.portal(
+                    "/spocnewht/lbsp/queryRwhList",
+                    &[("kcid", course.into())],
+                    Method::Get,
+                )?,
+            )?;
+            let rows = rows.as_array().ok_or(NetworkError::ParseError {
+                endpoint: "queryRwhList",
+                stage: "教学班列表格式异常",
+            })?;
             let value = |row: &Value| match row.get("RWH") {
                 Some(Value::String(s)) => Some(s.clone()),
                 Some(Value::Number(n)) => Some(n.to_string()),
@@ -303,21 +377,30 @@ impl<T: Transport> SchoolSession<T> {
                 .find(|v| v == task)
                 .or_else(|| rows.first().and_then(value))
                 .filter(|s| !s.is_empty())
-                .ok_or(NetworkError::InvalidResponse)?;
+                .ok_or(NetworkError::ParseError {
+                    endpoint: "queryRwhList",
+                    stage: "缺少任务号字段",
+                })?;
             params.push(("rwh", selected));
         }
-        let signature = parse(&self.portal(
-            "/spocnewht/yun/getHxyTimestampAndSignature2",
-            &params,
-            Method::Get,
-        )?)?;
+        let signature = parse(
+            "getHxyTimestampAndSignature2",
+            &self.portal(
+                "/spocnewht/yun/getHxyTimestampAndSignature2",
+                &params,
+                Method::Get,
+            )?,
+        )?;
         let present = |key: &str| match signature.get(key) {
             Some(Value::String(s)) => !s.is_empty(),
             Some(Value::Number(_)) => true,
             _ => false,
         };
         if !present("bind_id") || !present("ktsl_url") {
-            return Err(NetworkError::InvalidResponse);
+            return Err(NetworkError::ParseError {
+                endpoint: "getHxyTimestampAndSignature2",
+                stage: "缺少录播入口签名字段",
+            });
         }
         Ok(signature)
     }
@@ -338,17 +421,26 @@ impl<T: Transport> SchoolSession<T> {
             ],
             Method::Get,
         )?;
-        let root: Value = serde_json::from_str(&body).map_err(|_| NetworkError::InvalidResponse)?;
-        let rows = root
-            .get("content")
-            .and_then(Value::as_array)
-            .ok_or(NetworkError::InvalidResponse)?;
+        let root: Value = serde_json::from_str(&body).map_err(|_| NetworkError::ParseError {
+            endpoint: "queryRlData",
+            stage: "课表 JSON 解析失败",
+        })?;
+        let rows =
+            root.get("content")
+                .and_then(Value::as_array)
+                .ok_or(NetworkError::ParseError {
+                    endpoint: "queryRlData",
+                    stage: "课表列表字段缺失",
+                })?;
         let value = |row: &Value, key: &str| -> Result<String, NetworkError> {
             match row.get(key) {
                 None | Some(Value::Null) => Ok(String::new()),
                 Some(Value::String(text)) => Ok(text.clone()),
                 Some(Value::Number(number)) => Ok(number.to_string()),
-                _ => Err(NetworkError::InvalidResponse),
+                _ => Err(NetworkError::ParseError {
+                    endpoint: "queryRlData",
+                    stage: "课表字段类型异常",
+                }),
             }
         };
         rows.iter()
@@ -371,6 +463,7 @@ impl<T: Transport> SchoolSession<T> {
         path: &'static str,
         params: &[(&str, String)],
     ) -> Result<String, NetworkError> {
+        let label = endpoint_label(path);
         let token = self
             .recording_token
             .as_ref()
@@ -386,9 +479,22 @@ impl<T: Transport> SchoolSession<T> {
             return Err(NetworkError::RecordingAuth);
         }
         let status = response.status;
-        let body: Value =
-            serde_json::from_str(&response.body).map_err(|_| NetworkError::InvalidResponse)?;
-        if matches!(json_code(&body), Some(401 | 403 | 5002)) {
+        let body: Value = match serde_json::from_str(&response.body) {
+            Ok(value) => value,
+            Err(_) => {
+                if status >= 500 {
+                    return Err(NetworkError::Transport);
+                }
+                return Err(NetworkError::NonJsonResponse {
+                    endpoint: label,
+                    status,
+                });
+            }
+        };
+        let code = json_code(&body);
+        if matches!(code, Some(401 | 403 | 5002))
+            || (!matches!(code, Some(0 | 200)) && looks_like_recording_auth_error(&body))
+        {
             return Err(NetworkError::RecordingAuth);
         }
         if status != 200 {
@@ -402,7 +508,20 @@ impl<T: Transport> SchoolSession<T> {
             "/courseapi/v2/course/catalogue",
             &[("course_id", course_id.into())],
         )?;
-        crate::parse_catalogue(&body).map_err(|_| NetworkError::InvalidResponse)
+        let json: Value = serde_json::from_str(&body).map_err(|_| NetworkError::ParseError {
+            endpoint: "catalogue",
+            stage: "课次目录 JSON 解析失败",
+        })?;
+        if !matches!(json_code(&json), Some(0 | 200)) {
+            return Err(NetworkError::ApiBusinessError {
+                endpoint: "catalogue",
+                code: json_code(&json),
+            });
+        }
+        crate::parse_catalogue(&body).map_err(|_| NetworkError::ParseError {
+            endpoint: "catalogue",
+            stage: "课次目录结构解析失败",
+        })
     }
     pub fn materials(
         &self,
@@ -429,7 +548,10 @@ impl<T: Transport> SchoolSession<T> {
             "/courseapi/v3/portal-home-setting/get-sub-info",
             &params,
         )?)
-        .map_err(|_| NetworkError::InvalidResponse)?;
+        .map_err(|_| NetworkError::ParseError {
+            endpoint: "get-sub-info",
+            stage: "课次资源 JSON 解析失败",
+        })?;
         if !matches!(json_code(&info), Some(0 | 200)) {
             if looks_like_recording_auth_error(&info) {
                 return Err(NetworkError::RecordingAuth);
@@ -501,8 +623,27 @@ impl<T: Transport> SchoolSession<T> {
                     ("resource_guid", guid.clone()),
                 ],
             )?;
-            let segments = materials::parse_segments(&transcript)
-                .map_err(|_| NetworkError::InvalidResponse)?;
+            let transcript_json: Value =
+                serde_json::from_str(&transcript).map_err(|_| NetworkError::ParseError {
+                    endpoint: "search-trans-result",
+                    stage: "字幕 JSON 解析失败",
+                })?;
+            if !matches!(json_code(&transcript_json), Some(0 | 200)) {
+                return Err(NetworkError::ApiBusinessError {
+                    endpoint: "search-trans-result",
+                    code: json_code(&transcript_json),
+                });
+            }
+            let segments = materials::parse_segments(&transcript).map_err(|err| match err {
+                materials::MaterialError::RequestFailed => NetworkError::ApiBusinessError {
+                    endpoint: "search-trans-result",
+                    code: json_code(&transcript_json),
+                },
+                _ => NetworkError::ParseError {
+                    endpoint: "search-trans-result",
+                    stage: "字幕结构解析失败",
+                },
+            })?;
             let mut rows = Vec::new();
             for page in 1..=100 {
                 let body = self.recording(
@@ -517,14 +658,25 @@ impl<T: Transport> SchoolSession<T> {
                     ],
                 )?;
                 let json: Value =
-                    serde_json::from_str(&body).map_err(|_| NetworkError::InvalidResponse)?;
+                    serde_json::from_str(&body).map_err(|_| NetworkError::ParseError {
+                        endpoint: "search-ppt",
+                        stage: "PPT JSON 解析失败",
+                    })?;
                 if !matches!(json_code(&json), Some(0 | 200)) {
-                    return Err(NetworkError::InvalidResponse);
+                    return Err(NetworkError::ApiBusinessError {
+                        endpoint: "search-ppt",
+                        code: json_code(&json),
+                    });
                 }
                 let page_rows = match json.get("list") {
                     None | Some(Value::Null) => Vec::new(),
                     Some(Value::Array(values)) => values.clone(),
-                    _ => return Err(NetworkError::InvalidResponse),
+                    _ => {
+                        return Err(NetworkError::ParseError {
+                            endpoint: "search-ppt",
+                            stage: "PPT 列表结构异常",
+                        })
+                    }
                 };
                 let done = page_rows.is_empty();
                 rows.extend(page_rows);
@@ -537,11 +689,16 @@ impl<T: Transport> SchoolSession<T> {
                     break;
                 }
                 if page == 100 {
-                    return Err(NetworkError::InvalidResponse);
+                    return Err(NetworkError::ParseError {
+                        endpoint: "search-ppt",
+                        stage: "PPT 分页超出上限",
+                    });
                 }
             }
-            let slides =
-                materials::parse_slides(&rows).map_err(|_| NetworkError::InvalidResponse)?;
+            let slides = materials::parse_slides(&rows).map_err(|_| NetworkError::ParseError {
+                endpoint: "search-ppt",
+                stage: "PPT 条目解析失败",
+            })?;
             // Some recordings never receive an intelligent summary.
             let (platform_chapters, platform_summary) = self
                 .recording(
@@ -562,12 +719,30 @@ impl<T: Transport> SchoolSession<T> {
         } else {
             return Err(NetworkError::MissingMaterials);
         };
+        let has_chapters = platform_chapters
+            .as_ref()
+            .is_some_and(|rows| !rows.is_empty());
+        if segments.is_empty()
+            && slides.is_empty()
+            && videos.is_empty()
+            && !has_chapters
+            && platform_summary.is_none()
+        {
+            return Err(NetworkError::MissingMaterials);
+        }
         let coverage =
-            materials::coverage(&segments, duration).map_err(|_| NetworkError::InvalidResponse)?;
+            materials::coverage(&segments, duration).map_err(|_| NetworkError::ParseError {
+                endpoint: "materials",
+                stage: "材料覆盖率计算失败",
+            })?;
         use sha2::{Digest, Sha256};
-        let fingerprint =
-            serde_json::to_vec(&serde_json::json!({"segments":segments,"slides":slides}))
-                .map_err(|_| NetworkError::InvalidResponse)?;
+        let fingerprint = serde_json::to_vec(
+            &serde_json::json!({"segments":segments,"slides":slides}),
+        )
+        .map_err(|_| NetworkError::ParseError {
+            endpoint: "materials",
+            stage: "材料指纹计算失败",
+        })?;
         let digest = format!("{:x}", Sha256::digest(fingerprint));
         Ok(MaterialData {
             lesson_id: lesson_id.into(),
@@ -712,14 +887,26 @@ mod tests {
     #[test]
     fn refresh_only_expires_on_an_auth_rejection() {
         for (body, expected) in [
-            (r#"{"code":500}"#, NetworkError::InvalidResponse),
+            (
+                r#"{"code":500}"#,
+                NetworkError::ApiBusinessError {
+                    endpoint: "refreshToken",
+                    code: Some(500),
+                },
+            ),
             (
                 r#"{"code":200,"content":{}}"#,
-                NetworkError::InvalidResponse,
+                NetworkError::ParseError {
+                    endpoint: "refreshToken",
+                    stage: "刷新令牌字段缺失",
+                },
             ),
             (
                 r#"{"code":200,"content":{"token":"  "}}"#,
-                NetworkError::InvalidResponse,
+                NetworkError::ParseError {
+                    endpoint: "refreshToken",
+                    stage: "刷新令牌字段缺失",
+                },
             ),
             (r#"{"code":1}"#, NetworkError::LoginRequired),
             (r#"{"code":401}"#, NetworkError::LoginRequired),
@@ -981,5 +1168,114 @@ mod tests {
             session.materials("c", "l").err(),
             Some(NetworkError::MissingMaterials)
         );
+    }
+
+    #[test]
+    fn double_empty_segments_and_slides_distinguishes_missing_from_video_or_summary() {
+        // Double-empty transcript & PPT with NO video/summary -> MissingMaterials (not InvalidResponse).
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![
+                response(r#"{"code":0,"data":{"resource_guid":"g","duration":2933}}"#),
+                response(r#"{"code":0,"list":[]}"#),
+                response(r#"{"code":0,"list":[]}"#),
+                response(r#"{"success":true,"result":{"code":200,"data":[]}}"#),
+            ]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        assert_eq!(
+            session.materials("c", "l").err(),
+            Some(NetworkError::MissingMaterials)
+        );
+
+        // Double-empty transcript & PPT WITH summary key_points still succeeds.
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![
+                response(r#"{"code":0,"data":{"resource_guid":"g","duration":2933}}"#),
+                response(r#"{"code":"0","list":[]}"#),
+                response(r#"{"code":200,"list":[]}"#),
+                response(
+                    r#"{"success":true,"result":{"code":200,"data":[{"type":"MeetingAssistance","content":{"KeySentences":[{"Text":"重点一：柯西积分公式"}]}}]}}"#,
+                ),
+            ]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        let material = session.materials("c", "l").unwrap();
+        assert!(material.segments.is_empty());
+        assert!(material.slides.is_empty());
+        assert_eq!(
+            material.platform_summary.unwrap().key_points,
+            vec!["重点一：柯西积分公式"]
+        );
+    }
+
+    #[test]
+    fn material_errors_report_endpoint_code_and_stage() {
+        // Non-JSON HTML response on search-trans-result
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![
+                response(r#"{"code":0,"data":{"resource_guid":"g"}}"#),
+                response("<html>gateway</html>"),
+            ]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        let err = session.materials("c", "l").err().unwrap();
+        assert_eq!(
+            err,
+            NetworkError::NonJsonResponse {
+                endpoint: "search-trans-result",
+                status: 200
+            }
+        );
+        assert!(err.to_string().contains("search-trans-result"));
+        assert!(err.to_string().contains("非 JSON"));
+
+        // Business code error on search-ppt
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![
+                response(r#"{"code":0,"data":{"resource_guid":"g"}}"#),
+                response(r#"{"code":0,"list":[]}"#),
+                response(r#"{"code":5009,"msg":"internal"}"#),
+            ]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        let err = session.materials("c", "l").err().unwrap();
+        assert_eq!(
+            err,
+            NetworkError::ApiBusinessError {
+                endpoint: "search-ppt",
+                code: Some(5009)
+            }
+        );
+        assert!(err.to_string().contains("search-ppt"));
+        assert!(err.to_string().contains("5009"));
+
+        // Malformed transcript structure
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![
+                response(r#"{"code":0,"data":{"resource_guid":"g"}}"#),
+                response(r#"{"code":0,"list":"not-an-array"}"#),
+            ]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        let err = session.materials("c", "l").err().unwrap();
+        assert_eq!(
+            err,
+            NetworkError::ParseError {
+                endpoint: "search-trans-result",
+                stage: "字幕结构解析失败"
+            }
+        );
+        assert!(err.to_string().contains("search-trans-result"));
+        assert!(err.to_string().contains("字幕结构解析失败"));
     }
 }

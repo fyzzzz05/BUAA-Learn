@@ -601,7 +601,7 @@ impl CasLoginManager {
                     if let Some(id) = new_slot {
                         let _ = auth.vault.write(&id, None);
                     }
-                    return Err(e);
+                    return Ok(json!({"status":"error","error":e}));
                 }
                 Ok(json!({"status":"ok","auth":auth.status(),"warning":warning}))
             }
