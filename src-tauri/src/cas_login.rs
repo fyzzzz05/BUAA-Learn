@@ -680,9 +680,20 @@ fn student(
     if !student_role {
         return Err("请在教学空间切换为学生角色后重试");
     }
+    // Like the SPOC web client, prefer credentials issued by casLogin.
+    // The redirect may contain an older pair, and either field can rotate.
+    let issued = |key: &str, fallback: String| {
+        [content, &content["user"]]
+            .into_iter()
+            .filter_map(|source| source[key].as_str())
+            .map(str::trim)
+            .find(|v| !v.is_empty())
+            .map(str::to_owned)
+            .unwrap_or(fallback)
+    };
     Ok(PortalLoginPayload {
-        token,
-        refresh_token,
+        token: issued("token", token),
+        refresh_token: issued("refreshToken", refresh_token),
         role: "01".into(),
         user_id: value("yhdm").unwrap_or(username).into(),
         name: ["xm", "yhmc", "realname"]
@@ -789,6 +800,38 @@ mod tests {
             .unwrap();
             assert_eq!(p.user_id, "user");
             assert_eq!(p.name, "北航同学");
+        }
+    }
+    #[test]
+    fn cas_login_prefers_issued_credentials_per_field_over_redirect() {
+        for (fields, expected) in [
+            (
+                json!({"token":"issued","refreshToken":"issued-r","user":{"token":"other","refreshToken":"other-r"}}),
+                ("issued", "issued-r"),
+            ),
+            (
+                json!({"user":{"token":"nested","refreshToken":"nested-r"}}),
+                ("nested", "nested-r"),
+            ),
+            (
+                json!({"token":" ", "refreshToken":"issued-r"}),
+                ("redirect", "issued-r"),
+            ),
+            (
+                json!({"token":"issued","refreshToken":null}),
+                ("issued", "redirect-r"),
+            ),
+        ] {
+            let mut content = fields;
+            content["jsdm"] = json!("01");
+            let p = student(
+                &json!({"code":200, "content":content}),
+                "redirect".into(),
+                "redirect-r".into(),
+                "user",
+            )
+            .unwrap();
+            assert_eq!((p.token.as_str(), p.refresh_token.as_str()), expected);
         }
     }
     #[test]
