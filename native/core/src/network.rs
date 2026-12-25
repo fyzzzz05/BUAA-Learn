@@ -166,6 +166,11 @@ fn looks_like_recording_auth_error(body: &Value) -> bool {
                 "登录过期",
                 "登录失效",
                 "登录超时",
+                "认证失败",
+                "用户认证",
+                "身份认证",
+                "认证过期",
+                "认证失效",
                 "token",
                 "unauthorized",
                 "auth",
@@ -1186,18 +1191,21 @@ mod tests {
         assert_eq!(material.duration, 90.0);
 
         // Auth-like non-zero code in get-sub-info maps to RecordingAuth, not MissingMaterials.
-        let stub = Stub {
-            requests: RefCell::new(Vec::new()),
-            responses: RefCell::new(vec![response(
-                r#"{"code":10001,"msg":"用户未登录或token已过期"}"#,
-            )]),
-        };
-        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
-        session.set_recording_token("r".into()).unwrap();
-        assert_eq!(
-            session.materials("c", "l").err(),
-            Some(NetworkError::RecordingAuth)
-        );
+        for auth_body in [
+            r#"{"code":10001,"msg":"用户未登录或token已过期"}"#,
+            r#"{"code":500,"data":{},"message":"请求用户接口错误,用户认证失败！","msg":"请求用户接口错误,用户认证失败！"}"#,
+        ] {
+            let stub = Stub {
+                requests: RefCell::new(Vec::new()),
+                responses: RefCell::new(vec![response(auth_body)]),
+            };
+            let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+            session.set_recording_token("r".into()).unwrap();
+            assert_eq!(
+                session.materials("c", "l").err(),
+                Some(NetworkError::RecordingAuth)
+            );
+        }
 
         // Truly missing data without video still reports MissingMaterials.
         let stub = Stub {
