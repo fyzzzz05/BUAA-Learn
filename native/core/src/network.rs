@@ -9,10 +9,25 @@ use crate::{
     Course, Lesson,
 };
 
-fn format_business_code(code: &Option<i64>) -> String {
-    match code {
-        Some(value) => format!("业务码 {value}"),
-        None => "缺少业务码".into(),
+fn endpoint_action(path: &'static str) -> &'static str {
+    match path {
+        "/spocnewht/sys/refreshToken" | "refreshToken" => "刷新登录状态",
+        "/spocnewht/component/queryXnxq" | "queryXnxq" => "获取学期列表",
+        "/spocnewht/jxkj/queryKclb" | "queryKclb" => "获取课程列表",
+        "/spocnewht/kc/queryYhSflx" | "queryYhSflx" => "查询课程身份",
+        "/spocnewht/lbsp/queryRwhList" | "queryRwhList" => "查询录播教学班",
+        "/spocnewht/yun/getHxyTimestampAndSignature2" | "getHxyTimestampAndSignature2" => {
+            "获取录播入口"
+        }
+        "/spocnewht/jxkj/queryRlData" | "queryRlData" => "获取课程表",
+        "/courseapi/v2/course/catalogue" | "catalogue" => "加载课次目录",
+        "/courseapi/v3/portal-home-setting/get-sub-info" | "get-sub-info" => "获取课次资源",
+        "/courseapi/v3/web-socket/search-trans-result" | "search-trans-result" => "获取课堂字幕",
+        "/pptnote/v1/schedule/search-ppt" | "search-ppt" => "获取 PPT 截图",
+        "/courseapi/v2/intelligent-summary/detail" | "intelligent-summary" => "获取智学摘要",
+        "materials" => "处理课堂材料",
+        "recording-entry" => "打开录播课程",
+        other => other,
     }
 }
 
@@ -34,29 +49,49 @@ fn endpoint_label(path: &'static str) -> &'static str {
     }
 }
 
+fn format_api_business_error(
+    endpoint: &'static str,
+    code: &Option<i64>,
+    detail: Option<&str>,
+) -> String {
+    let action = endpoint_action(endpoint);
+    match (detail.filter(|s| !s.is_empty()), code) {
+        (Some(reason), Some(value)) => format!("{action}失败：{reason}（错误码 {value}）"),
+        (Some(reason), None) => format!("{action}失败：{reason}"),
+        (None, Some(value)) => format!("{action}失败：学校服务返回错误码 {value}"),
+        (None, None) => format!("{action}失败：学校服务返回异常"),
+    }
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum NetworkError {
-    #[error("学校网络暂时无法连接，请稍后重试")]
+    #[error("无法连接学校网络，请确认已接入校园网或北航 VPN 后重试")]
     Transport,
     #[error("学校登录已过期，请重新登录")]
     LoginRequired,
-    #[error("录播授权未完成或已过期，请重新登录")]
+    #[error("录播授权已过期，请重新登录")]
     RecordingAuth,
-    #[error("学校接口返回非 JSON 响应（{endpoint}，HTTP {status}）")]
+    #[error("这门课程未开通课堂录播")]
+    NoRecordingEntry,
+    #[error(
+        "{}失败：学校接口返回了异常页面（HTTP {status}）",
+        endpoint_action(endpoint)
+    )]
     NonJsonResponse { endpoint: &'static str, status: u16 },
-    #[error("学校接口返回业务异常（{endpoint}，{}）", format_business_code(code))]
+    #[error("{}", format_api_business_error(endpoint, code, detail.as_deref()))]
     ApiBusinessError {
         endpoint: &'static str,
         code: Option<i64>,
+        detail: Option<String>,
     },
-    #[error("学校接口数据解析失败（{endpoint}，{stage}）")]
+    #[error("{}失败：{stage}", endpoint_action(endpoint))]
     ParseError {
         endpoint: &'static str,
         stage: &'static str,
     },
     #[error("学校接口返回异常")]
     InvalidResponse,
-    #[error("课堂材料尚不可用")]
+    #[error("本节暂无课堂材料")]
     MissingMaterials,
 }
 
@@ -212,6 +247,61 @@ fn looks_like_empty_material_result(body: &Value) -> bool {
     })
 }
 
+fn sanitize_school_message(raw: &str) -> Option<String> {
+    let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return None;
+    }
+    let lower = normalized.to_ascii_lowercase();
+    if [
+        "fail", "failed", "error", "err", "unknown", "internal", "ok", "success", "null",
+    ]
+    .contains(&lower.as_str())
+    {
+        return None;
+    }
+    if [
+        "http://",
+        "https://",
+        "<html",
+        "<!doctype",
+        "bearer ",
+        "token=",
+        "signature=",
+        "cookie",
+    ]
+    .iter()
+    .any(|blocked| lower.contains(blocked))
+    {
+        return None;
+    }
+    // Avoid exposing opaque tokens or long hex digests.
+    if normalized
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .any(|part| part.len() >= 32)
+    {
+        return None;
+    }
+    let truncated: String = normalized.chars().take(60).collect();
+    (!truncated.is_empty()).then_some(truncated)
+}
+
+fn extract_school_message(body: &Value) -> Option<String> {
+    let result = body.get("result");
+    [
+        body.get("msg"),
+        body.get("message"),
+        body.get("errMsg"),
+        result.and_then(|v| v.get("msg")),
+        result.and_then(|v| v.get("message")),
+        result.and_then(|v| v.get("errMsg")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .find_map(sanitize_school_message)
+}
+
 fn non_empty_id(value: Option<&Value>) -> Option<String> {
     match value {
         Some(Value::String(s)) => {
@@ -243,7 +333,11 @@ fn portal_response(path: &'static str, response: &Response) -> Result<Value, Net
     match json_code(&body) {
         Some(1 | 401 | 403) => Err(NetworkError::LoginRequired),
         Some(200) => Ok(body),
-        code => Err(NetworkError::ApiBusinessError { endpoint, code }),
+        code => Err(NetworkError::ApiBusinessError {
+            endpoint,
+            code,
+            detail: extract_school_message(&body),
+        }),
     }
 }
 
@@ -448,30 +542,26 @@ impl<T: Transport> SchoolSession<T> {
                 .find(|v| v == task)
                 .or_else(|| rows.first().and_then(value))
                 .filter(|s| !s.is_empty())
-                .ok_or(NetworkError::ParseError {
-                    endpoint: "queryRwhList",
-                    stage: "缺少任务号字段",
-                })?;
+                .ok_or(NetworkError::NoRecordingEntry)?;
             params.push(("rwh", selected));
         }
-        let signature = parse(
-            "getHxyTimestampAndSignature2",
-            &self.portal(
-                "/spocnewht/yun/getHxyTimestampAndSignature2",
-                &params,
-                Method::Get,
-            )?,
+        let signature_body = self.portal(
+            "/spocnewht/yun/getHxyTimestampAndSignature2",
+            &params,
+            Method::Get,
         )?;
+        let signature = serde_json::from_str::<Value>(&signature_body)
+            .ok()
+            .and_then(|v| v.get("content").cloned())
+            .filter(|v| !v.is_null())
+            .ok_or(NetworkError::NoRecordingEntry)?;
         let present = |key: &str| match signature.get(key) {
             Some(Value::String(s)) => !s.is_empty(),
             Some(Value::Number(_)) => true,
             _ => false,
         };
         if !present("bind_id") || !present("ktsl_url") {
-            return Err(NetworkError::ParseError {
-                endpoint: "getHxyTimestampAndSignature2",
-                stage: "缺少录播入口签名字段",
-            });
+            return Err(NetworkError::NoRecordingEntry);
         }
         Ok(signature)
     }
@@ -594,6 +684,7 @@ impl<T: Transport> SchoolSession<T> {
             return Err(NetworkError::ApiBusinessError {
                 endpoint: "catalogue",
                 code,
+                detail: extract_school_message(&json),
             });
         }
         crate::parse_catalogue(&body).map_err(|_| NetworkError::ParseError {
@@ -711,6 +802,7 @@ impl<T: Transport> SchoolSession<T> {
                     materials::MaterialError::RequestFailed => NetworkError::ApiBusinessError {
                         endpoint: "search-trans-result",
                         code: json_code(&transcript_json),
+                        detail: extract_school_message(&transcript_json),
                     },
                     _ => NetworkError::ParseError {
                         endpoint: "search-trans-result",
@@ -723,6 +815,7 @@ impl<T: Transport> SchoolSession<T> {
                 return Err(NetworkError::ApiBusinessError {
                     endpoint: "search-trans-result",
                     code: json_code(&transcript_json),
+                    detail: extract_school_message(&transcript_json),
                 });
             };
             let mut rows = Vec::new();
@@ -750,6 +843,7 @@ impl<T: Transport> SchoolSession<T> {
                     return Err(NetworkError::ApiBusinessError {
                         endpoint: "search-ppt",
                         code: json_code(&json),
+                        detail: extract_school_message(&json),
                     });
                 }
                 let page_rows = match json.get("list") {
@@ -974,6 +1068,7 @@ mod tests {
                 NetworkError::ApiBusinessError {
                     endpoint: "refreshToken",
                     code: Some(500),
+                    detail: None,
                 },
             ),
             (
@@ -1317,10 +1412,12 @@ mod tests {
                 status: 200
             }
         );
-        assert!(err.to_string().contains("search-trans-result"));
-        assert!(err.to_string().contains("非 JSON"));
+        assert_eq!(
+            err.to_string(),
+            "获取课堂字幕失败：学校接口返回了异常页面（HTTP 200）"
+        );
 
-        // Business code error on search-ppt
+        // Business code error on search-ppt (generic "internal" filtered out)
         let stub = Stub {
             requests: RefCell::new(Vec::new()),
             responses: RefCell::new(vec![
@@ -1336,11 +1433,31 @@ mod tests {
             err,
             NetworkError::ApiBusinessError {
                 endpoint: "search-ppt",
-                code: Some(5009)
+                code: Some(5009),
+                detail: None,
             }
         );
-        assert!(err.to_string().contains("search-ppt"));
-        assert!(err.to_string().contains("5009"));
+        assert_eq!(
+            err.to_string(),
+            "获取 PPT 截图失败：学校服务返回错误码 5009"
+        );
+
+        // Business code error with meaningful Chinese reason preserves reason and redacts secrets.
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![
+                response(r#"{"code":0,"data":{"resource_guid":"g"}}"#),
+                response(r#"{"code":0,"list":[]}"#),
+                response(r#"{"code":5009,"msg":"系统繁忙，请稍后再试"}"#),
+            ]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        let err = session.materials("c", "l").err().unwrap();
+        assert_eq!(
+            err.to_string(),
+            "获取 PPT 截图失败：系统繁忙，请稍后再试（错误码 5009）"
+        );
 
         // Malformed transcript structure
         let stub = Stub {
@@ -1360,8 +1477,20 @@ mod tests {
                 stage: "字幕结构解析失败"
             }
         );
-        assert!(err.to_string().contains("search-trans-result"));
-        assert!(err.to_string().contains("字幕结构解析失败"));
+        assert_eq!(err.to_string(), "获取课堂字幕失败：字幕结构解析失败");
+
+        // Missing recording entry maps to NoRecordingEntry instead of generic parse error.
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![
+                response(r#"{"code":200,"content":"2"}"#),
+                response(r#"{"code":200,"content":{}}"#),
+            ]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        let err = session.recording_signature("course", "").unwrap_err();
+        assert_eq!(err, NetworkError::NoRecordingEntry);
+        assert_eq!(err.to_string(), "这门课程未开通课堂录播");
     }
 
     #[test]
@@ -1401,6 +1530,7 @@ mod tests {
                 NetworkError::ApiBusinessError {
                     endpoint: "catalogue",
                     code: Some(5009),
+                    detail: None,
                 },
             ),
             (
@@ -1408,6 +1538,7 @@ mod tests {
                 NetworkError::ApiBusinessError {
                     endpoint: "catalogue",
                     code: Some(500),
+                    detail: None,
                 },
             ),
             (
@@ -1415,6 +1546,7 @@ mod tests {
                 NetworkError::ApiBusinessError {
                     endpoint: "catalogue",
                     code: None,
+                    detail: None,
                 },
             ),
             (
@@ -1489,6 +1621,7 @@ mod tests {
             Some(NetworkError::ApiBusinessError {
                 endpoint: "search-trans-result",
                 code: Some(5009),
+                detail: Some("author metadata missing".into()),
             })
         );
     }
