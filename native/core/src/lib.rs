@@ -143,7 +143,7 @@ fn scalar(value: Option<&Value>) -> Option<String> {
 fn content(body: &str) -> Result<Vec<Value>, PortalDataError> {
     let value: Value = serde_json::from_str(body).map_err(|_| PortalDataError::InvalidResponse)?;
     let object = value.as_object().ok_or(PortalDataError::InvalidResponse)?;
-    if object.get("code").and_then(Value::as_i64) != Some(200) {
+    if int_code(object.get("code")) != Some(200) {
         return Err(PortalDataError::PortalRejected);
     }
     object
@@ -231,21 +231,26 @@ pub fn parse_catalogue(body: &str) -> Result<Vec<Lesson>, PortalDataError> {
             let id = scalar(row.get("sub_id"))
                 .filter(|s| !s.is_empty())
                 .ok_or(PortalDataError::InvalidResponse)?;
-            let title = scalar(row.get("title")).unwrap_or_else(|| "未命名课次".into());
+            let title = scalar(row.get("title"))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "未命名课次".into());
             let start_at = match row.get("start_at") {
                 Some(Value::Number(n)) => n.as_i64().ok_or(PortalDataError::InvalidResponse)?,
-                Some(Value::String(s)) => {
-                    s.parse().map_err(|_| PortalDataError::InvalidResponse)?
-                }
+                Some(Value::String(s)) if s.trim().is_empty() => 0,
+                Some(Value::String(s)) => s
+                    .trim()
+                    .parse()
+                    .map_err(|_| PortalDataError::InvalidResponse)?,
                 None | Some(Value::Null) => 0,
                 _ => return Err(PortalDataError::InvalidResponse),
             };
             let content: Value = match row.get("content") {
                 None | Some(Value::Null) => serde_json::json!({}),
-                Some(Value::String(s)) if s.is_empty() => serde_json::json!({}),
+                Some(Value::String(s)) if s.trim().is_empty() => serde_json::json!({}),
                 Some(Value::String(s)) => {
                     serde_json::from_str(s).map_err(|_| PortalDataError::InvalidResponse)?
                 }
+                Some(value @ Value::Object(_)) => value.clone(),
                 _ => return Err(PortalDataError::InvalidResponse),
             };
             if !content.is_object() {
@@ -274,10 +279,29 @@ pub fn parse_catalogue(body: &str) -> Result<Vec<Lesson>, PortalDataError> {
             let duration = playback.and_then(|v| v.get("contents_duration"));
             let duration_seconds = match duration {
                 None | Some(Value::Null) => 0,
-                Some(Value::Number(n)) => n.as_u64().ok_or(PortalDataError::InvalidResponse)?,
-                Some(Value::String(s)) if s.is_empty() => 0,
+                Some(Value::Number(n)) => {
+                    if let Some(v) = n.as_u64() {
+                        v
+                    } else if let Some(v) = n.as_f64().filter(|v| v.is_finite() && *v >= 0.0) {
+                        v.round() as u64
+                    } else {
+                        return Err(PortalDataError::InvalidResponse);
+                    }
+                }
+                Some(Value::String(s)) if s.trim().is_empty() => 0,
                 Some(Value::String(s)) => {
-                    s.parse().map_err(|_| PortalDataError::InvalidResponse)?
+                    let trimmed = s.trim();
+                    if let Ok(v) = trimmed.parse::<u64>() {
+                        v
+                    } else if let Ok(v) = trimmed.parse::<f64>() {
+                        if v.is_finite() && v >= 0.0 {
+                            v.round() as u64
+                        } else {
+                            return Err(PortalDataError::InvalidResponse);
+                        }
+                    } else {
+                        return Err(PortalDataError::InvalidResponse);
+                    }
                 }
                 _ => return Err(PortalDataError::InvalidResponse),
             };
@@ -406,6 +430,16 @@ mod tests {
             assert_eq!(lessons[0].id, "7");
             assert_eq!(lessons[0].title, "v2 课次");
         }
+        // Tolerate empty start_at, object content, float duration and blank title.
+        let body = r#"{"success":true,"result":{"err":0,"data":[{"sub_id":8,"title":"  ","start_at":"","content":{"save_playback":{"contents":[1],"contents_duration":3600.4}}},{"sub_id":9,"start_at":" 123 ","content":{"save_playback":{"contents":[1],"contents_duration":" 90.6 "}}}]}}"#;
+        let lessons = parse_catalogue(body).unwrap();
+        assert_eq!(lessons.len(), 2);
+        assert_eq!(lessons[0].title, "未命名课次");
+        assert_eq!(lessons[0].start_at, 0);
+        assert_eq!(lessons[0].duration_seconds, 3600);
+        assert!(lessons[0].has_recording);
+        assert_eq!(lessons[1].start_at, 123);
+        assert_eq!(lessons[1].duration_seconds, 91);
     }
 }
 pub mod assistant;
