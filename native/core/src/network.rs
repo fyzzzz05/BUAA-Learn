@@ -172,12 +172,43 @@ fn looks_like_recording_auth_error(body: &Value) -> bool {
                 "认证过期",
                 "认证失效",
                 "token",
-                "unauthorized",
-                "auth",
+                "unauth",
+                "auth fail",
+                "auth error",
+                "authorization",
+                "not authenticated",
                 "授权",
             ]
             .iter()
             .any(|needle| text.contains(needle))
+    })
+}
+
+fn looks_like_empty_material_result(body: &Value) -> bool {
+    if looks_like_recording_auth_error(body) {
+        return false;
+    }
+    if json_code(body) == Some(10002) {
+        return true;
+    }
+    let result = body.get("result");
+    [
+        body.get("msg"),
+        body.get("message"),
+        body.get("errMsg"),
+        result.and_then(|v| v.get("msg")),
+        result.and_then(|v| v.get("message")),
+        result.and_then(|v| v.get("errMsg")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .any(|raw| {
+        let text = raw.trim();
+        !text.is_empty()
+            && ["未查询到", "暂无", "无语音", "无字幕", "无数据", "没有数据"]
+                .iter()
+                .any(|needle| text.contains(needle))
     })
 }
 
@@ -675,22 +706,25 @@ impl<T: Transport> SchoolSession<T> {
                     endpoint: "search-trans-result",
                     stage: "字幕 JSON 解析失败",
                 })?;
-            if !matches!(json_code(&transcript_json), Some(0 | 200)) {
+            let segments = if matches!(json_code(&transcript_json), Some(0 | 200)) {
+                materials::parse_segments(&transcript).map_err(|err| match err {
+                    materials::MaterialError::RequestFailed => NetworkError::ApiBusinessError {
+                        endpoint: "search-trans-result",
+                        code: json_code(&transcript_json),
+                    },
+                    _ => NetworkError::ParseError {
+                        endpoint: "search-trans-result",
+                        stage: "字幕结构解析失败",
+                    },
+                })?
+            } else if looks_like_empty_material_result(&transcript_json) {
+                Vec::new()
+            } else {
                 return Err(NetworkError::ApiBusinessError {
                     endpoint: "search-trans-result",
                     code: json_code(&transcript_json),
                 });
-            }
-            let segments = materials::parse_segments(&transcript).map_err(|err| match err {
-                materials::MaterialError::RequestFailed => NetworkError::ApiBusinessError {
-                    endpoint: "search-trans-result",
-                    code: json_code(&transcript_json),
-                },
-                _ => NetworkError::ParseError {
-                    endpoint: "search-trans-result",
-                    stage: "字幕结构解析失败",
-                },
-            })?;
+            };
             let mut rows = Vec::new();
             for page in 1..=100 {
                 let body = self.recording(
@@ -710,6 +744,9 @@ impl<T: Transport> SchoolSession<T> {
                         stage: "PPT JSON 解析失败",
                     })?;
                 if !matches!(json_code(&json), Some(0 | 200)) {
+                    if looks_like_empty_material_result(&json) {
+                        break;
+                    }
                     return Err(NetworkError::ApiBusinessError {
                         endpoint: "search-ppt",
                         code: json_code(&json),
@@ -727,10 +764,8 @@ impl<T: Transport> SchoolSession<T> {
                 };
                 let done = page_rows.is_empty();
                 rows.extend(page_rows);
-                let total = json
-                    .get("total")
-                    .and_then(Value::as_u64)
-                    .map(|v| v as usize)
+                let total = json_int(json.get("total"))
+                    .and_then(|v| usize::try_from(v).ok())
                     .unwrap_or(rows.len());
                 if done || rows.len() >= total {
                     break;
@@ -1398,5 +1433,63 @@ mod tests {
             session.set_recording_token("r".into()).unwrap();
             assert_eq!(session.catalogue("course").unwrap_err(), expected);
         }
+    }
+
+    #[test]
+    fn empty_transcript_code_10002_keeps_video_slides_and_summary() {
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![
+                response(
+                    r#"{"code":0,"data":{"resource_guid":"g","duration":5939,"video_list":[{"type":1,"preview_url":"https://resource.msa.buaa.edu.cn/t.mp4?sign=1","duration":5939},{"type":2,"preview_url":"https://resource.msa.buaa.edu.cn/p.mp4?sign=2","duration":5939}]}}"#,
+                ),
+                response(r#"{"code":10002,"msg":"未查询到语音数据","list":[],"total":0}"#),
+                response(
+                    r#"{"code":0,"total":"1","list":[{"content":{"pptimgurl":"https://resource.msa.buaa.edu.cn/s1.png"},"created_sec":12}]}"#,
+                ),
+                response(r#"{"success":true,"result":{"code":200,"data":[]}}"#),
+            ]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        let material = session.materials("c", "l").unwrap();
+        assert!(material.segments.is_empty());
+        assert_eq!(material.videos.len(), 2);
+        assert_eq!(material.slides.len(), 1);
+
+        // When transcript returns 10002, PPT returns empty and there is NO video/summary -> MissingMaterials.
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![
+                response(r#"{"code":0,"data":{"resource_guid":"g","duration":5939}}"#),
+                response(r#"{"code":10002,"msg":"未查询到语音数据","list":[],"total":0}"#),
+                response(r#"{"code":10002,"msg":"未查询到数据","list":[],"total":0}"#),
+                response(r#"{"success":true,"result":{"code":200,"data":[]}}"#),
+            ]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        assert_eq!(
+            session.materials("c", "l").err(),
+            Some(NetworkError::MissingMaterials)
+        );
+
+        // Unrelated words like "author" must not be misclassified as RecordingAuth.
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![
+                response(r#"{"code":0,"data":{"resource_guid":"g"}}"#),
+                response(r#"{"code":5009,"msg":"author metadata missing"}"#),
+            ]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        assert_eq!(
+            session.materials("c", "l").err(),
+            Some(NetworkError::ApiBusinessError {
+                endpoint: "search-trans-result",
+                code: Some(5009),
+            })
+        );
     }
 }
