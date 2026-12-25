@@ -108,37 +108,72 @@ fn endpoint(host: &str, path: &str, params: &[(&str, String)]) -> String {
     }
     result
 }
-fn json_code(body: &Value) -> Option<i64> {
-    match body.get("code") {
+fn json_int(value: Option<&Value>) -> Option<i64> {
+    match value {
         Some(Value::Number(n)) => n.as_i64(),
         Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
         _ => None,
     }
 }
 
+fn json_code(body: &Value) -> Option<i64> {
+    json_int(body.get("code"))
+}
+
+fn recording_status_codes(body: &Value) -> [Option<i64>; 4] {
+    let result = body.get("result");
+    [
+        json_int(body.get("code")),
+        json_int(body.get("err")),
+        result.and_then(|v| json_int(v.get("code"))),
+        result.and_then(|v| json_int(v.get("err"))),
+    ]
+}
+
+fn catalogue_business_error(body: &Value) -> Option<Option<i64>> {
+    for code in recording_status_codes(body).into_iter().flatten() {
+        if !matches!(code, 0 | 200) {
+            return Some(Some(code));
+        }
+    }
+    if body.get("success") == Some(&Value::Bool(false)) {
+        return Some(None);
+    }
+    None
+}
+
 fn looks_like_recording_auth_error(body: &Value) -> bool {
-    let text = body
-        .get("msg")
-        .or_else(|| body.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    !text.is_empty()
-        && [
-            "未登录",
-            "请登录",
-            "请先登录",
-            "重新登录",
-            "登录过期",
-            "登录失效",
-            "登录超时",
-            "token",
-            "unauthorized",
-            "auth",
-            "授权",
-        ]
-        .iter()
-        .any(|needle| text.contains(needle))
+    let result = body.get("result");
+    [
+        body.get("msg"),
+        body.get("message"),
+        body.get("errMsg"),
+        result.and_then(|v| v.get("msg")),
+        result.and_then(|v| v.get("message")),
+        result.and_then(|v| v.get("errMsg")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .any(|raw| {
+        let text = raw.to_ascii_lowercase();
+        !text.is_empty()
+            && [
+                "未登录",
+                "请登录",
+                "请先登录",
+                "重新登录",
+                "登录过期",
+                "登录失效",
+                "登录超时",
+                "token",
+                "unauthorized",
+                "auth",
+                "授权",
+            ]
+            .iter()
+            .any(|needle| text.contains(needle))
+    })
 }
 
 fn non_empty_id(value: Option<&Value>) -> Option<String> {
@@ -491,9 +526,16 @@ impl<T: Transport> SchoolSession<T> {
                 });
             }
         };
-        let code = json_code(&body);
-        if matches!(code, Some(401 | 403 | 5002))
-            || (!matches!(code, Some(0 | 200)) && looks_like_recording_auth_error(&body))
+        let codes = recording_status_codes(&body);
+        let has_auth_code = codes
+            .iter()
+            .flatten()
+            .any(|code| matches!(code, 401 | 403 | 5002));
+        let has_explicit_error = body.get("success") == Some(&Value::Bool(false))
+            || codes.iter().flatten().any(|code| !matches!(code, 0 | 200));
+        let all_codes_missing = codes.iter().all(Option::is_none);
+        if has_auth_code
+            || ((has_explicit_error || all_codes_missing) && looks_like_recording_auth_error(&body))
         {
             return Err(NetworkError::RecordingAuth);
         }
@@ -512,10 +554,10 @@ impl<T: Transport> SchoolSession<T> {
             endpoint: "catalogue",
             stage: "课次目录 JSON 解析失败",
         })?;
-        if !matches!(json_code(&json), Some(0 | 200)) {
+        if let Some(code) = catalogue_business_error(&json) {
             return Err(NetworkError::ApiBusinessError {
                 endpoint: "catalogue",
-                code: json_code(&json),
+                code,
             });
         }
         crate::parse_catalogue(&body).map_err(|_| NetworkError::ParseError {
@@ -1277,5 +1319,76 @@ mod tests {
         );
         assert!(err.to_string().contains("search-trans-result"));
         assert!(err.to_string().contains("字幕结构解析失败"));
+    }
+
+    #[test]
+    fn catalogue_accepts_v2_envelopes_without_top_level_code() {
+        for body in [
+            r#"{"success":true,"result":{"err":0,"errMsg":"success","data":[{"sub_id":"10","title":"现代仪器分析"}]}}"#,
+            r#"{"success":true,"result":{"code":200,"data":[{"sub_id":10,"title":"现代仪器分析"}]}}"#,
+            r#"{"result":{"data":[{"sub_id":"10","title":"现代仪器分析"}]}}"#,
+            r#"{"code":"0","result":{"data":[{"sub_id":"10","title":"现代仪器分析"}]}}"#,
+        ] {
+            let stub = Stub {
+                requests: RefCell::new(Vec::new()),
+                responses: RefCell::new(vec![response(body)]),
+            };
+            let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+            session.set_recording_token("r".into()).unwrap();
+            let lessons = session.catalogue("course").unwrap();
+            assert_eq!(lessons.len(), 1);
+            assert_eq!(lessons[0].id, "10");
+            assert_eq!(lessons[0].title, "现代仪器分析");
+        }
+    }
+
+    #[test]
+    fn catalogue_classifies_v2_auth_business_and_parse_errors() {
+        for (body, expected) in [
+            (
+                r#"{"success":false,"result":{"code":401,"msg":"未登录"}}"#,
+                NetworkError::RecordingAuth,
+            ),
+            (
+                r#"{"success":false,"result":{"err":10001,"errMsg":"token 已过期"}}"#,
+                NetworkError::RecordingAuth,
+            ),
+            (
+                r#"{"success":true,"result":{"err":5009,"data":[]}}"#,
+                NetworkError::ApiBusinessError {
+                    endpoint: "catalogue",
+                    code: Some(5009),
+                },
+            ),
+            (
+                r#"{"success":false,"result":{"code":500,"msg":"internal"}}"#,
+                NetworkError::ApiBusinessError {
+                    endpoint: "catalogue",
+                    code: Some(500),
+                },
+            ),
+            (
+                r#"{"success":false}"#,
+                NetworkError::ApiBusinessError {
+                    endpoint: "catalogue",
+                    code: None,
+                },
+            ),
+            (
+                r#"{"success":true,"result":{"err":0}}"#,
+                NetworkError::ParseError {
+                    endpoint: "catalogue",
+                    stage: "课次目录结构解析失败",
+                },
+            ),
+        ] {
+            let stub = Stub {
+                requests: RefCell::new(Vec::new()),
+                responses: RefCell::new(vec![response(body)]),
+            };
+            let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+            session.set_recording_token("r".into()).unwrap();
+            assert_eq!(session.catalogue("course").unwrap_err(), expected);
+        }
     }
 }

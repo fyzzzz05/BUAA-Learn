@@ -194,16 +194,35 @@ pub fn parse_courses(body: &str, semester: &str) -> Result<Vec<Course>, PortalDa
     Ok(result)
 }
 
+fn int_code(value: Option<&Value>) -> Option<i64> {
+    match value {
+        Some(Value::Number(n)) => n.as_i64(),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
 /// Decode the recording catalogue without interpreting a failed response as no lessons.
 pub fn parse_catalogue(body: &str) -> Result<Vec<Lesson>, PortalDataError> {
     let root: Value = serde_json::from_str(body).map_err(|_| PortalDataError::InvalidResponse)?;
-    if let Some(code) = root.get("code").and_then(Value::as_i64) {
+    let result = root.get("result");
+    for code in [
+        int_code(root.get("code")),
+        int_code(root.get("err")),
+        result.and_then(|v| int_code(v.get("code"))),
+        result.and_then(|v| int_code(v.get("err"))),
+    ]
+    .into_iter()
+    .flatten()
+    {
         if code != 0 && code != 200 {
             return Err(PortalDataError::PortalRejected);
         }
     }
-    let rows = root
-        .get("result")
+    if root.get("success") == Some(&Value::Bool(false)) {
+        return Err(PortalDataError::PortalRejected);
+    }
+    let rows = result
         .and_then(|v| v.get("data"))
         .and_then(Value::as_array)
         .ok_or(PortalDataError::InvalidResponse)?;
@@ -354,10 +373,18 @@ mod tests {
     }
     #[test]
     fn catalogue_does_not_silently_accept_failures_or_corrupt_lesson_content() {
-        assert_eq!(
-            parse_catalogue(r#"{"code":5002,"result":{"data":[]}}"#),
-            Err(PortalDataError::PortalRejected)
-        );
+        for rejected in [
+            r#"{"code":5002,"result":{"data":[]}}"#,
+            r#"{"code":"5002","result":{"data":[]}}"#,
+            r#"{"success":false,"result":{"data":[]}}"#,
+            r#"{"success":true,"result":{"err":1001,"data":[]}}"#,
+            r#"{"success":true,"result":{"code":500,"data":[]}}"#,
+        ] {
+            assert_eq!(
+                parse_catalogue(rejected),
+                Err(PortalDataError::PortalRejected)
+            );
+        }
         assert_eq!(
             parse_catalogue(r#"{"code":0,"result":{"data":[{"sub_id":1,"content":"bad"}]}}"#),
             Err(PortalDataError::InvalidResponse)
@@ -366,6 +393,19 @@ mod tests {
             parse_catalogue(r#"{"code":0}"#),
             Err(PortalDataError::InvalidResponse)
         );
+    }
+    #[test]
+    fn catalogue_accepts_v2_envelopes_without_top_level_code() {
+        for body in [
+            r#"{"success":true,"result":{"err":0,"errMsg":"success","data":[{"sub_id":7,"title":"v2 课次"}]}}"#,
+            r#"{"success":true,"result":{"code":200,"data":[{"sub_id":"7","title":"v2 课次"}]}}"#,
+            r#"{"result":{"data":[{"sub_id":7,"title":"v2 课次"}]}}"#,
+        ] {
+            let lessons = parse_catalogue(body).unwrap();
+            assert_eq!(lessons.len(), 1);
+            assert_eq!(lessons[0].id, "7");
+            assert_eq!(lessons[0].title, "v2 课次");
+        }
     }
 }
 pub mod assistant;
