@@ -3324,7 +3324,7 @@ async fn missing_materials_keeps_auth_connected_and_recovers_missing_recording_i
         .iter()
         .find(|j| j["target"] == "5" && j["kind"] == "materials")
         .unwrap();
-    assert_eq!(job["message"], "课堂材料尚不可用");
+    assert_eq!(job["message"], "本节暂无课堂材料");
 
     // Lesson with missing/zero recording_course_id recovers via course/signed entry.
     *s.school.0.lock().unwrap() = "ok";
@@ -3360,7 +3360,7 @@ async fn material_fetch_layers_double_empty_protocol_and_storage_errors() {
         .iter()
         .find(|j| j["target"] == "10" && j["kind"] == "materials")
         .unwrap();
-    assert_eq!(job["message"], "课堂材料尚不可用");
+    assert_eq!(job["message"], "本节暂无课堂材料");
 
     // 2. Double-empty segments & slides WITH key_points-only summary saves and enriches lesson brief.
     *s.school.0.lock().unwrap() = "key_points_only";
@@ -3384,7 +3384,7 @@ async fn material_fetch_layers_double_empty_protocol_and_storage_errors() {
         .unwrap();
     assert_eq!(
         job["message"],
-        "学校接口返回非 JSON 响应（search-trans-result，HTTP 200）"
+        "获取课堂字幕失败：学校接口返回了异常页面（HTTP 200）"
     );
 
     // 4. Business error code reports endpoint and code.
@@ -3396,7 +3396,7 @@ async fn material_fetch_layers_double_empty_protocol_and_storage_errors() {
         .unwrap();
     assert_eq!(
         job["message"],
-        "学校接口返回业务异常（search-ppt，业务码 5009）"
+        "获取 PPT 截图失败：backend busy（错误码 5009）"
     );
 
     // 5. Local storage failure (missing course record makes save_materials fail) does not report school API error.
@@ -3454,7 +3454,7 @@ async fn batch_missing_materials_with_expired_portal_token_does_not_log_out_user
         .find(|l| l["lesson_id"] == "5")
         .unwrap();
     assert_eq!(lesson5["status"], "partial");
-    assert_eq!(lesson5["message"], "课堂材料尚不可用");
+    assert_eq!(lesson5["message"], "本节暂无课堂材料");
 }
 
 #[tokio::test]

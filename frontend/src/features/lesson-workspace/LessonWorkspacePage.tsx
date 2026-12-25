@@ -35,7 +35,11 @@ import {
   StatusBadge,
 } from '@/shared/ui/workbench'
 import {lessonWeek} from './catalogue'
-import {extractPlatformBrief, resolveBriefViewState} from './briefState'
+import {
+  extractPlatformBrief,
+  isNoRecordingCourseMessage,
+  resolveBriefViewState,
+} from './briefState'
 import {lessonFindings} from './findings'
 import {useLessonWorkspace} from './useLessonWorkspace'
 import {ReplayVideo, SlidesGridView} from './LessonMedia'
@@ -465,7 +469,7 @@ export function LessonWorkspacePage({
         </div>
 
         <div className="wb-catalog-list">
-          {syncError && state?.auth.logged_in && (
+          {syncError && state?.auth.logged_in && !isNoRecordingCourseMessage(syncError) && (
             <div className="wb-catalog-error" role="alert">
               <span>{syncError}</span>
               <div className="wb-inline-actions">
@@ -481,11 +485,15 @@ export function LessonWorkspacePage({
               <div className="wb-skeleton-stack" role="status" aria-label="正在加载课次">
                 {Array.from({length: 5}).map((_, i) => <SkeletonBlock key={i} className="h-20 w-full" />)}
               </div>
-            ) : !syncError && (
+            ) : !syncError || isNoRecordingCourseMessage(syncError) ? (
               <div className="wb-catalog-empty">
-                {state?.auth.logged_in ? '暂未发布课次' : '离线暂无缓存课次'}
+                {isNoRecordingCourseMessage(syncError)
+                  ? '本课程未开通录播'
+                  : state?.auth.logged_in
+                    ? '暂未发布课次'
+                    : '离线暂无缓存课次'}
               </div>
-            )
+            ) : null
           ) : (
             <CatalogItems
               lessons={courseData.lessons}
@@ -525,9 +533,35 @@ export function LessonWorkspacePage({
         ) : !lesson ? (
           <div className="wb-stage-pad">
             <EmptyState
-              icon={<BookOpen size={28} />}
-              title={syncError ? '暂时无法加载课次' : courseData?.lessons.length ? '选择一节课开始学习' :
-                state?.auth.logged_in ? '暂未发布课次' : '离线暂无缓存课次'}
+              icon={
+                syncError && !isNoRecordingCourseMessage(syncError)
+                  ? <AlertTriangle size={28} />
+                  : <BookOpen size={28} />
+              }
+              title={
+                syncError
+                  ? syncError
+                  : courseData?.lessons.length
+                    ? '选择一节课开始学习'
+                    : state?.auth.logged_in
+                      ? '暂未发布课次'
+                      : '离线暂无缓存课次'
+              }
+              action={
+                syncError && !isNoRecordingCourseMessage(syncError) && state?.auth.logged_in ? (
+                  <div className="wb-inline-actions">
+                    <button type="button" className="wb-btn wb-btn-secondary wb-btn-sm" onClick={refreshCatalogue}>
+                      <RefreshCw size={14} aria-hidden="true" />
+                      <span>重试加载</span>
+                    </button>
+                    {(state?.auth.recording_authorized === false || /重新登录|录播授权/.test(syncError)) && (
+                      <button type="button" className="wb-btn wb-btn-primary wb-btn-sm" onClick={() => void login()}>
+                        重新登录
+                      </button>
+                    )}
+                  </div>
+                ) : undefined
+              }
             />
           </div>
         ) : (
@@ -747,16 +781,30 @@ export function LessonWorkspacePage({
                       <SkeletonBlock className="h-32 w-full" />
                       <SkeletonBlock className="h-32 w-full" />
                     </div>
+                  ) : briefViewState === 'no_materials' ? (
+                    <EmptyState
+                      compact
+                      icon={<BookOpen size={24} />}
+                      title="本节暂无课堂材料"
+                      action={
+                        state?.auth.logged_in && lesson.has_recording ? (
+                          <button
+                            type="button"
+                            className="wb-btn wb-btn-secondary wb-btn-sm"
+                            disabled={busyLesson}
+                            onClick={() => void fetchMaterials(lesson.id, '正在重新获取课堂材料…')}
+                          >
+                            <RefreshCw size={14} aria-hidden="true" />
+                            <span>重新检查</span>
+                          </button>
+                        ) : undefined
+                      }
+                    />
                   ) : briefViewState === 'error' ? (
                     <EmptyState
                       compact
                       icon={<AlertTriangle size={24} />}
                       title={materialError}
-                      description={
-                        materialError.includes('尚不可用')
-                          ? '该课次可能仍在学校平台处理或暂未开放，可稍后重试或切换左侧其他课次。'
-                          : undefined
-                      }
                       action={
                         <div className="wb-inline-actions">
                           {state?.auth.logged_in && lesson.has_recording && (

@@ -57,10 +57,13 @@ fn find_id(v: &serde_json::Value) -> Option<String> {
 }
 impl SchoolTransport for ReqwestTransport {
     fn recording_id(&self, mut entry: url::Url) -> Result<String, NetworkError> {
-        use NetworkError::{InvalidResponse, Transport};
+        use NetworkError::{NoRecordingEntry, ParseError, Transport};
         for _ in 0..10 {
             if !crate::sso::valid_entry(&entry) {
-                return Err(InvalidResponse);
+                return Err(ParseError {
+                    endpoint: "recording-entry",
+                    stage: "录播跳转地址不受信任",
+                });
             }
             if let Some((_, id)) = entry
                 .query_pairs()
@@ -73,20 +76,33 @@ impl SchoolTransport for ReqwestTransport {
                 .get(entry.clone())
                 .send()
                 .map_err(|_| Transport)?;
+            if r.status().as_u16() >= 500 {
+                return Err(Transport);
+            }
             if !r.status().is_redirection() {
-                return find_id(&r.json().map_err(|_| InvalidResponse)?).ok_or(InvalidResponse);
+                return r
+                    .json()
+                    .ok()
+                    .and_then(|v| find_id(&v))
+                    .ok_or(NoRecordingEntry);
             }
             let next = entry
                 .join(
                     r.headers()
                         .get("location")
                         .and_then(|s| s.to_str().ok())
-                        .ok_or(InvalidResponse)?,
+                        .ok_or(NoRecordingEntry)?,
                 )
-                .map_err(|_| InvalidResponse)?;
+                .map_err(|_| ParseError {
+                    endpoint: "recording-entry",
+                    stage: "录播入口跳转地址格式异常",
+                })?;
             entry = crate::sso::upgrade_recording_url(&next).unwrap_or(next);
         }
-        Err(InvalidResponse)
+        Err(ParseError {
+            endpoint: "recording-entry",
+            stage: "录播入口重定向次数过多",
+        })
     }
 }
 #[cfg(test)]
