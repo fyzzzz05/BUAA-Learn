@@ -105,6 +105,9 @@ impl Transport for Recording {
             "/spocnewht/yun/getHxyTimestampAndSignature2" => {
                 json!({"code":200,"content":{"ktsl_url":"https://msa.buaa.edu.cn","bind_id":2,"signature":"sig-secret"}})
             }
+            "/courseapi/v2/course/catalogue" if mode == "catalogue_v2" => {
+                json!({"success":true,"result":{"err":0,"errMsg":"success","data":[{"sub_id":"1","title":"现代仪器分析第一讲","content":r#"{"save_playback":{"contents":[1],"contents_duration":3600}}"#}]}})
+            }
             "/courseapi/v2/course/catalogue" => {
                 json!({"code":0,"result":{"data":[{"sub_id":"1","title":"课堂","content":r#"{"save_playback":{"contents":[1],"contents_duration":2}}"#}]}})
             }
@@ -3452,4 +3455,19 @@ async fn batch_missing_materials_with_expired_portal_token_does_not_log_out_user
         .unwrap();
     assert_eq!(lesson5["status"], "partial");
     assert_eq!(lesson5["message"], "课堂材料尚不可用");
+}
+
+#[tokio::test]
+async fn course_sync_accepts_v2_catalogue_without_top_level_code() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    *s.school.0.lock().unwrap() = "catalogue_v2";
+    let state = s.job("/api/courses/c/sync", "completed").await;
+    assert_eq!(state["auth"]["state"], "connected");
+    let detail = s.get("/api/courses/c").await;
+    let lessons = rows(&detail["lessons"]);
+    assert_eq!(lessons.len(), 1);
+    assert_eq!(lessons[0]["id"], "1");
+    assert_eq!(lessons[0]["title"], "现代仪器分析第一讲");
+    assert_eq!(lessons[0]["has_recording"], true);
 }

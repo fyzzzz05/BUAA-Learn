@@ -108,37 +108,108 @@ fn endpoint(host: &str, path: &str, params: &[(&str, String)]) -> String {
     }
     result
 }
-fn json_code(body: &Value) -> Option<i64> {
-    match body.get("code") {
+fn json_int(value: Option<&Value>) -> Option<i64> {
+    match value {
         Some(Value::Number(n)) => n.as_i64(),
         Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
         _ => None,
     }
 }
 
+fn json_code(body: &Value) -> Option<i64> {
+    json_int(body.get("code"))
+}
+
+fn recording_status_codes(body: &Value) -> [Option<i64>; 4] {
+    let result = body.get("result");
+    [
+        json_int(body.get("code")),
+        json_int(body.get("err")),
+        result.and_then(|v| json_int(v.get("code"))),
+        result.and_then(|v| json_int(v.get("err"))),
+    ]
+}
+
+fn catalogue_business_error(body: &Value) -> Option<Option<i64>> {
+    for code in recording_status_codes(body).into_iter().flatten() {
+        if !matches!(code, 0 | 200) {
+            return Some(Some(code));
+        }
+    }
+    if body.get("success") == Some(&Value::Bool(false)) {
+        return Some(None);
+    }
+    None
+}
+
 fn looks_like_recording_auth_error(body: &Value) -> bool {
-    let text = body
-        .get("msg")
-        .or_else(|| body.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    !text.is_empty()
-        && [
-            "未登录",
-            "请登录",
-            "请先登录",
-            "重新登录",
-            "登录过期",
-            "登录失效",
-            "登录超时",
-            "token",
-            "unauthorized",
-            "auth",
-            "授权",
-        ]
-        .iter()
-        .any(|needle| text.contains(needle))
+    let result = body.get("result");
+    [
+        body.get("msg"),
+        body.get("message"),
+        body.get("errMsg"),
+        result.and_then(|v| v.get("msg")),
+        result.and_then(|v| v.get("message")),
+        result.and_then(|v| v.get("errMsg")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .any(|raw| {
+        let text = raw.to_ascii_lowercase();
+        !text.is_empty()
+            && [
+                "未登录",
+                "请登录",
+                "请先登录",
+                "重新登录",
+                "登录过期",
+                "登录失效",
+                "登录超时",
+                "认证失败",
+                "用户认证",
+                "身份认证",
+                "认证过期",
+                "认证失效",
+                "token",
+                "unauth",
+                "auth fail",
+                "auth error",
+                "authorization",
+                "not authenticated",
+                "授权",
+            ]
+            .iter()
+            .any(|needle| text.contains(needle))
+    })
+}
+
+fn looks_like_empty_material_result(body: &Value) -> bool {
+    if looks_like_recording_auth_error(body) {
+        return false;
+    }
+    if json_code(body) == Some(10002) {
+        return true;
+    }
+    let result = body.get("result");
+    [
+        body.get("msg"),
+        body.get("message"),
+        body.get("errMsg"),
+        result.and_then(|v| v.get("msg")),
+        result.and_then(|v| v.get("message")),
+        result.and_then(|v| v.get("errMsg")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .any(|raw| {
+        let text = raw.trim();
+        !text.is_empty()
+            && ["未查询到", "暂无", "无语音", "无字幕", "无数据", "没有数据"]
+                .iter()
+                .any(|needle| text.contains(needle))
+    })
 }
 
 fn non_empty_id(value: Option<&Value>) -> Option<String> {
@@ -491,9 +562,16 @@ impl<T: Transport> SchoolSession<T> {
                 });
             }
         };
-        let code = json_code(&body);
-        if matches!(code, Some(401 | 403 | 5002))
-            || (!matches!(code, Some(0 | 200)) && looks_like_recording_auth_error(&body))
+        let codes = recording_status_codes(&body);
+        let has_auth_code = codes
+            .iter()
+            .flatten()
+            .any(|code| matches!(code, 401 | 403 | 5002));
+        let has_explicit_error = body.get("success") == Some(&Value::Bool(false))
+            || codes.iter().flatten().any(|code| !matches!(code, 0 | 200));
+        let all_codes_missing = codes.iter().all(Option::is_none);
+        if has_auth_code
+            || ((has_explicit_error || all_codes_missing) && looks_like_recording_auth_error(&body))
         {
             return Err(NetworkError::RecordingAuth);
         }
@@ -512,10 +590,10 @@ impl<T: Transport> SchoolSession<T> {
             endpoint: "catalogue",
             stage: "课次目录 JSON 解析失败",
         })?;
-        if !matches!(json_code(&json), Some(0 | 200)) {
+        if let Some(code) = catalogue_business_error(&json) {
             return Err(NetworkError::ApiBusinessError {
                 endpoint: "catalogue",
-                code: json_code(&json),
+                code,
             });
         }
         crate::parse_catalogue(&body).map_err(|_| NetworkError::ParseError {
@@ -628,22 +706,25 @@ impl<T: Transport> SchoolSession<T> {
                     endpoint: "search-trans-result",
                     stage: "字幕 JSON 解析失败",
                 })?;
-            if !matches!(json_code(&transcript_json), Some(0 | 200)) {
+            let segments = if matches!(json_code(&transcript_json), Some(0 | 200)) {
+                materials::parse_segments(&transcript).map_err(|err| match err {
+                    materials::MaterialError::RequestFailed => NetworkError::ApiBusinessError {
+                        endpoint: "search-trans-result",
+                        code: json_code(&transcript_json),
+                    },
+                    _ => NetworkError::ParseError {
+                        endpoint: "search-trans-result",
+                        stage: "字幕结构解析失败",
+                    },
+                })?
+            } else if looks_like_empty_material_result(&transcript_json) {
+                Vec::new()
+            } else {
                 return Err(NetworkError::ApiBusinessError {
                     endpoint: "search-trans-result",
                     code: json_code(&transcript_json),
                 });
-            }
-            let segments = materials::parse_segments(&transcript).map_err(|err| match err {
-                materials::MaterialError::RequestFailed => NetworkError::ApiBusinessError {
-                    endpoint: "search-trans-result",
-                    code: json_code(&transcript_json),
-                },
-                _ => NetworkError::ParseError {
-                    endpoint: "search-trans-result",
-                    stage: "字幕结构解析失败",
-                },
-            })?;
+            };
             let mut rows = Vec::new();
             for page in 1..=100 {
                 let body = self.recording(
@@ -663,6 +744,9 @@ impl<T: Transport> SchoolSession<T> {
                         stage: "PPT JSON 解析失败",
                     })?;
                 if !matches!(json_code(&json), Some(0 | 200)) {
+                    if looks_like_empty_material_result(&json) {
+                        break;
+                    }
                     return Err(NetworkError::ApiBusinessError {
                         endpoint: "search-ppt",
                         code: json_code(&json),
@@ -680,10 +764,8 @@ impl<T: Transport> SchoolSession<T> {
                 };
                 let done = page_rows.is_empty();
                 rows.extend(page_rows);
-                let total = json
-                    .get("total")
-                    .and_then(Value::as_u64)
-                    .map(|v| v as usize)
+                let total = json_int(json.get("total"))
+                    .and_then(|v| usize::try_from(v).ok())
                     .unwrap_or(rows.len());
                 if done || rows.len() >= total {
                     break;
@@ -1144,18 +1226,21 @@ mod tests {
         assert_eq!(material.duration, 90.0);
 
         // Auth-like non-zero code in get-sub-info maps to RecordingAuth, not MissingMaterials.
-        let stub = Stub {
-            requests: RefCell::new(Vec::new()),
-            responses: RefCell::new(vec![response(
-                r#"{"code":10001,"msg":"用户未登录或token已过期"}"#,
-            )]),
-        };
-        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
-        session.set_recording_token("r".into()).unwrap();
-        assert_eq!(
-            session.materials("c", "l").err(),
-            Some(NetworkError::RecordingAuth)
-        );
+        for auth_body in [
+            r#"{"code":10001,"msg":"用户未登录或token已过期"}"#,
+            r#"{"code":500,"data":{},"message":"请求用户接口错误,用户认证失败！","msg":"请求用户接口错误,用户认证失败！"}"#,
+        ] {
+            let stub = Stub {
+                requests: RefCell::new(Vec::new()),
+                responses: RefCell::new(vec![response(auth_body)]),
+            };
+            let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+            session.set_recording_token("r".into()).unwrap();
+            assert_eq!(
+                session.materials("c", "l").err(),
+                Some(NetworkError::RecordingAuth)
+            );
+        }
 
         // Truly missing data without video still reports MissingMaterials.
         let stub = Stub {
@@ -1277,5 +1362,134 @@ mod tests {
         );
         assert!(err.to_string().contains("search-trans-result"));
         assert!(err.to_string().contains("字幕结构解析失败"));
+    }
+
+    #[test]
+    fn catalogue_accepts_v2_envelopes_without_top_level_code() {
+        for body in [
+            r#"{"success":true,"result":{"err":0,"errMsg":"success","data":[{"sub_id":"10","title":"现代仪器分析"}]}}"#,
+            r#"{"success":true,"result":{"code":200,"data":[{"sub_id":10,"title":"现代仪器分析"}]}}"#,
+            r#"{"result":{"data":[{"sub_id":"10","title":"现代仪器分析"}]}}"#,
+            r#"{"code":"0","result":{"data":[{"sub_id":"10","title":"现代仪器分析"}]}}"#,
+        ] {
+            let stub = Stub {
+                requests: RefCell::new(Vec::new()),
+                responses: RefCell::new(vec![response(body)]),
+            };
+            let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+            session.set_recording_token("r".into()).unwrap();
+            let lessons = session.catalogue("course").unwrap();
+            assert_eq!(lessons.len(), 1);
+            assert_eq!(lessons[0].id, "10");
+            assert_eq!(lessons[0].title, "现代仪器分析");
+        }
+    }
+
+    #[test]
+    fn catalogue_classifies_v2_auth_business_and_parse_errors() {
+        for (body, expected) in [
+            (
+                r#"{"success":false,"result":{"code":401,"msg":"未登录"}}"#,
+                NetworkError::RecordingAuth,
+            ),
+            (
+                r#"{"success":false,"result":{"err":10001,"errMsg":"token 已过期"}}"#,
+                NetworkError::RecordingAuth,
+            ),
+            (
+                r#"{"success":true,"result":{"err":5009,"data":[]}}"#,
+                NetworkError::ApiBusinessError {
+                    endpoint: "catalogue",
+                    code: Some(5009),
+                },
+            ),
+            (
+                r#"{"success":false,"result":{"code":500,"msg":"internal"}}"#,
+                NetworkError::ApiBusinessError {
+                    endpoint: "catalogue",
+                    code: Some(500),
+                },
+            ),
+            (
+                r#"{"success":false}"#,
+                NetworkError::ApiBusinessError {
+                    endpoint: "catalogue",
+                    code: None,
+                },
+            ),
+            (
+                r#"{"success":true,"result":{"err":0}}"#,
+                NetworkError::ParseError {
+                    endpoint: "catalogue",
+                    stage: "课次目录结构解析失败",
+                },
+            ),
+        ] {
+            let stub = Stub {
+                requests: RefCell::new(Vec::new()),
+                responses: RefCell::new(vec![response(body)]),
+            };
+            let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+            session.set_recording_token("r".into()).unwrap();
+            assert_eq!(session.catalogue("course").unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn empty_transcript_code_10002_keeps_video_slides_and_summary() {
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![
+                response(
+                    r#"{"code":0,"data":{"resource_guid":"g","duration":5939,"video_list":[{"type":1,"preview_url":"https://resource.msa.buaa.edu.cn/t.mp4?sign=1","duration":5939},{"type":2,"preview_url":"https://resource.msa.buaa.edu.cn/p.mp4?sign=2","duration":5939}]}}"#,
+                ),
+                response(r#"{"code":10002,"msg":"未查询到语音数据","list":[],"total":0}"#),
+                response(
+                    r#"{"code":0,"total":"1","list":[{"content":{"pptimgurl":"https://resource.msa.buaa.edu.cn/s1.png"},"created_sec":12}]}"#,
+                ),
+                response(r#"{"success":true,"result":{"code":200,"data":[]}}"#),
+            ]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        let material = session.materials("c", "l").unwrap();
+        assert!(material.segments.is_empty());
+        assert_eq!(material.videos.len(), 2);
+        assert_eq!(material.slides.len(), 1);
+
+        // When transcript returns 10002, PPT returns empty and there is NO video/summary -> MissingMaterials.
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![
+                response(r#"{"code":0,"data":{"resource_guid":"g","duration":5939}}"#),
+                response(r#"{"code":10002,"msg":"未查询到语音数据","list":[],"total":0}"#),
+                response(r#"{"code":10002,"msg":"未查询到数据","list":[],"total":0}"#),
+                response(r#"{"success":true,"result":{"code":200,"data":[]}}"#),
+            ]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        assert_eq!(
+            session.materials("c", "l").err(),
+            Some(NetworkError::MissingMaterials)
+        );
+
+        // Unrelated words like "author" must not be misclassified as RecordingAuth.
+        let stub = Stub {
+            requests: RefCell::new(Vec::new()),
+            responses: RefCell::new(vec![
+                response(r#"{"code":0,"data":{"resource_guid":"g"}}"#),
+                response(r#"{"code":5009,"msg":"author metadata missing"}"#),
+            ]),
+        };
+        let mut session = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        session.set_recording_token("r".into()).unwrap();
+        assert_eq!(
+            session.materials("c", "l").err(),
+            Some(NetworkError::ApiBusinessError {
+                endpoint: "search-trans-result",
+                code: Some(5009),
+            })
+        );
     }
 }

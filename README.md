@@ -101,11 +101,11 @@ Most students end up juggling school SSO portals, 90-minute lecture replays, sca
 
 ### Option 1: Download Native Installers (Recommended)
 
-1. Download the `desktop-v0.4.3` build for your platform from [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases):
-   - **macOS (Apple Silicon)**: `BUAA-Learn-0.4.3-mac-arm64.dmg`
-   - **macOS (Intel)**: `BUAA-Learn-0.4.3-mac-x64.dmg`
-   - **Windows (64-bit)**: `BUAA-Learn-0.4.3-win-x64.exe`
-   - **Android (arm64)**: `BUAA-Learn-0.4.3-android-arm64.apk`
+1. Download the `desktop-v0.4.4` build for your platform from [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases):
+   - **macOS (Apple Silicon)**: `BUAA-Learn-0.4.4-mac-arm64.dmg`
+   - **macOS (Intel)**: `BUAA-Learn-0.4.4-mac-x64.dmg`
+   - **Windows (64-bit)**: `BUAA-Learn-0.4.4-win-x64.exe`
+   - **Android (arm64)**: `BUAA-Learn-0.4.4-android-arm64.apk`
 2. Launch the app and sign in directly on the built-in BUAA login screen (on macOS, select Stay Signed In to resume a valid session) to sync your semester timetable.
 3. Without configuring any API key, review clues on **Today**, inspect **Zhixue BUAA smart briefs**, watch fullscreen WebVTT replays, and export **AI Course Packs**.
 4. *(Optional)* Add any OpenAI-compatible model endpoint (e.g. DeepSeek, Qwen, OpenAI, or local Ollama) in **Model & Settings** to unlock local AI timelines, clue refinement, and the Learning Assistant.

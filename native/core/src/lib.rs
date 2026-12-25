@@ -143,7 +143,7 @@ fn scalar(value: Option<&Value>) -> Option<String> {
 fn content(body: &str) -> Result<Vec<Value>, PortalDataError> {
     let value: Value = serde_json::from_str(body).map_err(|_| PortalDataError::InvalidResponse)?;
     let object = value.as_object().ok_or(PortalDataError::InvalidResponse)?;
-    if object.get("code").and_then(Value::as_i64) != Some(200) {
+    if int_code(object.get("code")) != Some(200) {
         return Err(PortalDataError::PortalRejected);
     }
     object
@@ -194,16 +194,35 @@ pub fn parse_courses(body: &str, semester: &str) -> Result<Vec<Course>, PortalDa
     Ok(result)
 }
 
+fn int_code(value: Option<&Value>) -> Option<i64> {
+    match value {
+        Some(Value::Number(n)) => n.as_i64(),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
 /// Decode the recording catalogue without interpreting a failed response as no lessons.
 pub fn parse_catalogue(body: &str) -> Result<Vec<Lesson>, PortalDataError> {
     let root: Value = serde_json::from_str(body).map_err(|_| PortalDataError::InvalidResponse)?;
-    if let Some(code) = root.get("code").and_then(Value::as_i64) {
+    let result = root.get("result");
+    for code in [
+        int_code(root.get("code")),
+        int_code(root.get("err")),
+        result.and_then(|v| int_code(v.get("code"))),
+        result.and_then(|v| int_code(v.get("err"))),
+    ]
+    .into_iter()
+    .flatten()
+    {
         if code != 0 && code != 200 {
             return Err(PortalDataError::PortalRejected);
         }
     }
-    let rows = root
-        .get("result")
+    if root.get("success") == Some(&Value::Bool(false)) {
+        return Err(PortalDataError::PortalRejected);
+    }
+    let rows = result
         .and_then(|v| v.get("data"))
         .and_then(Value::as_array)
         .ok_or(PortalDataError::InvalidResponse)?;
@@ -212,21 +231,26 @@ pub fn parse_catalogue(body: &str) -> Result<Vec<Lesson>, PortalDataError> {
             let id = scalar(row.get("sub_id"))
                 .filter(|s| !s.is_empty())
                 .ok_or(PortalDataError::InvalidResponse)?;
-            let title = scalar(row.get("title")).unwrap_or_else(|| "未命名课次".into());
+            let title = scalar(row.get("title"))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "未命名课次".into());
             let start_at = match row.get("start_at") {
                 Some(Value::Number(n)) => n.as_i64().ok_or(PortalDataError::InvalidResponse)?,
-                Some(Value::String(s)) => {
-                    s.parse().map_err(|_| PortalDataError::InvalidResponse)?
-                }
+                Some(Value::String(s)) if s.trim().is_empty() => 0,
+                Some(Value::String(s)) => s
+                    .trim()
+                    .parse()
+                    .map_err(|_| PortalDataError::InvalidResponse)?,
                 None | Some(Value::Null) => 0,
                 _ => return Err(PortalDataError::InvalidResponse),
             };
             let content: Value = match row.get("content") {
                 None | Some(Value::Null) => serde_json::json!({}),
-                Some(Value::String(s)) if s.is_empty() => serde_json::json!({}),
+                Some(Value::String(s)) if s.trim().is_empty() => serde_json::json!({}),
                 Some(Value::String(s)) => {
                     serde_json::from_str(s).map_err(|_| PortalDataError::InvalidResponse)?
                 }
+                Some(value @ Value::Object(_)) => value.clone(),
                 _ => return Err(PortalDataError::InvalidResponse),
             };
             if !content.is_object() {
@@ -255,10 +279,29 @@ pub fn parse_catalogue(body: &str) -> Result<Vec<Lesson>, PortalDataError> {
             let duration = playback.and_then(|v| v.get("contents_duration"));
             let duration_seconds = match duration {
                 None | Some(Value::Null) => 0,
-                Some(Value::Number(n)) => n.as_u64().ok_or(PortalDataError::InvalidResponse)?,
-                Some(Value::String(s)) if s.is_empty() => 0,
+                Some(Value::Number(n)) => {
+                    if let Some(v) = n.as_u64() {
+                        v
+                    } else if let Some(v) = n.as_f64().filter(|v| v.is_finite() && *v >= 0.0) {
+                        v.round() as u64
+                    } else {
+                        return Err(PortalDataError::InvalidResponse);
+                    }
+                }
+                Some(Value::String(s)) if s.trim().is_empty() => 0,
                 Some(Value::String(s)) => {
-                    s.parse().map_err(|_| PortalDataError::InvalidResponse)?
+                    let trimmed = s.trim();
+                    if let Ok(v) = trimmed.parse::<u64>() {
+                        v
+                    } else if let Ok(v) = trimmed.parse::<f64>() {
+                        if v.is_finite() && v >= 0.0 {
+                            v.round() as u64
+                        } else {
+                            return Err(PortalDataError::InvalidResponse);
+                        }
+                    } else {
+                        return Err(PortalDataError::InvalidResponse);
+                    }
                 }
                 _ => return Err(PortalDataError::InvalidResponse),
             };
@@ -354,10 +397,18 @@ mod tests {
     }
     #[test]
     fn catalogue_does_not_silently_accept_failures_or_corrupt_lesson_content() {
-        assert_eq!(
-            parse_catalogue(r#"{"code":5002,"result":{"data":[]}}"#),
-            Err(PortalDataError::PortalRejected)
-        );
+        for rejected in [
+            r#"{"code":5002,"result":{"data":[]}}"#,
+            r#"{"code":"5002","result":{"data":[]}}"#,
+            r#"{"success":false,"result":{"data":[]}}"#,
+            r#"{"success":true,"result":{"err":1001,"data":[]}}"#,
+            r#"{"success":true,"result":{"code":500,"data":[]}}"#,
+        ] {
+            assert_eq!(
+                parse_catalogue(rejected),
+                Err(PortalDataError::PortalRejected)
+            );
+        }
         assert_eq!(
             parse_catalogue(r#"{"code":0,"result":{"data":[{"sub_id":1,"content":"bad"}]}}"#),
             Err(PortalDataError::InvalidResponse)
@@ -366,6 +417,29 @@ mod tests {
             parse_catalogue(r#"{"code":0}"#),
             Err(PortalDataError::InvalidResponse)
         );
+    }
+    #[test]
+    fn catalogue_accepts_v2_envelopes_without_top_level_code() {
+        for body in [
+            r#"{"success":true,"result":{"err":0,"errMsg":"success","data":[{"sub_id":7,"title":"v2 课次"}]}}"#,
+            r#"{"success":true,"result":{"code":200,"data":[{"sub_id":"7","title":"v2 课次"}]}}"#,
+            r#"{"result":{"data":[{"sub_id":7,"title":"v2 课次"}]}}"#,
+        ] {
+            let lessons = parse_catalogue(body).unwrap();
+            assert_eq!(lessons.len(), 1);
+            assert_eq!(lessons[0].id, "7");
+            assert_eq!(lessons[0].title, "v2 课次");
+        }
+        // Tolerate empty start_at, object content, float duration and blank title.
+        let body = r#"{"success":true,"result":{"err":0,"data":[{"sub_id":8,"title":"  ","start_at":"","content":{"save_playback":{"contents":[1],"contents_duration":3600.4}}},{"sub_id":9,"start_at":" 123 ","content":{"save_playback":{"contents":[1],"contents_duration":" 90.6 "}}}]}}"#;
+        let lessons = parse_catalogue(body).unwrap();
+        assert_eq!(lessons.len(), 2);
+        assert_eq!(lessons[0].title, "未命名课次");
+        assert_eq!(lessons[0].start_at, 0);
+        assert_eq!(lessons[0].duration_seconds, 3600);
+        assert!(lessons[0].has_recording);
+        assert_eq!(lessons[1].start_at, 123);
+        assert_eq!(lessons[1].duration_seconds, 91);
     }
 }
 pub mod assistant;
