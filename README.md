@@ -14,6 +14,7 @@
   <a href="https://github.com/fyzzzz05/BUAA-Learn/actions/workflows/ci.yml"><img src="https://github.com/fyzzzz05/BUAA-Learn/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/fyzzzz05/BUAA-Learn/releases"><img src="https://img.shields.io/github/v/release/fyzzzz05/BUAA-Learn?label=release&color=266094" alt="Latest Release"></a>
   <a href="https://fyzzzz05.github.io/BUAA-Learn/"><img src="https://img.shields.io/badge/Website-Live%20Demo-E8A33D" alt="Website & Interactive Demo"></a>
+  <a href="https://github.com/fyzzzz05/BUAA-Learn/issues/112"><img src="https://img.shields.io/badge/QQ%20Group-1138953279-12B7F5?logo=tencentqq&logoColor=white" alt="QQ Group"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f7d4d" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Android-5c6674" alt="macOS, Windows & Android">
 </p>
@@ -21,6 +22,7 @@
 <p align="center">
   <a href="https://fyzzzz05.github.io/BUAA-Learn/"><strong>🌐 Website &amp; Interactive Demo</strong></a> ·
   <a href="https://github.com/fyzzzz05/BUAA-Learn/releases"><strong>⬇️ Download App</strong></a> ·
+  <a href="https://github.com/fyzzzz05/BUAA-Learn/issues/112"><strong>💬 QQ Group</strong></a> ·
   <a href="#-why-buaa-learn">Why BUAA Learn</a> ·
   <a href="#-interface-tour">Interface Tour</a> ·
   <a href="#-quick-start">Quick Start</a> ·
@@ -99,11 +101,11 @@ Most students end up juggling school SSO portals, 90-minute lecture replays, sca
 
 ### Option 1: Download Native Installers (Recommended)
 
-1. Download the `desktop-v0.4.2` build for your platform from [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases):
-   - **macOS (Apple Silicon)**: `BUAA-Learn-0.4.2-mac-arm64.dmg`
-   - **macOS (Intel)**: `BUAA-Learn-0.4.2-mac-x64.dmg`
-   - **Windows (64-bit)**: `BUAA-Learn-0.4.2-win-x64.exe`
-   - **Android (arm64)**: `BUAA-Learn-0.4.2-android-arm64.apk`
+1. Download the `desktop-v0.4.4` build for your platform from [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases):
+   - **macOS (Apple Silicon)**: `BUAA-Learn-0.4.4-mac-arm64.dmg`
+   - **macOS (Intel)**: `BUAA-Learn-0.4.4-mac-x64.dmg`
+   - **Windows (64-bit)**: `BUAA-Learn-0.4.4-win-x64.exe`
+   - **Android (arm64)**: `BUAA-Learn-0.4.4-android-arm64.apk`
 2. Launch the app and sign in directly on the built-in BUAA login screen (on macOS, select Stay Signed In to resume a valid session) to sync your semester timetable.
 3. Without configuring any API key, review clues on **Today**, inspect **Zhixue BUAA smart briefs**, watch fullscreen WebVTT replays, and export **AI Course Packs**.
 4. *(Optional)* Add any OpenAI-compatible model endpoint (e.g. DeepSeek, Qwen, OpenAI, or local Ollama) in **Model & Settings** to unlock local AI timelines, clue refinement, and the Learning Assistant.
@@ -157,6 +159,7 @@ npx --yes @tauri-apps/cli@^2 dev
 Contributions, bug reports, and classroom workflow ideas are warmly welcome!
 
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) before opening a PR.
+- Join our [QQ Community Group (`1138953279`)](https://github.com/fyzzzz05/BUAA-Learn/issues/112) to discuss usage and share feedback.
 - Use our structured [Bug Report](https://github.com/fyzzzz05/BUAA-Learn/issues/new?template=bug_report.yml) or [Feature Request](https://github.com/fyzzzz05/BUAA-Learn/issues/new?template=feature_request.yml) forms (you can copy sanitized diagnostics in one click from **Model & Settings**).
 - Track release history in [CHANGELOG.md](CHANGELOG.md).
 

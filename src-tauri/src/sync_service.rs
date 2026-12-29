@@ -130,11 +130,13 @@ impl SyncService {
                     &active.owner,
                     &c,
                     old,
-                    matches!(result, Err(EXPIRED | RECORDING)),
+                    result
+                        .as_ref()
+                        .is_err_and(|msg| msg == EXPIRED || msg == RECORDING),
                 );
             }
             let (status, msg) = match result {
-                Ok(()) => ("completed", "同步完成"),
+                Ok(()) => ("completed", "同步完成".to_owned()),
                 Err(m) => ("failed", m),
             };
             let _ = job_service::update(
@@ -142,23 +144,21 @@ impl SyncService {
                 &active.owner,
                 &mut record,
                 status,
-                msg,
+                &msg,
             );
         });
         Ok(job)
     }
-    fn sync(&self, a: &Arc<Active>, s: &mut Session, w: Work) -> Result<(), Error> {
+    fn sync(&self, a: &Arc<Active>, s: &mut Session, w: Work) -> Result<(), SyncError> {
         let o = &a.owner;
-        let invalid = |_| Error::InvalidResponse;
         let now = chrono::Utc::now();
         let records = match w {
             Work::Batch(id, b, root, _) => return self.batch(a, s, &id, b, root),
             Work::Timetable => {
-                let term = s
-                    .semesters()?
-                    .into_iter()
-                    .next()
-                    .ok_or(Error::InvalidResponse)?;
+                let term = s.semesters()?.into_iter().next().ok_or(Error::ParseError {
+                    endpoint: "queryXnxq",
+                    stage: "学期列表为空",
+                })?;
                 self.auth.checkpoint(a, s)?;
                 let today = (now + chrono::Duration::hours(8)).date_naive();
                 let (range_start, range_end) =
@@ -211,11 +211,10 @@ impl SyncService {
                 ]
             }
             Work::Sync => {
-                let term = s
-                    .semesters()?
-                    .into_iter()
-                    .next()
-                    .ok_or(Error::InvalidResponse)?;
+                let term = s.semesters()?.into_iter().next().ok_or(Error::ParseError {
+                    endpoint: "queryXnxq",
+                    stage: "学期列表为空",
+                })?;
                 self.auth.checkpoint(a, s)?;
                 let courses = s.courses(&term)?;
                 self.auth.checkpoint(a, s)?;
@@ -240,8 +239,8 @@ impl SyncService {
                     .lock()
                     .unwrap()
                     .get(o, Kind::Course, &id)
-                    .map_err(invalid)?
-                    .ok_or(Error::InvalidResponse)?;
+                    .map_err(|_| SyncError::LocalStorage("读取课程记录"))?
+                    .ok_or(SyncError::LocalStorage("未找到本地课程记录"))?;
                 let rid = self.auth.recording_id(a, s, &id, field(&c, "task_id"))?;
                 let lessons = s.catalogue(&rid)?;
                 let mut records = vec![
@@ -251,7 +250,9 @@ impl SyncService {
                     let mut body = json!(l);
                     body["course_id"] = json!(id);
                     body["course_name"] = c["name"].clone();
-                    if l.recording_course_id.is_empty() {
+                    if l.recording_course_id.trim().is_empty()
+                        || l.recording_course_id.trim() == "0"
+                    {
                         body["recording_course_id"] = json!(rid);
                     }
                     if let Some(t) =
@@ -266,38 +267,96 @@ impl SyncService {
                 records
             }
             Work::Materials(id, reason) => {
-                if !s.credentials()["recording"].is_string() {
-                    let course_info = {
-                        let db = self.db.lock().unwrap();
-                        let lesson = db.get(o, Kind::Lesson, &id).map_err(invalid)?;
-                        let cid = lesson
-                            .as_ref()
-                            .map(|l| field(l, "course_id").to_owned())
-                            .unwrap_or_default();
-                        let task_id = if cid.is_empty() {
-                            String::new()
-                        } else {
-                            db.get(o, Kind::Course, &cid)
-                                .map_err(invalid)?
-                                .map(|c| field(&c, "task_id").to_owned())
-                                .unwrap_or_default()
-                        };
-                        (cid, task_id)
+                let (cid, task_id, lesson_rid, course_rid) = {
+                    let db = self.db.lock().unwrap();
+                    let lesson = db
+                        .get(o, Kind::Lesson, &id)
+                        .map_err(|_| SyncError::LocalStorage("读取课次记录"))?;
+                    let cid = lesson
+                        .as_ref()
+                        .map(|l| field(l, "course_id").to_owned())
+                        .unwrap_or_default();
+                    let lesson_rid = lesson
+                        .as_ref()
+                        .map(|l| field(l, "recording_course_id").trim().to_owned())
+                        .filter(|v| !v.is_empty() && v != "0")
+                        .unwrap_or_default();
+                    let course = if cid.is_empty() {
+                        None
+                    } else {
+                        db.get(o, Kind::Course, &cid)
+                            .map_err(|_| SyncError::LocalStorage("读取课程记录"))?
                     };
-                    if !course_info.0.is_empty() {
-                        let _ = self
-                            .auth
-                            .recording_id(a, s, &course_info.0, &course_info.1)?;
+                    let task_id = course
+                        .as_ref()
+                        .map(|c| field(c, "task_id").to_owned())
+                        .unwrap_or_default();
+                    let course_rid = course
+                        .as_ref()
+                        .map(|c| field(c, "recording_id").trim().to_owned())
+                        .filter(|v| !v.is_empty() && v != "0")
+                        .unwrap_or_default();
+                    (cid, task_id, lesson_rid, course_rid)
+                };
+                let persist_rid = |fresh_rid: &str| -> Result<(), SyncError> {
+                    if fresh_rid.is_empty() || fresh_rid == "0" || cid.is_empty() {
+                        return Ok(());
+                    }
+                    self.db
+                        .lock()
+                        .unwrap()
+                        .merge_school_records(
+                            o,
+                            &[
+                                json!({"kind":"course","id":cid,"body":{"recording_id":fresh_rid}}),
+                                json!({"kind":"lesson","id":id,"body":{"course_id":cid,"recording_course_id":fresh_rid}}),
+                            ],
+                        )
+                        .map_err(|_| SyncError::LocalStorage("更新录播课程标识"))
+                };
+                let allow_portal_recovery =
+                    matches!(reason, FetchReason::Open | FetchReason::Refresh);
+                let mut refreshed_entry = false;
+                if allow_portal_recovery
+                    && !cid.is_empty()
+                    && (!s.credentials()["recording"].is_string()
+                        || (lesson_rid.is_empty() && course_rid.is_empty()))
+                {
+                    let fresh_rid = self.auth.recording_id(a, s, &cid, &task_id)?;
+                    refreshed_entry = true;
+                    if lesson_rid.is_empty() {
+                        persist_rid(&fresh_rid)?;
                     }
                 }
-                return self.materials.fetch(o, s, id, reason);
+                match self.materials.fetch(o, s, id.clone(), reason) {
+                    Ok(()) => return Ok(()),
+                    Err(SyncError::Network(Error::MissingMaterials))
+                        if allow_portal_recovery && !refreshed_entry && !cid.is_empty() =>
+                    {
+                        match self.auth.recording_id(a, s, &cid, &task_id) {
+                            Ok(fresh_rid) => {
+                                if !fresh_rid.is_empty() && fresh_rid != "0" {
+                                    persist_rid(&fresh_rid)?;
+                                }
+                                return self.materials.fetch(o, s, id, reason);
+                            }
+                            Err(
+                                e @ SyncError::Network(Error::LoginRequired | Error::RecordingAuth),
+                            ) => {
+                                return Err(e);
+                            }
+                            Err(_) => return Err(Error::MissingMaterials.into()),
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
             }
         };
         self.db
             .lock()
             .unwrap()
             .merge_school_records(o, &records)
-            .map_err(invalid)
+            .map_err(|_| SyncError::LocalStorage("保存同步记录"))
     }
 }
 pub(super) fn recover_interrupted_state(store: &mut Store, owner: &str) {
@@ -349,6 +408,7 @@ fn inventory(l: &Value, m: &Value) -> Value {
     let transcript = any("segments");
     let slides = any("slides");
     let chapters = any("platform_chapters");
+    let videos = any("videos");
     let summary = m["platform_summary"]
         .as_object()
         .is_some_and(|x| !x.is_empty());
@@ -367,12 +427,12 @@ fn inventory(l: &Value, m: &Value) -> Value {
         ("no_recording", "暂无录播".into())
     } else if missing.is_empty() {
         ("ready", String::new())
-    } else if transcript || slides || summary || chapters {
+    } else if transcript || slides || summary || chapters || videos {
         ("partial", format!("暂无{}", missing.join("、")))
     } else {
         ("pending", String::new())
     };
-    json!({"lesson_id":l["id"],"date":l["date"],"title":l["title"],"status":status,"message":msg,"has_transcript":transcript,"has_summary":summary,"has_chapters":chapters,"has_slides":slides})
+    json!({"lesson_id":l["id"],"date":l["date"],"title":l["title"],"status":status,"message":msg,"has_transcript":transcript,"has_summary":summary,"has_chapters":chapters,"has_slides":slides,"has_video":videos})
 }
 fn snapshot(id: &str, items: &[Value], running: bool, error: &Value, updated: Value) -> Value {
     let count = |status: &str| items.iter().filter(|l| l["status"] == status).count();
@@ -433,9 +493,9 @@ impl SyncService {
         id: &str,
         b: Batch,
         root: std::path::PathBuf,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         let work = Work::Batch(id.into(), b, root, owner.to_owned());
-        let active = self.auth.authorize_work(&work)?;
+        let active = self.auth.authorize_work(&work).map_err(str::to_owned)?;
         let mut session = active.session.lock().unwrap();
         self.auth.with_session(&active, &mut session, |session| {
             self.sync(&active, session, work)
@@ -448,16 +508,14 @@ impl SyncService {
         id: &str,
         b: Batch,
         root: std::path::PathBuf,
-    ) -> Result<(), Error> {
+    ) -> Result<(), SyncError> {
         let o = &a.owner;
-        let invalid = |_| Error::InvalidResponse;
-        let load = || -> Result<Vec<Value>, Error> {
-            Ok(
-                batch_state(&self.db.lock().unwrap(), o, id).map_err(invalid)?["lessons"]
-                    .as_array()
-                    .unwrap()
-                    .clone(),
-            )
+        let load = || -> Result<Vec<Value>, SyncError> {
+            Ok(batch_state(&self.db.lock().unwrap(), o, id)
+                .map_err(|_| SyncError::LocalStorage("读取批量获取进度"))?["lessons"]
+                .as_array()
+                .unwrap()
+                .clone())
         };
         let save = |items: &[Value], running, error| {
             self.db
@@ -469,11 +527,21 @@ impl SyncService {
                     &format!("batch_fetch:{id}"),
                     &snapshot(id, items, running, &error, json!(chrono::Utc::now())),
                 )
-                .map_err(invalid)
+                .map_err(|_| SyncError::LocalStorage("保存批量获取进度"))
         };
         let mut items = load()?;
         save(&items, true, Value::Null)?;
+        let course_missing_rid = {
+            let db = self.db.lock().unwrap();
+            db.get(o, Kind::Course, id)
+                .map_err(|_| SyncError::LocalStorage("读取课程记录"))?
+                .is_some_and(|c| {
+                    let rid = field(&c, "recording_id").trim();
+                    rid.is_empty() || rid == "0"
+                })
+        };
         if items.is_empty()
+            || course_missing_rid
             || !s.credentials()["recording"].is_string()
             || matches!(b.scope.as_deref(), Some("daily" | "backfill"))
         {
@@ -526,13 +594,13 @@ impl SyncService {
             let recording = creds["recording"].as_str().map(str::to_owned);
             let shared_items = Mutex::new(items);
             let shared_cached = Mutex::new(cached);
-            let fatal_error: Mutex<Option<Error>> = Mutex::new(None);
+            let fatal_error: Mutex<Option<SyncError>> = Mutex::new(None);
             let aborted = std::sync::atomic::AtomicBool::new(false);
             let cursor = std::sync::atomic::AtomicUsize::new(0);
             let reason_for_fetch = if matches!(b.scope.as_deref(), Some("daily" | "backfill")) {
                 FetchReason::Automation
             } else {
-                FetchReason::Refresh
+                FetchReason::Batch
             };
             let worker_count = targets.len().min(4);
             std::thread::scope(|scope| {
@@ -576,7 +644,7 @@ impl SyncService {
                                 guard[i]["status"] = "pending".into();
                                 let mut err_slot = fatal_error.lock().unwrap();
                                 if err_slot.is_none() {
-                                    *err_slot = Some(Error::LoginRequired);
+                                    *err_slot = Some(Error::LoginRequired.into());
                                 }
                                 break;
                             }
@@ -612,7 +680,11 @@ impl SyncService {
                                     }
                                     let _ = save(&guard, true, Value::Null);
                                 }
-                                Err(e @ (Error::LoginRequired | Error::RecordingAuth)) => {
+                                Err(
+                                    e @ SyncError::Network(
+                                        Error::LoginRequired | Error::RecordingAuth,
+                                    ),
+                                ) => {
                                     aborted.store(true, std::sync::atomic::Ordering::Release);
                                     let mut guard = shared_items.lock().unwrap();
                                     guard[i]["status"] = "pending".into();
@@ -624,12 +696,14 @@ impl SyncService {
                                 }
                                 Err(e) => {
                                     let mut guard = shared_items.lock().unwrap();
-                                    guard[i]["status"] = if matches!(e, Error::MissingMaterials) {
-                                        "partial"
-                                    } else {
-                                        "failed"
-                                    }
-                                    .into();
+                                    guard[i]["status"] =
+                                        if matches!(e, SyncError::Network(Error::MissingMaterials))
+                                        {
+                                            "partial"
+                                        } else {
+                                            "failed"
+                                        }
+                                        .into();
                                     guard[i]["message"] = message(e).into();
                                     let _ = save(&guard, true, Value::Null);
                                 }

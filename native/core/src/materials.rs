@@ -289,9 +289,17 @@ fn number(value: Option<&Value>, default: f64) -> Result<f64, MaterialError> {
     }
 }
 
+fn json_code(body: &Value) -> Option<i64> {
+    match body.get("code") {
+        Some(Value::Number(n)) => n.as_i64(),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
 pub fn parse_segments(body: &str) -> Result<Vec<Segment>, MaterialError> {
     let body: Value = serde_json::from_str(body).map_err(|_| MaterialError::InvalidTranscript)?;
-    if body.get("code").and_then(Value::as_i64) != Some(0) {
+    if !matches!(json_code(&body), Some(0 | 200)) {
         return Err(MaterialError::RequestFailed);
     }
     let groups = match body.get("list") {
@@ -524,6 +532,18 @@ mod tests {
         let body =
             r#"{"code":0,"list":[{"trans_content":"[{\"Text\":\"内容\",\"BeginSec\":1}]"}]}"#;
         assert_eq!(parse_segments(body).unwrap()[0].text, "内容");
+        assert_eq!(
+            parse_segments(
+                r#"{"code":"0","list":[{"all_content":[{"Text":"字符串零","BeginSec":1}]}]}"#
+            )
+            .unwrap()[0]
+                .text,
+            "字符串零"
+        );
+        assert_eq!(
+            parse_segments(r#"{"code":200,"list":[]}"#).unwrap(),
+            Vec::<Segment>::new()
+        );
         assert_eq!(
             parse_segments(r#"{"code":0,"list":[{"trans_content":"bad"}]}"#),
             Err(MaterialError::InvalidTranscript)

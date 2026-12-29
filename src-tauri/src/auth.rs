@@ -39,19 +39,42 @@ impl Transport for Client {
 }
 type Session = SchoolSession<Client>;
 type Db = Arc<Mutex<Store>>;
+#[derive(Debug)]
+pub(crate) enum SyncError {
+    Network(Error),
+    LocalStorage(&'static str),
+}
+impl From<Error> for SyncError {
+    fn from(e: Error) -> Self {
+        Self::Network(e)
+    }
+}
 const EXPIRED: &str = "学校登录已过期，请重新登录";
 const RECORDING: &str = "录播授权已过期，请重新登录";
 const STORAGE: &str = "无法访问系统凭据存储，请重试";
-fn message(e: Error) -> &'static str {
+fn net_message(e: Error) -> String {
+    reason(&SyncError::Network(e))
+}
+fn message(e: SyncError) -> String {
     reason(&e)
 }
-fn reason(e: &Error) -> &'static str {
+fn reason(e: &SyncError) -> String {
     match e {
-        Error::LoginRequired => EXPIRED,
-        Error::RecordingAuth => RECORDING,
-        Error::Transport => "无法连接学校网络，请确认已接入校园网或北航 VPN 后重试",
-        Error::InvalidResponse => "学校接口返回异常",
-        Error::MissingMaterials => "课堂材料尚不可用",
+        SyncError::Network(Error::LoginRequired) => EXPIRED.to_owned(),
+        SyncError::Network(Error::RecordingAuth) => RECORDING.to_owned(),
+        SyncError::Network(Error::Transport) => {
+            "无法连接学校网络，请确认已接入校园网或北航 VPN 后重试".to_owned()
+        }
+        SyncError::Network(Error::InvalidResponse) => "学校接口返回异常".to_owned(),
+        SyncError::Network(Error::MissingMaterials) => "课堂材料尚不可用".to_owned(),
+        SyncError::Network(
+            err @ (Error::NonJsonResponse { .. }
+            | Error::ApiBusinessError { .. }
+            | Error::ParseError { .. }),
+        ) => err.to_string(),
+        SyncError::LocalStorage(stage) => {
+            format!("本地存储失败（{stage}），请检查磁盘空间后重试")
+        }
     }
 }
 #[derive(serde::Serialize)]
@@ -68,7 +91,7 @@ struct Active {
 }
 struct State {
     phase: AuthState,
-    message: &'static str,
+    message: String,
     owner: String,
     name: String,
     active: Option<Arc<Active>>,
@@ -95,11 +118,12 @@ impl State {
             "已连接教学空间与录播系统"
         } else {
             "已连接教学空间，打开课程时将尝试连接录播系统"
-        };
+        }
+        .to_owned();
     }
-    fn fail(&mut self, msg: &'static str) {
+    fn fail(&mut self, msg: impl Into<String>) {
         self.phase = AuthState::Error;
-        self.message = msg;
+        self.message = msg.into();
     }
     fn can_fetch_course(&self) -> bool {
         self.recording
@@ -130,7 +154,7 @@ impl AuthManager {
         let p = store.get_setting("profile").unwrap_or_default();
         let mut state = State {
             phase: AuthState::Offline,
-            message: "登录北航统一身份认证，获取本学期课程",
+            message: "登录北航统一身份认证，获取本学期课程".to_owned(),
             owner: field(&p, "owner").trim().into(),
             name: field(&p, "name").into(),
             active: None,
@@ -155,7 +179,7 @@ impl AuthManager {
                     });
                     match restored {
                         Ok(s) => state.connect(s),
-                        Err(e) => state.fail(message(e)),
+                        Err(e) => state.fail(net_message(e)),
                     }
                 }
                 Err(_) => state.fail(STORAGE),
@@ -190,7 +214,7 @@ impl AuthManager {
             s.pending = Some(nonce.clone());
             s.claimed = false;
             s.phase = AuthState::Waiting;
-            s.message = "请在登录窗口完成北航统一身份认证";
+            s.message = "请在登录窗口完成北航统一身份认证".to_owned();
             s.active = None;
             s.pending_recording = None;
             s.saved = None;
@@ -207,7 +231,7 @@ impl AuthManager {
     fn pending(&self, n: &str) -> bool {
         self.state.lock().unwrap().pending.as_deref() == Some(n)
     }
-    fn abort(&self, n: &str, msg: &'static str) -> bool {
+    fn abort(&self, n: &str, msg: impl Into<String>) -> bool {
         let mut s = self.state.lock().unwrap();
         if s.pending.as_deref() != Some(n) {
             return false;
@@ -221,7 +245,7 @@ impl AuthManager {
         if s.pending.as_deref() == Some(n) && !s.claimed {
             s.pending = None;
             s.phase = AuthState::Offline;
-            s.message = "登录窗口已关闭，请重试";
+            s.message = "登录窗口已关闭，请重试".to_owned();
         }
     }
     pub(crate) fn disable_auto_login(
@@ -248,7 +272,7 @@ impl AuthManager {
             s.saved = None;
             s.recording = false;
             s.phase = AuthState::Offline;
-            s.message = "已断开学校连接，请重新登录";
+            s.message = "已断开学校连接，请重新登录".to_owned();
             if self.disable_auto_login(None).is_err() {
                 s.fail(STORAGE);
             }
@@ -278,30 +302,30 @@ impl AuthManager {
             }
         }
     }
-    fn verify(&self, n: &str, p: PortalLoginPayload) -> Result<(), &'static str> {
-        let p = p.validate()?;
+    fn verify(&self, n: &str, p: PortalLoginPayload) -> Result<(), String> {
+        let p = p.validate().map_err(str::to_owned)?;
         let owner = derive_owner_id(&p.user_id);
         let mut session = Session::new(
-            Client((self.factory)().map_err(message)?),
+            Client((self.factory)().map_err(net_message)?),
             p.token,
             p.refresh_token,
             p.role,
         )
-        .map_err(message)?;
-        let terms = session.semesters().map_err(message)?;
+        .map_err(net_message)?;
+        let terms = session.semesters().map_err(net_message)?;
         {
             let mut s = self.state.lock().unwrap();
             if s.pending.as_deref() != Some(n) {
-                return Err(EXPIRED);
+                return Err(EXPIRED.to_owned());
             }
-            s.message = "学校登录成功，正在连接课堂录播系统";
+            s.message = "学校登录成功，正在连接课堂录播系统".to_owned();
         }
         // Android shares the cookie jar across windows. Only accept a bearer
         // issued during this login, even when a previous user never logged out.
         let previous = if cfg!(target_os = "android") {
             self.host
                 .read_recording_cookies()
-                .map_err(|_| "无法读取录播授权")?
+                .map_err(|_| "无法读取录播授权".to_owned())?
                 .iter()
                 .filter_map(|(k, d, v)| extract_recording_bearer(k, d, v))
                 .collect()
@@ -309,15 +333,15 @@ impl AuthManager {
             Vec::new()
         };
         if let Some(term) = terms.first() {
-            let courses = session.courses(term).map_err(message)?;
+            let courses = session.courses(term).map_err(net_message)?;
             let mut tried = 0usize;
             for c in &courses {
                 if !self.pending(n) {
-                    return Err(EXPIRED);
+                    return Err(EXPIRED.to_owned());
                 }
                 let sig = match session.recording_signature(&c.id, &c.task_id) {
                     Ok(v) => v,
-                    Err(Error::LoginRequired) => return Err(EXPIRED),
+                    Err(Error::LoginRequired) => return Err(EXPIRED.to_owned()),
                     Err(_) => continue,
                 };
                 let Ok(entry) = build_recording_entry_url(&sig) else {
@@ -332,7 +356,7 @@ impl AuthManager {
                 }
                 if let Some(r) = self.poll_cookie(n, &previous) {
                     eprintln!("[buaa-login] captured recording authorization cookie");
-                    session.set_recording_token(r).map_err(message)?;
+                    session.set_recording_token(r).map_err(net_message)?;
                     break;
                 }
                 if tried >= 8 {
@@ -342,9 +366,10 @@ impl AuthManager {
         }
         let mut s = self.state.lock().unwrap();
         if s.pending.as_deref() != Some(n) {
-            return Err(EXPIRED);
+            return Err(EXPIRED.to_owned());
         }
         self.commit_login(&mut s, owner, p.name, session, None)
+            .map_err(str::to_owned)
     }
     pub(crate) fn transport_client(&self) -> Result<Box<dyn SchoolTransport>, Error> {
         (self.factory)()
@@ -355,18 +380,18 @@ impl AuthManager {
         jar: &mut CookieJar,
         endpoints: &Endpoints,
         options: &Value,
-    ) -> Result<(), &'static str> {
-        let p = payload.validate()?;
+    ) -> Result<(), String> {
+        let p = payload.validate().map_err(str::to_owned)?;
         let owner = derive_owner_id(&p.user_id);
         let mut session = Session::new(
-            Client(self.transport_client().map_err(message)?),
+            Client(self.transport_client().map_err(net_message)?),
             p.token,
             p.refresh_token,
             p.role,
         )
-        .map_err(message)?;
-        if let Some(term) = session.semesters().map_err(message)?.first() {
-            let courses = session.courses(term).map_err(message)?;
+        .map_err(net_message)?;
+        if let Some(term) = session.semesters().map_err(net_message)?.first() {
+            let courses = session.courses(term).map_err(net_message)?;
             let mut tried = 0usize;
             for c in &courses {
                 let Ok(sig) = session.recording_signature(&c.id, &c.task_id) else {
@@ -377,7 +402,9 @@ impl AuthManager {
                 };
                 tried += 1;
                 if let Some(grant) = endpoints.recording_grant(jar, entry) {
-                    session.set_recording_token(grant.token).map_err(message)?;
+                    session
+                        .set_recording_token(grant.token)
+                        .map_err(net_message)?;
                     break;
                 }
                 if tried >= 10 {
@@ -388,7 +415,8 @@ impl AuthManager {
         let close = {
             let mut s = self.state.lock().unwrap();
             let pending = s.pending.is_some();
-            self.commit_login(&mut s, owner, p.name, session, Some(options))?;
+            self.commit_login(&mut s, owner, p.name, session, Some(options))
+                .map_err(str::to_owned)?;
             if !s.recording {
                 s.pending_recording = Some(PendingRecording::new(endpoints, jar));
             }
@@ -397,7 +425,7 @@ impl AuthManager {
         if close {
             self.host.close_login();
         }
-        sync_service::initial_sync(self)?;
+        sync_service::initial_sync(self).map_err(str::to_owned)?;
         Ok(())
     }
     fn commit_login(
@@ -517,28 +545,31 @@ impl AuthManager {
         s: &mut Session,
         id: &str,
         task_id: &str,
-    ) -> Result<String, Error> {
+    ) -> Result<String, SyncError> {
         let sig = s.recording_signature(id, task_id)?;
         self.checkpoint(a, s)?;
-        let entry = build_recording_entry_url(&sig).map_err(|_| Error::InvalidResponse)?;
+        let entry = build_recording_entry_url(&sig).map_err(|_| Error::ParseError {
+            endpoint: "getHxyTimestampAndSignature2",
+            stage: "录播入口链接构造失败",
+        })?;
         // The first courses seen at sign-in may have no recording entry.
         // Retry with the selected course without holding the state lock over I/O.
         let resolved = if !s.credentials()["recording"].is_string() {
             let mut pending = {
                 let mut state = self.state.lock().unwrap();
                 if !state.current(a) {
-                    return Err(Error::LoginRequired);
+                    return Err(Error::LoginRequired.into());
                 }
                 state.pending_recording.take().ok_or(Error::RecordingAuth)?
             };
             let grant = pending.authorize(entry.clone());
             let mut state = self.state.lock().unwrap();
             if !state.current(a) {
-                return Err(Error::LoginRequired);
+                return Err(Error::LoginRequired.into());
             }
             let Some(grant) = grant else {
                 state.pending_recording = Some(pending);
-                return Err(Error::RecordingAuth);
+                return Err(Error::RecordingAuth.into());
             };
             s.set_recording_token(grant.token)?;
             grant.course_id
@@ -555,43 +586,58 @@ impl AuthManager {
         &self,
         a: &Arc<Active>,
         session: &mut Session,
-        execute: impl FnOnce(&mut Session) -> Result<(), Error>,
-    ) -> Result<(), &'static str> {
+        execute: impl FnOnce(&mut Session) -> Result<(), SyncError>,
+    ) -> Result<(), String> {
         if !self.state.lock().unwrap().current(a) {
-            return Err(EXPIRED);
+            return Err(EXPIRED.to_owned());
         }
         let result = execute(session);
         let mut s = self.state.lock().unwrap();
         if !s.current(a) {
-            return Err(EXPIRED);
+            return Err(EXPIRED.to_owned());
         }
-        let failed = result.is_err();
-        if let Err(e) = result {
-            match e {
-                Error::LoginRequired => {
-                    s.active = None;
-                    s.pending_recording = None;
-                    s.saved = None;
-                    s.recording = false;
-                    if self.secrets.clear(&a.owner).is_err() {
-                        s.fail(STORAGE);
-                        return Err(STORAGE);
-                    }
-                }
-                Error::RecordingAuth => {
-                    s.recording = false;
-                    session.clear_recording_token();
-                }
-                _ => {}
+        let preserve_auth = matches!(
+            result,
+            Err(SyncError::Network(Error::MissingMaterials) | SyncError::LocalStorage(_))
+        );
+        let err_msg = match result {
+            Ok(()) => None,
+            Err(e @ (SyncError::Network(Error::MissingMaterials) | SyncError::LocalStorage(_))) => {
+                Some(message(e))
             }
-            s.fail(message(e));
-        }
+            Err(e) => {
+                match &e {
+                    SyncError::Network(Error::LoginRequired) => {
+                        s.active = None;
+                        s.pending_recording = None;
+                        s.saved = None;
+                        s.recording = false;
+                        if self.secrets.clear(&a.owner).is_err() {
+                            s.fail(STORAGE);
+                            return Err(STORAGE.to_owned());
+                        }
+                    }
+                    SyncError::Network(Error::RecordingAuth) => {
+                        s.recording = false;
+                        session.clear_recording_token();
+                    }
+                    _ => {}
+                }
+                let msg = message(e);
+                s.fail(msg.clone());
+                Some(msg)
+            }
+        };
         if s.active.is_some() {
             s.recording = session.credentials()["recording"].is_string();
-            self.persist_rotation(&mut s, a, session)?;
+            self.persist_rotation(&mut s, a, session)
+                .map_err(str::to_owned)?;
+            if preserve_auth && (s.recording || s.message != RECORDING) {
+                s.connected();
+            }
         }
-        if failed {
-            return Err(s.message);
+        if let Some(msg) = err_msg {
+            return Err(msg);
         }
         if s.recording || s.message != RECORDING {
             s.connected();
@@ -616,13 +662,13 @@ impl AuthManager {
     }
     // A refresh can rotate both tokens. Commit before issuing the next request,
     // and never revive an account after a concurrent logout or account switch.
-    fn checkpoint(&self, a: &Arc<Active>, session: &Session) -> Result<(), Error> {
+    fn checkpoint(&self, a: &Arc<Active>, session: &Session) -> Result<(), SyncError> {
         let mut state = self.state.lock().unwrap();
         if !state.current(a) {
-            return Err(Error::LoginRequired);
+            return Err(Error::LoginRequired.into());
         }
         self.persist_rotation(&mut state, a, session)
-            .map_err(|_| Error::InvalidResponse)
+            .map_err(|_| SyncError::LocalStorage("保存登录凭据"))
     }
 }
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {

@@ -39,7 +39,11 @@ interface AppContextValue {
   login: () => Promise<void>
   loginWithWebView: () => Promise<void>
   logout: () => Promise<void>
-  enqueueAction: (path: string, successMessage?: string, options?: {silent?: boolean}) => Promise<JobItem | null>
+  enqueueAction: (
+    path: string,
+    successMessage?: string,
+    options?: {silent?: boolean; onError?: (message: string) => void},
+  ) => Promise<JobItem | null>
   toggleTask: (taskId: string, done: boolean) => Promise<void>
 }
 
@@ -243,7 +247,11 @@ export function AppProvider({children}: {children: ReactNode}) {
     }
   }, [notify, refresh])
 
-  const enqueueAction = useCallback(async (path: string, successMessage?: string, options?: {silent?: boolean}) => {
+  const enqueueAction = useCallback(async (
+    path: string,
+    successMessage?: string,
+    options?: {silent?: boolean; onError?: (message: string) => void},
+  ) => {
     try {
       const job = await api<JobItem>(path, {method: 'POST'})
       if (options?.silent && job?.id) {
@@ -253,8 +261,10 @@ export function AppProvider({children}: {children: ReactNode}) {
       await refresh()
       return job
     } catch (err) {
+      const message = err instanceof Error ? err.message : '操作失败'
+      options?.onError?.(message)
       if (!options?.silent) {
-        notify(err instanceof Error ? err.message : '操作失败', 'danger')
+        notify(message, 'danger')
       }
       return null
     }

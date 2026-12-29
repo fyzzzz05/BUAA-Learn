@@ -14,6 +14,7 @@
   <a href="https://github.com/fyzzzz05/BUAA-Learn/actions/workflows/ci.yml"><img src="https://github.com/fyzzzz05/BUAA-Learn/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/fyzzzz05/BUAA-Learn/releases"><img src="https://img.shields.io/github/v/release/fyzzzz05/BUAA-Learn?label=release&color=266094" alt="Latest Release"></a>
   <a href="https://fyzzzz05.github.io/BUAA-Learn/"><img src="https://img.shields.io/badge/Website-官网与交互演示-E8A33D" alt="官网与交互演示"></a>
+  <a href="https://github.com/fyzzzz05/BUAA-Learn/issues/112"><img src="https://img.shields.io/badge/QQ%E7%BE%A4-1138953279-12B7F5?logo=tencentqq&logoColor=white" alt="QQ 交流群"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f7d4d" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Android-5c6674" alt="支持 macOS、Windows 与 Android">
 </p>
@@ -21,6 +22,7 @@
 <p align="center">
   <a href="https://fyzzzz05.github.io/BUAA-Learn/"><strong>🌐 官网与交互演示</strong></a> ·
   <a href="https://github.com/fyzzzz05/BUAA-Learn/releases"><strong>⬇️ 下载三端应用</strong></a> ·
+  <a href="https://github.com/fyzzzz05/BUAA-Learn/issues/112"><strong>💬 QQ 交流群</strong></a> ·
   <a href="#-为什么做-buaa-learn">核心差异</a> ·
   <a href="#-界面一览">界面一览</a> ·
   <a href="#-快速开始">快速开始</a> ·
@@ -99,11 +101,11 @@
 
 ### 方式一：下载原生安装包（推荐）
 
-1. 前往 [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases) 下载对应平台安装包（`desktop-v0.4.2`）：
-   - **macOS（M 系列芯片）**：`BUAA-Learn-0.4.2-mac-arm64.dmg`
-   - **macOS（Intel 芯片）**：`BUAA-Learn-0.4.2-mac-x64.dmg`
-   - **Windows（64 位）**：`BUAA-Learn-0.4.2-win-x64.exe`
-   - **Android（arm64）**：`BUAA-Learn-0.4.2-android-arm64.apk`
+1. 前往 [GitHub Releases](https://github.com/fyzzzz05/BUAA-Learn/releases) 下载对应平台安装包（`desktop-v0.4.4`）：
+   - **macOS（M 系列芯片）**：`BUAA-Learn-0.4.4-mac-arm64.dmg`
+   - **macOS（Intel 芯片）**：`BUAA-Learn-0.4.4-mac-x64.dmg`
+   - **Windows（64 位）**：`BUAA-Learn-0.4.4-win-x64.exe`
+   - **Android（arm64）**：`BUAA-Learn-0.4.4-android-arm64.apk`
 2. 打开应用，在专属登录页使用北航统一认证账号登录（Mac 可勾选「保持登录」），自动同步本学期课表与回放。
 3. 登录后即可**免 API Key** 在「今日」查看三类待核对线索、在课次页看智学北航概要与全屏回放，或进入「AI 资料包」一键导出课件 PDF / 字幕 / 摘要。
 4. *（可选）* 在「模型与设置」填写任意 OpenAI 兼容模型（如 DeepSeek、通义千问、OpenAI 或本地 Ollama），解锁本地时间轴笔记、AI 线索精修与学习助手问答。
@@ -157,6 +159,7 @@ npx --yes @tauri-apps/cli@^2 dev
 非常欢迎同学们提交 Bug 反馈、功能建议或 Pull Request！
 
 - 发起 PR 前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+- 欢迎加入 [QQ 交流群（群号：`1138953279`）](https://github.com/fyzzzz05/BUAA-Learn/issues/112) 交流使用体验、反馈问题或讨论新想法。
 - 遇到问题欢迎使用 [Bug 反馈表单](https://github.com/fyzzzz05/BUAA-Learn/issues/new?template=bug_report.yml) 或 [功能建议表单](https://github.com/fyzzzz05/BUAA-Learn/issues/new?template=feature_request.yml)（可在应用内「模型与设置」一键复制脱敏诊断信息）。
 - 版本更新记录详见 [CHANGELOG.md](CHANGELOG.md)。
 
