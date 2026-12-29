@@ -5,6 +5,8 @@ export interface AppInfo {
   arch: string
   can_open_data_dir: boolean
   can_pick_save_path?: boolean
+  cli_available?: boolean
+  cli_binary_path?: string | null
 }
 
 export interface AppUpdateDownloadState {

@@ -11,6 +11,10 @@ CONFIG = Path("src-tauri/tauri.conf.json")
 CHANGELOG = Path("CHANGELOG.md")
 LOCK = Path("src-tauri/Cargo.lock")
 MANIFEST = Path("src-tauri/Cargo.toml")
+PACKAGES = (
+    (MANIFEST, LOCK, "buaa-learn"),
+    (Path("native/cli/Cargo.toml"), Path("native/cli/Cargo.lock"), "buaa-learn-cli"),
+)
 
 
 def semver(version):
@@ -25,10 +29,11 @@ def check_version_change(previous):
         return ""
     if semver(version) <= semver(previous):
         raise ValueError(f"Version must increase from {previous}")
-    locked = [p["version"] for p in tomllib.loads(LOCK.read_text())["package"]
-              if p["name"] == "buaa-learn"]
-    if (locked != [version] or tomllib.loads(MANIFEST.read_text())["package"]["version"] != version):
-        raise ValueError("Version mismatch in Cargo.toml or Cargo.lock")
+    for manifest, lock, name in PACKAGES:
+        locked = [p["version"] for p in tomllib.loads(lock.read_text())["package"]
+                  if p["name"] == name]
+        if locked != [version] or tomllib.loads(manifest.read_text())["package"]["version"] != version:
+            raise ValueError(f"Version mismatch in {manifest} or {lock}")
     notes = re.search(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## |\Z)",
                       CHANGELOG.read_text(), re.M | re.S)
     if not notes or not notes[1].strip():
@@ -41,10 +46,11 @@ def prepare(version):
     if semver(version) <= semver(old):
         raise ValueError(f"Version must increase from {old}")
     edits = {}
-    for path, prefix in [
-        (CONFIG, '"version": '), (MANIFEST, 'version = '),
-        (LOCK, 'name = "buaa-learn"\nversion = '),
-    ]:
+    prefixes = {CONFIG: '"version": '}
+    for manifest, lock, name in PACKAGES:
+        prefixes[manifest] = 'version = '
+        prefixes[lock] = f'name = "{name}"\nversion = '
+    for path, prefix in prefixes.items():
         text = path.read_text()
         marker = f'{prefix}"{old}"'
         if text.count(marker) != 1:

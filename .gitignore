@@ -17,6 +17,7 @@ frontend/node_modules/
 build/
 node_modules/
 native/core/target/
+native/cli/target/
 *.sqlite*
 *.db
 *.pdf
@@ -25,3 +26,4 @@ native/core/target/
 .coverage
 htmlcov/
 /design-qa.md
+src-tauri/binaries/

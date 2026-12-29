@@ -1373,7 +1373,16 @@ async fn app_routes_require_local_auth_and_writes_require_local_header() {
             assert_eq!(s.request(method, path).send().await.unwrap().status(), 403);
         }
     }
-    let info = s.get("/api/app/info").await;
+    let mut info = s.get("/api/app/info").await;
+    let fields = info.as_object_mut().unwrap();
+    let available = fields.remove("cli_available").unwrap().as_bool().unwrap();
+    let path = fields.remove("cli_binary_path").unwrap();
+    if available {
+        assert_eq!(fields["can_open_data_dir"], true);
+        assert!(std::path::Path::new(path.as_str().unwrap()).is_file());
+    } else {
+        assert!(path.is_null());
+    }
     assert_eq!(
         info,
         json!({"version":env!("CARGO_PKG_VERSION"),"runtime":"tauri",
@@ -3307,6 +3316,47 @@ fn teaching_calendar_extends_late_semester_weeks_and_handles_unknown_terms() {
     );
     assert_eq!(future["start"], "2028-09-04");
     assert_eq!(future["weeks"], 17);
+}
+
+#[tokio::test]
+async fn runtime_file_authenticates_and_tracks_its_owner() {
+    let s = Server::start(true).await;
+    let path = s.dir.path().join(buaa_core::workspace::BRIDGE_FILENAME);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let info: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(info["port"], s.handle.port);
+    assert_eq!(info["pid"], std::process::id());
+    assert!(info["token"] == s.handle.session_token);
+    for endpoint in ["/api/app/info", "/api/jobs"] {
+        let response = s
+            .client
+            .get(format!("http://127.0.0.1:{}{endpoint}", info["port"]))
+            .header("X-Buaa-Desktop", info["token"].as_str().unwrap())
+            .header("X-Buaa-Local", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+    }
+    let newer = start_bridge(BridgeConfig::new(s.dir.path().to_owned()), s.auth.clone())
+        .await
+        .unwrap();
+    drop(s.handle);
+    tokio::task::yield_now().await;
+    let info: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(info["token"] == newer.session_token);
+    drop(newer);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while path.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

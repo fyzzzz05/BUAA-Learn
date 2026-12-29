@@ -12,6 +12,8 @@ from scripts import ci_plan, release_version
     ("docs/desktop.md", False),
     ("frontend/src/features/courses/index.ts", True),
     ("frontend/src/shared/ui/input.tsx", True),
+    ("native/cli/src/mcp.rs", True),
+    ("native/cli/Cargo.toml", True),
     ("native/core/src/lib.rs", True),
     ("src-tauri/tauri.conf.json", True),
     ("scripts/setup_android_ci.sh", True),
@@ -23,6 +25,7 @@ def test_plan(path, tauri):
 
 def test_release_preparation_and_trigger(tmp_path, monkeypatch):
     for path in ("src-tauri/tauri.conf.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock",
+                 "native/cli/Cargo.toml", "native/cli/Cargo.lock",
                  "CHANGELOG.md", "README.md", "README.zh-CN.md",
                  "docs/getting-started.md", "landing/index.html"):
         target = tmp_path / path
@@ -60,6 +63,14 @@ def test_release_preparation_and_trigger(tmp_path, monkeypatch):
     Path("event.json").write_text(json.dumps({"before": "base"}))
     ci_plan.main()
     assert Path("output").read_text().endswith(f"release={future}\n")
+    for path in (Path("native/cli/Cargo.toml"), Path("native/cli/Cargo.lock")):
+        prepared = path.read_text()
+        marker = f'name = "buaa-learn-cli"\nversion = "{future}"'
+        assert marker in prepared
+        path.write_text(prepared.replace(marker, marker.replace(future, old)))
+        with pytest.raises(ValueError, match="mismatch"):
+            release_version.check_version_change(old)
+        path.write_text(prepared)
     release_version.MANIFEST.write_text('[package]\nversion = "0.0.1"')
     with pytest.raises(ValueError, match="mismatch"):
         ci_plan.main()

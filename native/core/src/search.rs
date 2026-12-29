@@ -271,6 +271,40 @@ fn sync(db: &Connection, store: &Store, owner: &str) -> Result<Value, StoreError
 pub fn search(path: &Path, store: &Store, owner: &str, f: &Filter) -> Result<Value, StoreError> {
     scoped(path, store, owner, f, "")
 }
+
+/// Keep searching when the disposable index cannot be written.
+pub fn search_with_fallback(
+    path: &Path,
+    store: &Store,
+    owner: &str,
+    f: &Filter,
+    lesson: &str,
+) -> Result<Value, StoreError> {
+    use rusqlite::ErrorCode;
+    let memory = Path::new(":memory:");
+    scoped(path, store, owner, f, lesson).or_else(|err| {
+        let unavailable = match &err {
+            StoreError::Io(_) => true,
+            StoreError::Database(e) => matches!(
+                e.sqlite_error_code(),
+                Some(
+                    ErrorCode::CannotOpen
+                        | ErrorCode::ReadOnly
+                        | ErrorCode::PermissionDenied
+                        | ErrorCode::SystemIoFailure
+                        | ErrorCode::DiskFull
+                )
+            ),
+            _ => false,
+        };
+        if path != memory && unavailable {
+            scoped(memory, store, owner, f, lesson)
+        } else {
+            Err(err)
+        }
+    })
+}
+
 pub(crate) fn scoped(
     path: &Path,
     store: &Store,
@@ -288,7 +322,12 @@ pub(crate) fn scoped(
             .open(path)?;
     }
     let mut conn = Connection::open(path)?;
-    let db = conn.transaction()?;
+    conn.execute_batch("PRAGMA busy_timeout=5000;")?;
+    if path != Path::new(":memory:") {
+        conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+    }
+    // Acquire the writer lock before reading snapshots to avoid WAL upgrade races.
+    let db = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS snapshots(owner TEXT,lesson TEXT,digest TEXT,PRIMARY KEY(owner,lesson));
 CREATE TABLE IF NOT EXISTS docs(id INTEGER PRIMARY KEY,owner TEXT,course TEXT,lesson TEXT,day TEXT,kind TEXT,body TEXT,payload TEXT);
 CREATE INDEX IF NOT EXISTS by_lesson ON docs(owner,lesson);
@@ -353,6 +392,45 @@ CREATE TRIGGER IF NOT EXISTS removed AFTER DELETE ON docs BEGIN INSERT INTO ft(f
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disk_and_memory_fallback_preserve_lesson_filter() {
+        let dir = std::env::temp_dir().join(format!("buaa-search-fallback-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let main = dir.join("buaa.sqlite3");
+        let index = dir.join("search-index.sqlite3");
+        let mut store = Store::open(&main).unwrap();
+        store
+            .put("u", Kind::Course, "c", &json!({"id":"c"}))
+            .unwrap();
+        for id in ["a", "b"] {
+            store
+                .put("u", Kind::Lesson, id, &json!({"id":id,"course_id":"c"}))
+                .unwrap();
+            store
+                .put(
+                    "u",
+                    Kind::Material,
+                    id,
+                    &json!({"course_id":"c","segments":[{"text":"线性代数"}]}),
+                )
+                .unwrap();
+        }
+        let reader = Store::open_readonly(&main).unwrap();
+        let filter = Filter {
+            query: "线性代数".into(),
+            ..Default::default()
+        };
+        let run = |path: &Path| search_with_fallback(path, &reader, "u", &filter, "b").unwrap();
+        let disk = run(&index);
+        assert!(index.is_file());
+        assert_eq!(disk["total"], 1);
+        assert_eq!(disk["hits"][0]["lesson_id"], "b");
+        assert_eq!(run(&main.join("invalid")), disk);
+        drop(reader);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn trigram_filters_and_incremental_sync() {
         let dir = std::env::temp_dir().join(format!(

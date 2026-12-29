@@ -119,6 +119,53 @@ pub struct BridgeHandle {
     pub shutdown: oneshot::Sender<()>,
 }
 
+// Tauri moves shutdown out of BridgeHandle into managed state. Keep the
+// publication with the receiver until the sender is dropped or signalled.
+struct RuntimeFile {
+    runtime_file: Option<PathBuf>,
+    session_token: String,
+}
+
+impl RuntimeFile {
+    fn publish(directory: &std::path::Path, port: u16, session_token: String) -> io::Result<Self> {
+        let mut runtime_file = None;
+        if !cfg!(any(target_os = "ios", target_os = "android")) {
+            let path = directory.join(buaa_core::workspace::BRIDGE_FILENAME);
+            let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                temp.as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            serde_json::to_writer(
+                &mut temp,
+                &json!({"port":port,"token":session_token,"pid":std::process::id()}),
+            )?;
+            temp.persist(&path)?;
+            runtime_file = Some(path);
+        }
+        Ok(Self {
+            runtime_file,
+            session_token,
+        })
+    }
+}
+
+impl Drop for RuntimeFile {
+    fn drop(&mut self) {
+        let Some(path) = &self.runtime_file else {
+            return;
+        };
+        let current = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        if current.is_some_and(|v| v["token"] == self.session_token) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 struct Bridge {
     addr: SocketAddr,
     bootstrap_token: String,
@@ -175,6 +222,11 @@ async fn start_with_refinements(
         session_token: token(),
         shutdown,
     };
+    let runtime = RuntimeFile::publish(
+        &config.data_directory,
+        handle.port,
+        handle.session_token.clone(),
+    )?;
     let (tx, events) = tokio::sync::mpsc::unbounded_channel();
     let state = Arc::new(Bridge {
         sync: crate::auth::SyncService::new(auth.clone(), Some(tx)),
@@ -312,8 +364,9 @@ async fn start_with_refinements(
         .with_state(state);
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async {
+            .with_graceful_shutdown(async move {
                 let _ = stop.await;
+                drop(runtime);
             })
             .await;
     });
@@ -442,8 +495,44 @@ async fn static_file(State(state): State<Shared>, uri: Uri) -> Result<Response, 
     Ok(([(header::CONTENT_TYPE, mime.to_string())], bytes).into_response())
 }
 
+fn cli_binary_path() -> Option<std::path::PathBuf> {
+    if !cfg!(desktop) {
+        return None;
+    }
+    let name = if cfg!(windows) {
+        "buaa-learn-cli.exe"
+    } else {
+        "buaa-learn-cli"
+    };
+    let sibling = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name(name));
+    let dev = ["release", "debug"]
+        .into_iter()
+        .filter(|_| cfg!(debug_assertions))
+        .map(|profile| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../native/cli/target")
+                .join(profile)
+                .join(name)
+        });
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    sibling
+        .into_iter()
+        .chain(dev)
+        .chain(
+            std::env::split_paths(&path)
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map(|dir| dir.join(name)),
+        )
+        .find(|candidate| candidate.is_file())
+        .and_then(|candidate| std::path::absolute(candidate).ok())
+}
+
 async fn app_info(State(state): State<Shared>) -> Json<Value> {
+    let cli = cli_binary_path();
     Json(json!({
+        "cli_available":cli.is_some(), "cli_binary_path":cli,
         "version":env!("CARGO_PKG_VERSION"), "runtime":"tauri",
         "platform":std::env::consts::OS, "arch":crate::updates::arch(),
         "can_open_data_dir":cfg!(desktop),

@@ -8,7 +8,7 @@ from pathlib import Path
 from scripts.release_version import check_version_change
 
 TAURI = (
-    "src-tauri/*", "native/core/*", "frontend/*",
+    "src-tauri/*", "native/core/*", "native/cli/*", "frontend/*",
     "scripts/setup_android_ci.sh", ".github/workflows/tauri-cross-platform.yml",
 )
 
