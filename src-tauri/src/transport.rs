@@ -57,7 +57,9 @@ fn find_id(v: &serde_json::Value) -> Option<String> {
 }
 impl SchoolTransport for ReqwestTransport {
     fn recording_id(&self, mut entry: url::Url) -> Result<String, NetworkError> {
-        use NetworkError::{NoRecordingEntry, ParseError, Transport};
+        use NetworkError::{
+            NoRecordingEntry, NonJsonResponse, ParseError, RecordingAuth, Transport,
+        };
         for _ in 0..10 {
             if !crate::sso::valid_entry(&entry) {
                 return Err(ParseError {
@@ -76,22 +78,35 @@ impl SchoolTransport for ReqwestTransport {
                 .get(entry.clone())
                 .send()
                 .map_err(|_| Transport)?;
-            if r.status().as_u16() >= 500 {
+            let status = r.status().as_u16();
+            if matches!(status, 401 | 403) {
+                return Err(RecordingAuth);
+            }
+            if status >= 500 {
                 return Err(Transport);
             }
             if !r.status().is_redirection() {
-                return r
-                    .json()
-                    .ok()
-                    .and_then(|v| find_id(&v))
-                    .ok_or(NoRecordingEntry);
+                if !r.status().is_success() {
+                    return Err(NonJsonResponse {
+                        endpoint: "recording-entry",
+                        status,
+                    });
+                }
+                let body: serde_json::Value = r.json().map_err(|_| NonJsonResponse {
+                    endpoint: "recording-entry",
+                    status,
+                })?;
+                return find_id(&body).ok_or(NoRecordingEntry);
             }
             let next = entry
                 .join(
                     r.headers()
                         .get("location")
                         .and_then(|s| s.to_str().ok())
-                        .ok_or(NoRecordingEntry)?,
+                        .ok_or(ParseError {
+                            endpoint: "recording-entry",
+                            stage: "录播入口缺少跳转地址",
+                        })?,
                 )
                 .map_err(|_| ParseError {
                     endpoint: "recording-entry",
