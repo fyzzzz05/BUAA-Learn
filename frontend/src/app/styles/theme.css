@@ -4402,7 +4402,7 @@ details[open] > summary .wb-tl-chevron {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--wb-ink-3);
+  color: var(--wb-muted);
   cursor: pointer;
   flex-shrink: 0;
   outline: none;
@@ -4410,7 +4410,7 @@ details[open] > summary .wb-tl-chevron {
 }
 
 .wb-update-card-close:hover {
-  background: var(--wb-surface-muted);
+  background: var(--wb-subtle);
   color: var(--wb-ink);
 }
 
