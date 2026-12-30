@@ -123,6 +123,13 @@ export function assistantHref(scope?: string, lessonId?: string, range?: {start:
   return query ? `${base}?${query}` : base
 }
 
+export function replaceHash(href: string) {
+  if (window.location.hash !== href) {
+    window.history.replaceState(null, '', href)
+    window.dispatchEvent(new Event('hashchange'))
+  }
+}
+
 export function useRoute() {
   const [route, setRoute] = useState<ParsedRoute>(() => parseHash(window.location.hash))
 

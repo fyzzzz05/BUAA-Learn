@@ -11,7 +11,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import {api} from '@/app/api'
-import {settingsHref} from '@/app/router'
+import {replaceHash, settingsHref} from '@/app/router'
 import {useApp} from '@/app/store'
 import type {AppInfo, AppUpdateDownloadState, DailyPreferences, NotificationCategories} from '@/app/types'
 import {cn} from '@/shared/lib/utils'
@@ -591,9 +591,7 @@ export function SettingsPage({initialTab}: {initialTab?: string}) {
   const selectTab = useCallback((next: SettingsTabId) => {
     setActiveTab(next)
     const targetHash = next === 'model' ? '#/settings' : settingsHref(next)
-    if (window.location.hash !== targetHash) {
-      window.history.replaceState(null, '', targetHash)
-    }
+    replaceHash(targetHash)
   }, [])
 
   useEffect(() => {
