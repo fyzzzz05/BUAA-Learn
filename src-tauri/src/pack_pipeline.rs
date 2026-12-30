@@ -158,20 +158,17 @@ pub(in crate::bridge) async fn run_start(
             }
         }
         // Stage 2: if slides PDF is requested, concurrently cache any missing PPT images with live counts.
-        let wants_pdf = export_payload["format"] == "pdf"
-            || export_payload["custom"]["include_slides_pdf"] == true;
+        let (wants_pdf, allowed_ids) = {
+            let db = shared.store.lock().unwrap();
+            let saved = db
+                .get(&owner, Kind::Meta, &format!("pack_config:{id}"))
+                .ok()
+                .flatten();
+            resolve_slide_cache_plan(saved.as_ref(), &export_payload)
+        };
         if wants_pdf {
             let missing_urls: Vec<String> = {
                 let db = shared.store.lock().unwrap();
-                let allowed_ids: Option<Vec<String>> = export_payload["custom"]["lesson_ids"]
-                    .as_array()
-                    .filter(|arr| !arr.is_empty())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    });
                 let mut seen = std::collections::HashSet::new();
                 let mut urls = Vec::new();
                 if let Ok(lessons) = db.list(&owner, Kind::Lesson) {
@@ -312,4 +309,98 @@ pub(in crate::bridge) async fn run_start(
         }
     });
     Ok((StatusCode::ACCEPTED, Json(initial)))
+}
+
+fn resolve_slide_cache_plan(saved: Option<&Value>, payload: &Value) -> (bool, Option<Vec<String>>) {
+    let effective_format = payload
+        .get("format")
+        .and_then(Value::as_str)
+        .or_else(|| saved.and_then(|s| s.get("format")).and_then(Value::as_str))
+        .unwrap_or("zip");
+    let effective_preset = payload
+        .get("preset")
+        .and_then(Value::as_str)
+        .or_else(|| saved.and_then(|s| s.get("preset")).and_then(Value::as_str))
+        .unwrap_or("exam_review");
+    let custom_include_slides = payload
+        .get("custom")
+        .and_then(|c| c.get("include_slides_pdf"))
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            saved
+                .and_then(|s| s.get("custom"))
+                .and_then(|c| c.get("include_slides_pdf"))
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(false);
+    let wants_pdf = effective_format == "pdf"
+        || effective_preset == "full"
+        || (effective_preset == "custom" && custom_include_slides);
+    let allowed_ids = if effective_preset == "custom" {
+        let raw = payload
+            .get("custom")
+            .and_then(|c| c.get("lesson_ids"))
+            .or_else(|| {
+                saved
+                    .and_then(|s| s.get("custom"))
+                    .and_then(|c| c.get("lesson_ids"))
+            });
+        raw.and_then(Value::as_array)
+            .filter(|arr| !arr.is_empty())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+    } else {
+        None
+    };
+    (wants_pdf, allowed_ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slide_cache_plan_covers_full_preset_and_saved_config() {
+        assert_eq!(
+            resolve_slide_cache_plan(None, &json!({"preset": "full", "format": "zip"})),
+            (true, None)
+        );
+        assert_eq!(
+            resolve_slide_cache_plan(
+                Some(&json!({"preset": "full", "format": "zip"})),
+                &json!({})
+            ),
+            (true, None)
+        );
+        assert_eq!(
+            resolve_slide_cache_plan(
+                Some(&json!({
+                    "preset": "custom",
+                    "format": "zip",
+                    "custom": {"include_slides_pdf": true, "lesson_ids": ["l1"]}
+                })),
+                &json!({"preset": "exam_review"})
+            ),
+            (false, None)
+        );
+        assert_eq!(
+            resolve_slide_cache_plan(
+                None,
+                &json!({
+                    "preset": "custom",
+                    "format": "zip",
+                    "custom": {"include_slides_pdf": true, "lesson_ids": ["l1", "l2"]}
+                })
+            ),
+            (true, Some(vec!["l1".into(), "l2".into()]))
+        );
+        assert_eq!(
+            resolve_slide_cache_plan(None, &json!({"preset": "light", "format": "pdf"})),
+            (true, None)
+        );
+    }
 }

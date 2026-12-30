@@ -267,14 +267,19 @@ async fn dispatch(s: Shared, body: Option<Result<Json<Backfill>, JsonRejection>>
     let can_retry = manual && s.auth.can_fetch_course(text(&status["profile"]["owner"]));
     let Json(selection) = account(s.clone(), move |db, o| {
         let requested = body.transpose()?.map(|Json(v)| v.course_ids);
+        if !manual && !prefs(db).auto_sync_latest {
+            return Ok(json!({"owner":o,"selected":[],"skipped":[],"tracking":{}}));
+        }
         let time = now();
         let timetable: Vec<_> = schedule(db, o)?
             .into_iter()
             .filter_map(|r| serde_json::from_value(r).ok())
             .collect();
         let mut rules = vec![];
+        let mut configured_ids = HashSet::new();
         for v in db.list(o, Kind::Automation)? {
             if let Ok(rule) = serde_json::from_value::<automation::Rule>(v) {
+                configured_ids.insert(rule.course_id.clone());
                 if !rule.enabled {
                     continue;
                 }
@@ -284,6 +289,32 @@ async fn dispatch(s: Shared, body: Option<Result<Json<Backfill>, JsonRejection>>
                     }
                     db.put(o, Kind::Automation, &rule.course_id, &json!(planned))?;
                     rules.push(planned)
+                }
+            }
+        }
+        // Automatically track recent lessons (last 14 days) for courses without an explicit
+        // automation override, keeping text/summary/clues fresh without downloading PPT images.
+        if !manual && prefs(db).auto_sync_latest {
+            let recent_since = (time.date_naive() - chrono::Duration::days(14))
+                .format("%Y-%m-%d")
+                .to_string();
+            for course in db.list(o, Kind::Course)? {
+                let cid = text(&course["id"]).trim();
+                if cid.is_empty() || configured_ids.contains(cid) || course["no_recording"] == true
+                {
+                    continue;
+                }
+                let default_rule = serde_json::from_value::<automation::Rule>(json!({
+                    "course_id": cid,
+                    "enabled": true,
+                    "interval_minutes": 120,
+                    "tracking_from": recent_since,
+                }));
+                if let Ok(rule) = default_rule {
+                    if let Ok(mut planned) = automation::plan(&rule, &timetable, time) {
+                        planned.interval_minutes = 120;
+                        rules.push(planned);
+                    }
                 }
             }
         }

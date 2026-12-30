@@ -8,6 +8,7 @@ import {
   ExternalLink,
   FolderOpen,
   RefreshCw,
+  Trash2,
 } from 'lucide-react'
 import {api} from '@/app/api'
 import {settingsHref} from '@/app/router'
@@ -39,6 +40,7 @@ const DEFAULT_PREFS: DailyPreferences = {
     start: '23:00',
     end: '07:30',
   },
+  auto_sync_latest: true,
   desktop_background_resident: false,
   desktop_autostart: false,
 }
@@ -557,6 +559,8 @@ export function SettingsPage({initialTab}: {initialTab?: string}) {
   const [savingPrefs, setSavingPrefs] = useState(false)
   const [openingData, setOpeningData] = useState(false)
   const [openDataError, setOpenDataError] = useState('')
+  const [slideCache, setSlideCache] = useState<{bytes: number; files: number} | null>(null)
+  const [clearingCache, setClearingCache] = useState(false)
   const tabRefs = useRef<Partial<Record<SettingsTabId, HTMLButtonElement | null>>>({})
 
   const tabs = useMemo(() => {
@@ -594,9 +598,16 @@ export function SettingsPage({initialTab}: {initialTab?: string}) {
 
   useEffect(() => {
     void api<DailyPreferences>('/notifications/settings')
-      .then(res => setPrefs(res))
+      .then(res => setPrefs({...DEFAULT_PREFS, ...res}))
       .catch(() => undefined)
   }, [])
+
+  useEffect(() => {
+    if (activeTab !== 'general') return
+    void api<{bytes: number; files: number}>('/app/slide-cache')
+      .then(res => setSlideCache(res))
+      .catch(() => undefined)
+  }, [activeTab])
 
   const updatePrefs = useCallback(
     async (next: DailyPreferences) => {
@@ -629,6 +640,27 @@ export function SettingsPage({initialTab}: {initialTab?: string}) {
       setOpenDataError(error instanceof Error ? error.message : '无法打开数据目录。')
     } finally {
       setOpeningData(false)
+    }
+  }
+
+  async function clearSlideCache() {
+    setClearingCache(true)
+    try {
+      const res = await api<{cleared_bytes: number; cleared_files: number; bytes: number; files: number}>(
+        '/app/slide-cache',
+        {method: 'DELETE'},
+      )
+      setSlideCache({bytes: res.bytes, files: res.files})
+      notify(
+        res.cleared_bytes > 0
+          ? `已清理 ${formatBytes(res.cleared_bytes)} PPT 图片缓存`
+          : '当前没有可清理的 PPT 图片缓存',
+        'success',
+      )
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '清理图片缓存失败', 'danger')
+    } finally {
+      setClearingCache(false)
     }
   }
 
@@ -731,6 +763,45 @@ export function SettingsPage({initialTab}: {initialTab?: string}) {
             aria-labelledby="settings-tab-general"
             className="wb-settings-groups"
           >
+            <SettingGroup id="auto-sync-heading" title="课堂同步">
+              <SettingRow
+                label="自动同步最新课堂数据"
+                hint="后台同步近期课次的字幕、速览与线索，不下载 PPT 原图"
+                control={
+                  <Switch
+                    checked={prefs.auto_sync_latest}
+                    disabled={savingPrefs}
+                    onCheckedChange={v =>
+                      void updatePrefs({...prefs, auto_sync_latest: Boolean(v)})
+                    }
+                    aria-label="自动同步最新课堂数据"
+                  />
+                }
+              />
+
+              <SettingRow
+                label="PPT 图片缓存"
+                hint={
+                  slideCache
+                    ? slideCache.bytes > 0
+                      ? `${formatBytes(slideCache.bytes)}（${slideCache.files} 张）`
+                      : '暂无缓存'
+                    : '读取中…'
+                }
+                control={
+                  <button
+                    type="button"
+                    className="wb-btn wb-btn-secondary wb-btn-sm"
+                    disabled={clearingCache || !slideCache || slideCache.bytes === 0}
+                    onClick={() => void clearSlideCache()}
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                    <span>{clearingCache ? '清理中…' : '清理缓存'}</span>
+                  </button>
+                }
+              />
+            </SettingGroup>
+
             <SettingGroup id="daily-notif-heading" title="课堂提醒">
               <SettingRow
                 label="接收课堂更新提醒"

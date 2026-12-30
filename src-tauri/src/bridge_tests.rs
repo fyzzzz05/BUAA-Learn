@@ -3558,3 +3558,94 @@ async fn delete_model_clears_active_account_config_and_saved_key() {
         .unwrap()
         .contains("sk-clear-me"));
 }
+
+#[tokio::test]
+async fn auto_sync_latest_queues_without_downloading_slides_and_respects_opt_out() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    s.job("/api/sync", "completed").await;
+
+    // Default auto_sync_latest=true automatically queues unconfigured courses without manual opt-in.
+    assert_eq!(
+        s.post("/api/automations/run-due", 200).await["queued"],
+        json!(["c"])
+    );
+    s.settle().await;
+
+    // Slide cache remains empty because automatic sync only fetches lightweight text/metadata.
+    let cache = s.get("/api/app/slide-cache").await;
+    assert_eq!(cache["bytes"], 0);
+    assert_eq!(cache["files"], 0);
+
+    // Explicit per-course opt-out or turning off auto_sync_latest prevents re-queuing.
+    let owner = s.get("/api/state").await["auth"]["profile"]["owner"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.auth
+        .db
+        .lock()
+        .unwrap()
+        .put(&owner, Kind::Meta, "daily_attempts", &json!({}))
+        .unwrap();
+    s.write_json(
+        Method::PUT,
+        "/api/courses/c/automation",
+        json!({"enabled": false}),
+        200,
+    )
+    .await;
+    assert_eq!(
+        s.post("/api/automations/run-due", 200).await["queued"],
+        json!([])
+    );
+
+    // Re-enabling a legacy per-course rule still stays paused while auto_sync_latest is false.
+    s.write_json(
+        Method::PUT,
+        "/api/courses/c/automation",
+        json!({"enabled": true}),
+        200,
+    )
+    .await;
+    s.write_json(
+        Method::PUT,
+        "/api/notifications/settings",
+        json!({"auto_sync_latest": false}),
+        200,
+    )
+    .await;
+    assert_eq!(
+        s.post("/api/automations/run-due", 200).await["queued"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn slide_cache_stats_and_clear_are_account_scoped() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let owner = s.get("/api/state").await["auth"]["profile"]["owner"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let own_dir = s.dir.path().join("slide-cache").join(&owner);
+    let other_dir = s.dir.path().join("slide-cache").join("other-user");
+    std::fs::create_dir_all(&own_dir).unwrap();
+    std::fs::create_dir_all(&other_dir).unwrap();
+    std::fs::write(own_dir.join("a.jpg"), vec![1u8; 2048]).unwrap();
+    std::fs::write(other_dir.join("b.jpg"), vec![2u8; 1024]).unwrap();
+
+    let stats = s.get("/api/app/slide-cache").await;
+    assert_eq!(stats["bytes"], 2048);
+    assert_eq!(stats["files"], 1);
+
+    let cleared = s
+        .write_json(Method::DELETE, "/api/app/slide-cache", json!({}), 200)
+        .await;
+    assert_eq!(cleared["cleared_bytes"], 2048);
+    assert_eq!(cleared["cleared_files"], 1);
+    assert_eq!(cleared["bytes"], 0);
+    assert!(!own_dir.exists());
+    assert!(other_dir.join("b.jpg").exists());
+}
