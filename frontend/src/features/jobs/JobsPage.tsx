@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react'
-import {ChevronRight, Clock3, RefreshCw, Terminal} from 'lucide-react'
+import {ArrowUpRight, ChevronRight, Clock3, RefreshCw, Terminal} from 'lucide-react'
 import {api} from '@/app/api'
+import {courseHref} from '@/app/router'
 import {useApp} from '@/app/store'
 import type {DiagnosticRun, JobItem} from '@/app/types'
 import {formatDateTime} from '@/shared/lib/format'
@@ -69,6 +70,9 @@ export function JobsPage({
   }, [tab, state?.auth.profile?.owner, revision])
 
   const jobs = state?.jobs ?? []
+  const courseNames = Object.fromEntries(
+    (state?.courses ?? []).map(c => [c.id, c.name]),
+  )
 
   return (
     <div className="wb-page">
@@ -112,23 +116,51 @@ export function JobsPage({
           <EmptyState compact icon={<Clock3 size={24} />} title="暂无后台任务记录" />
         ) : (
           <div className="wb-surface-list">
-            {jobs.map(job => (
-              <div key={job.id} className="wb-job-row">
-                <div className="wb-job-name">
-                  <strong>{JOB_LABELS[job.kind] || job.kind}</strong>
-                  {job.updated_at && <span>{formatDateTime(job.updated_at)}</span>}
+            {jobs.map(job => {
+              const kindLabel = JOB_LABELS[job.kind] || job.kind
+              const targetLabel =
+                job.target_label || (job.target ? courseNames[job.target] : undefined)
+              const courseId =
+                job.course_id ||
+                (job.target && courseNames[job.target] ? job.target : undefined)
+              const lessonId =
+                job.kind === 'materials' && job.target && courseId ? job.target : undefined
+              const jumpHref = courseId ? courseHref(courseId, lessonId) : undefined
+              const metaParts = [
+                targetLabel ? kindLabel : '',
+                job.updated_at ? formatDateTime(job.updated_at) : '',
+              ].filter(Boolean)
+
+              return (
+                <div key={job.id} className="wb-job-row">
+                  <div className="wb-job-name">
+                    <strong>{targetLabel || kindLabel}</strong>
+                    {metaParts.length > 0 && <span>{metaParts.join(' · ')}</span>}
+                  </div>
+                  <div className="wb-job-msg">
+                    <p>{job.message || '等待执行…'}</p>
+                    {job.status === 'running' && typeof job.progress === 'number' && (
+                      <div className="wb-progress-bar">
+                        <span style={{width: `${Math.min(100, Math.max(4, Math.round(job.progress * 100)))}%`}} />
+                      </div>
+                    )}
+                  </div>
+                  <div className="wb-setting-inline">
+                    {jobStatusBadge(job.status)}
+                    {jumpHref && (
+                      <button
+                        type="button"
+                        className="wb-setting-ghost-btn"
+                        aria-label={`查看 ${targetLabel || kindLabel}`}
+                        onClick={() => onNavigate(jumpHref)}
+                      >
+                        <ArrowUpRight size={14} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="wb-job-msg">
-                  <p>{job.message || '等待执行…'}</p>
-                  {job.status === 'running' && typeof job.progress === 'number' && (
-                    <div className="wb-progress-bar">
-                      <span style={{width: `${Math.min(100, Math.max(4, Math.round(job.progress * 100)))}%`}} />
-                    </div>
-                  )}
-                </div>
-                <div>{jobStatusBadge(job.status)}</div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )
       ) : loadingDiag ? (

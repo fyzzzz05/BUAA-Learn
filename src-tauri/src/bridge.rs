@@ -283,6 +283,10 @@ async fn start_with_refinements(
         .route("/api/app/update/cancel", post(update_cancel))
         .route("/api/app/update/install", post(update_install))
         .route("/api/app/open-data-dir", post(open_data_dir))
+        .route(
+            "/api/app/slide-cache",
+            get(slide_cache_stats).delete(clear_slide_cache),
+        )
         .route("/api/state", get(app_state))
         .route(
             "/api/timetable/sync",
@@ -612,6 +616,32 @@ async fn open_data_dir(State(state): State<Shared>) -> ApiResult {
     tauri_plugin_opener::open_path(root, None::<&str>)
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "无法打开数据目录"))?;
     Ok(Json(json!({"ok":true})))
+}
+
+async fn slide_cache_stats(State(state): State<Shared>) -> ApiResult {
+    let root = state.data_directory.clone();
+    read_account(state, move |_, owner| {
+        let (bytes, files) = material_cache::slide_cache_stats(&root, owner);
+        Ok(json!({"bytes": bytes, "files": files}))
+    })
+    .await
+    .map(Json)
+}
+
+async fn clear_slide_cache(State(state): State<Shared>) -> ApiResult {
+    let root = state.data_directory.clone();
+    account(state, move |_, owner| {
+        let (cleared_bytes, cleared_files) =
+            material_cache::clear_slide_cache(&root, owner).map_err(|_| INTERNAL)?;
+        Ok(json!({
+            "ok": true,
+            "cleared_bytes": cleared_bytes,
+            "cleared_files": cleared_files,
+            "bytes": 0,
+            "files": 0,
+        }))
+    })
+    .await
 }
 
 pub(crate) struct ApiError(StatusCode, &'static str);

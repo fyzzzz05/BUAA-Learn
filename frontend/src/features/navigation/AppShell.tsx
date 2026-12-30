@@ -17,7 +17,6 @@ import {
   Search,
   Settings2,
   Sun,
-  Timer,
 } from 'lucide-react'
 import {
   Sidebar,
@@ -47,11 +46,9 @@ const MAIN_NAV = [
   {id: 'today', href: '#/today', label: '今日', icon: Sun},
   {id: 'timetable', href: '#/timetable', label: '课程表', icon: CalendarDays},
   {id: 'courses', href: '#/courses', label: '本学期课程', icon: Library},
-  {id: 'library', href: '#/library', label: '学习空间', icon: FolderOpen},
   {id: 'pack', href: '#/pack', label: 'AI 资料包', icon: Package},
   {id: 'assistant', href: '#/assistant', label: '学习助手', icon: MessageCircle},
   {id: 'tasks', href: '#/tasks', label: '作业与事项', icon: NotebookPen},
-  {id: 'automations', href: '#/automations', label: '课程自动化', icon: Timer},
 ] as const
 
 const MOBILE_TAB_NAV = [
@@ -116,6 +113,14 @@ function CommandPalette({
         href: p.href,
         icon: p.icon,
       })),
+      {
+        id: 'page:library',
+        group: '页面',
+        label: '学习空间',
+        meta: '',
+        href: '#/library',
+        icon: FolderOpen,
+      },
       ...(appInfo?.can_open_data_dir
         ? [
             {
@@ -469,7 +474,18 @@ function ShellInner({
                 )
               })}
               <SidebarMenuItem>
-                <SidebarMenuButton size="lg" tooltip={userName} render={<div />}>
+                <SidebarMenuButton
+                  size="lg"
+                  isActive={activeNav === 'library'}
+                  tooltip={`${userName} · 学习空间`}
+                  render={
+                    <a
+                      href="#/library"
+                      aria-current={activeNav === 'library' ? 'page' : undefined}
+                      onClick={() => setOpenMobile(false)}
+                    />
+                  }
+                >
                   <CircleUserRound />
                   <span className="truncate">{userName}</span>
                 </SidebarMenuButton>

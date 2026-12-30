@@ -71,6 +71,7 @@ pub struct DailyPreferences {
     pub enabled: bool,
     pub categories: Categories,
     pub quiet_hours: QuietHours,
+    pub auto_sync_latest: bool,
     pub desktop_background_resident: bool,
     pub desktop_autostart: bool,
 }
@@ -260,6 +261,7 @@ impl Default for DailyPreferences {
             enabled: true,
             categories: Categories::default(),
             quiet_hours: QuietHours::default(),
+            auto_sync_latest: true,
             desktop_background_resident: false,
             desktop_autostart: false,
         }

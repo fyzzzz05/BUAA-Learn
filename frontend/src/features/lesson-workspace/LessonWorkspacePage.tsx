@@ -15,7 +15,6 @@ import {
   PanelLeftOpen,
   Play,
   RefreshCw,
-  Timer,
   X,
 } from 'lucide-react'
 import {api} from '@/app/api'
@@ -337,15 +336,29 @@ export function LessonWorkspacePage({
     hasRecording: Boolean(lesson?.has_recording),
     loggedIn: Boolean(state?.auth.logged_in),
   })
-  function openSectionSource(sec: {title: string; start: number; end: number}) {
-    const inRange = allSegments.filter(s => s.start >= sec.start - 1 && s.end <= sec.end + 1)
-    setInspector({
-      title: sec.title,
-      rangeLabel: `${formatClock(sec.start)}–${formatClock(sec.end)}`,
-      segments: inRange,
-      highlightIds: new Set(inRange.slice(0, 2).map(s => s.id)),
-      startTime: sec.start,
-    })
+  function jumpToChapterPosition(start: number) {
+    let closest = allSegments.find(s => s.start - 0.5 <= start && s.end + 0.5 >= start)
+    if (!closest && allSegments.length > 0) {
+      closest = allSegments.reduce((best, cur) =>
+        Math.abs(cur.start - start) < Math.abs(best.start - start) ? cur : best,
+      )
+    }
+    setInspector(null)
+    setTargetSeekTime(start)
+    if (closest) {
+      setActiveSegmentId(closest.id)
+      setLocateRequest(n => n + 1)
+    }
+    if (activeVideoUrl) {
+      setActiveTab('video')
+      const el = transcriptVideoRef.current
+      if (el && el.readyState >= 1) {
+        el.currentTime = start
+        void el.play().catch(() => {})
+      }
+    } else if (allSegments.length > 0) {
+      setActiveTab('transcript')
+    }
   }
 
   function openEvidenceSource(title: string, ids?: string[]) {
@@ -454,16 +467,6 @@ export function LessonWorkspacePage({
               <p>
                 {[courseData?.course.teachers, courseData?.course.code].filter(Boolean).join(' · ')}
               </p>
-              <div className="wb-catalog-actions">
-                <button
-                  type="button"
-                  className="wb-btn wb-btn-ghost wb-btn-xs"
-                  onClick={() => onNavigate('#/automations')}
-                >
-                  <Timer size={12} aria-hidden="true" />
-                  <span>自动化</span>
-                </button>
-              </div>
             </>
           )}
         </div>
@@ -720,45 +723,36 @@ export function LessonWorkspacePage({
 
                       {platformChapters.length > 0 && (
                         <ol className="wb-tl-feed">
-                          {platformChapters.map((ch, idx) => {
-                            const isInspecting =
-                              inspector?.rangeLabel === `${formatClock(ch.start)}–${formatClock(ch.end)}`
-                            return (
-                              <li
-                                key={`${ch.start}-${idx}`}
-                                className={`wb-tl-card ${isInspecting ? 'is-active' : ''}`}
-                              >
-                                <div className="wb-tl-rail" aria-hidden="true">
-                                  <span className="wb-tl-dot" />
-                                  {idx < platformChapters.length - 1 && <span className="wb-tl-line" />}
+                          {platformChapters.map((ch, idx) => (
+                            <li
+                              key={`${ch.start}-${idx}`}
+                              className="wb-tl-card"
+                            >
+                              <div className="wb-tl-rail" aria-hidden="true">
+                                <span className="wb-tl-dot" />
+                                {idx < platformChapters.length - 1 && <span className="wb-tl-line" />}
+                              </div>
+                              <div className="wb-tl-body">
+                                <div className="wb-tl-top">
+                                  <time className="wb-tl-range">
+                                    {formatClock(ch.start)}–{formatClock(ch.end)}
+                                  </time>
+                                  {(activeVideoUrl || allSegments.length > 0) && (
+                                    <button
+                                      type="button"
+                                      className="wb-cite-pill"
+                                      onClick={() => jumpToChapterPosition(ch.start)}
+                                    >
+                                      {activeVideoUrl && <Play size={11} aria-hidden="true" />}
+                                      <span>{activeVideoUrl ? '从此处播放' : '定位原话'}</span>
+                                    </button>
+                                  )}
                                 </div>
-                                <div className="wb-tl-body">
-                                  <div className="wb-tl-top">
-                                    <time className="wb-tl-range">
-                                      {formatClock(ch.start)}–{formatClock(ch.end)}
-                                    </time>
-                                    {allSegments.length > 0 && (
-                                      <button
-                                        type="button"
-                                        className={`wb-cite-pill ${isInspecting ? 'is-active' : ''}`}
-                                        onClick={() =>
-                                          openSectionSource({
-                                            title: ch.title,
-                                            start: ch.start,
-                                            end: ch.end,
-                                          })
-                                        }
-                                      >
-                                        核对原话
-                                      </button>
-                                    )}
-                                  </div>
-                                  <h3>{ch.title}</h3>
-                                  <p>{ch.summary}</p>
-                                </div>
-                              </li>
-                            )
-                          })}
+                                <h3>{ch.title}</h3>
+                                <p>{ch.summary}</p>
+                              </div>
+                            </li>
+                          ))}
                         </ol>
                       )}
 

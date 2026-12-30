@@ -103,6 +103,8 @@ export interface JobItem {
   id: string
   kind: string
   target?: string
+  target_label?: string
+  course_id?: string
   status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted'
   message?: string
   progress?: number | null
@@ -1022,6 +1024,7 @@ export interface DailyPreferences {
   enabled: boolean
   categories: NotificationCategories
   quiet_hours: QuietHoursConfig
+  auto_sync_latest: boolean
   desktop_background_resident: boolean
   desktop_autostart: boolean
 }

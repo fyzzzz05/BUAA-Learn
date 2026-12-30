@@ -1,7 +1,6 @@
-//! One slide cache and retry policy for lesson PDFs, course packs and background fetches.
-use super::{file_service::safe, rows, token};
+//! One slide cache and retry policy for lesson PDFs and slide-enabled course packs.
+use super::{file_service::safe, token};
 use buaa_core::slide_image;
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs as disk,
@@ -15,19 +14,41 @@ pub(super) fn slide_path(root: &FilePath, o: &str, url: &str) -> PathBuf {
         .join(o)
         .join(format!("{:x}", Sha256::digest(url)))
 }
-pub(crate) fn cache_slides(root: &FilePath, o: &str, m: &Value) {
-    if !safe(o) || rows(&m["slides"]).is_empty() {
-        return;
+
+pub(super) fn slide_cache_stats(root: &FilePath, owner: &str) -> (u64, usize) {
+    if !safe(owner) {
+        return (0, 0);
     }
-    let urls: Vec<String> = rows(&m["slides"])
-        .iter()
-        .map(|slide| slide["url"].as_str().unwrap_or_default().to_owned())
-        .filter(|url| {
-            url.starts_with("https://resource.msa.buaa.edu.cn/")
-                && !slide_path(root, o, url).exists()
-        })
-        .collect();
-    cache_slides_with_progress(root, o, urls, |_, _| {});
+    let dir = root.join("slide-cache").join(owner);
+    let Ok(entries) = disk::read_dir(&dir) else {
+        return (0, 0);
+    };
+    let mut bytes = 0u64;
+    let mut files = 0usize;
+    for entry in entries.flatten() {
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                bytes = bytes.saturating_add(meta.len());
+                files += 1;
+            }
+        }
+    }
+    (bytes, files)
+}
+
+pub(super) fn clear_slide_cache(
+    root: &FilePath,
+    owner: &str,
+) -> Result<(u64, usize), std::io::Error> {
+    if !safe(owner) {
+        return Ok((0, 0));
+    }
+    let stats = slide_cache_stats(root, owner);
+    let dir = root.join("slide-cache").join(owner);
+    if dir.exists() {
+        disk::remove_dir_all(&dir)?;
+    }
+    Ok(stats)
 }
 
 pub(super) fn cache_slides_with_progress(
