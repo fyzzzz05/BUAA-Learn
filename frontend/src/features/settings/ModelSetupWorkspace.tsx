@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useState} from 'react'
+import {useEffect, useMemo, useRef, useState} from 'react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -142,8 +142,26 @@ export function ModelSetupWorkspace() {
   const [saving, setSaving] = useState(false)
   const [confirmDisconnect, setConfirmDisconnect] = useState(false)
   const [disconnecting, setDisconnecting] = useState(false)
+  const probeSeqRef = useRef(0)
+  const testSeqRef = useRef(0)
+  const mountedRef = useRef(true)
 
   const isConfigured = Boolean(state?.model.ready)
+  const inConnectionFlow = view === 'connect' || view === 'models'
+
+  function invalidateModelProbe() {
+    probeSeqRef.current += 1
+    setProbingModels(false)
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      probeSeqRef.current += 1
+      testSeqRef.current += 1
+    }
+  }, [])
 
   useEffect(() => {
     if (state?.model && !initialized) {
@@ -176,6 +194,11 @@ export function ModelSetupWorkspace() {
     [normalizedUrl, modelName, apiKey, reusingSavedKey],
   )
   const testIsCurrent = Boolean(testResult && testFingerprint === currentFingerprint)
+
+  useEffect(() => {
+    probeSeqRef.current += 1
+    setProbingModels(false)
+  }, [presetId, normalizedUrl, apiKey, inConnectionFlow])
 
   const filteredProviders = useMemo(() => {
     const q = providerQuery.trim().toLocaleLowerCase()
@@ -220,6 +243,7 @@ export function ModelSetupWorkspace() {
   )
 
   function selectProvider(nextId: ModelPresetId) {
+    invalidateModelProbe()
     const nextPreset = getModelPreset(nextId)
     setPresetId(nextId)
     setFetchedModels([])
@@ -245,6 +269,7 @@ export function ModelSetupWorkspace() {
   }
 
   function handleBaseUrlChange(nextUrl: string) {
+    invalidateModelProbe()
     setBaseUrl(nextUrl)
     setFetchedModels([])
     setFetchStatus(null)
@@ -265,6 +290,8 @@ export function ModelSetupWorkspace() {
       setFetchStatus({ok: false, status: 'missing_key', message: '请先填写 API Key'})
       return
     }
+    const requestSeq = ++probeSeqRef.current
+    const requestPreset = preset
     setProbingModels(true)
     setFetchStatus(null)
     try {
@@ -275,10 +302,11 @@ export function ModelSetupWorkspace() {
           api_key: apiKey.trim() || null,
         }),
       })
+      if (!mountedRef.current || probeSeqRef.current !== requestSeq) return
       if (res.ok && res.models.length > 0) {
         setFetchedModels(res.models)
         setFetchStatus({ok: true, status: res.status, message: res.message})
-        const ordered = resolveDisplayedModels(res.models, preset.recommendedModels)
+        const ordered = resolveDisplayedModels(res.models, requestPreset.recommendedModels)
         const current = modelName.trim()
         if (!current || !ordered.includes(current)) {
           setModelName(ordered[0] ?? res.models[0]!)
@@ -294,6 +322,7 @@ export function ModelSetupWorkspace() {
         setFetchStatus({ok: false, status: res.status, message: res.message})
       }
     } catch (err) {
+      if (!mountedRef.current || probeSeqRef.current !== requestSeq) return
       setFetchedModels([])
       setFetchStatus({
         ok: false,
@@ -301,7 +330,9 @@ export function ModelSetupWorkspace() {
         message: err instanceof Error ? err.message : '无法获取模型列表',
       })
     } finally {
-      setProbingModels(false)
+      if (mountedRef.current && probeSeqRef.current === requestSeq) {
+        setProbingModels(false)
+      }
     }
   }
 
@@ -315,6 +346,7 @@ export function ModelSetupWorkspace() {
       ? buildModelFingerprint(targetUrl, targetModel, targetKey || '', true)
       : currentFingerprint
 
+    const requestSeq = ++testSeqRef.current
     setTesting(true)
     try {
       const res = await api<ModelTestResponse>('/model/test', {
@@ -325,9 +357,11 @@ export function ModelSetupWorkspace() {
           api_key: targetKey,
         }),
       })
+      if (!mountedRef.current || testSeqRef.current !== requestSeq) return
       setTestResult(res)
       setTestFingerprint(fp)
     } catch (err) {
+      if (!mountedRef.current || testSeqRef.current !== requestSeq) return
       setTestResult({
         ok: false,
         status: 'unreachable',
@@ -337,7 +371,9 @@ export function ModelSetupWorkspace() {
       })
       setTestFingerprint(fp)
     } finally {
-      setTesting(false)
+      if (mountedRef.current && testSeqRef.current === requestSeq) {
+        setTesting(false)
+      }
     }
   }
 
@@ -386,6 +422,7 @@ export function ModelSetupWorkspace() {
   }
 
   async function disconnectModel() {
+    invalidateModelProbe()
     setDisconnecting(true)
     try {
       await api('/model', {method: 'DELETE'})
@@ -412,6 +449,7 @@ export function ModelSetupWorkspace() {
   }
 
   function resetToSavedAndGo(target: SetupView) {
+    invalidateModelProbe()
     if (state?.model) {
       const initial = detectInitialPreset(state.model)
       const p = getModelPreset(initial.presetId)
@@ -753,7 +791,9 @@ export function ModelSetupWorkspace() {
                     type={showKey ? 'text' : 'password'}
                     value={apiKey}
                     onChange={e => {
+                      invalidateModelProbe()
                       setApiKey(e.target.value)
+                      setFetchedModels([])
                       setFetchStatus(null)
                     }}
                     placeholder={
@@ -812,8 +852,10 @@ export function ModelSetupWorkspace() {
                         type="button"
                         className="wb-setting-ghost-btn"
                         onClick={() => {
+                          invalidateModelProbe()
                           setBaseUrl(preset.baseUrl)
                           setEditingBaseUrl(false)
+                          setFetchedModels([])
                           setFetchStatus(null)
                         }}
                       >
