@@ -7,6 +7,8 @@ const source = readFileSync(new URL('./updateCheck.ts', import.meta.url), 'utf8'
 const {code} = transformSync(source, {loader: 'ts', format: 'esm', target: 'es2022'})
 const {
   UPDATE_CHECK_INTERVAL_MS,
+  extractReleaseHighlights,
+  isUpdateDismissed,
   readCachedUpdate,
   shouldRunSilentUpdateCheck,
 } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
@@ -60,4 +62,38 @@ test('corrupted cache and empty current version fail safely', () => {
   assert.equal(shouldRunSilentUpdateCheck({checkedAt: 'bad'}, '0.4.0', 1_000_000), true)
   assert.equal(readCachedUpdate(null, ''), null)
   assert.equal(shouldRunSilentUpdateCheck(null, '', 1_000_000), false)
+})
+
+test('extractReleaseHighlights parses markdown bullets and skips boilerplate', () => {
+  const notes = [
+    '## v0.5.0',
+    '### 新增',
+    '- **外部 AI 接入**：新增 `buaa-learn-cli` 与 MCP 服务配置向导',
+    '- 轻量自动同步近 14 天课堂数据，[查看说明](https://example.com)',
+    '### 修复',
+    '* 区分未开通录播与接口异常状态',
+    '- SHA256SUMS.txt 校验说明',
+    '```bash',
+    'shasum -a 256 BUAA-Learn.dmg',
+    '```',
+    '- 第 4 条核心改进',
+    '- 第 5 条超出上限',
+    'Full Changelog: https://github.com/fyzzzz05/BUAA-Learn/compare/v0.4.4...v0.5.0',
+  ].join('\n')
+
+  assert.deepEqual(extractReleaseHighlights(notes, 4), [
+    '外部 AI 接入：新增 buaa-learn-cli 与 MCP 服务配置向导',
+    '轻量自动同步近 14 天课堂数据，查看说明',
+    '区分未开通录播与接口异常状态',
+    '第 4 条核心改进',
+  ])
+  assert.deepEqual(extractReleaseHighlights('修复了若干稳定性问题。', 4), ['修复了若干稳定性问题。'])
+  assert.deepEqual(extractReleaseHighlights('', 4), [])
+})
+
+test('isUpdateDismissed only matches the exact dismissed version', () => {
+  assert.equal(isUpdateDismissed('0.5.0', '0.5.0'), true)
+  assert.equal(isUpdateDismissed('0.5.0', '0.5.1'), false)
+  assert.equal(isUpdateDismissed(null, '0.5.0'), false)
+  assert.equal(isUpdateDismissed('0.5.0', null), false)
 })
