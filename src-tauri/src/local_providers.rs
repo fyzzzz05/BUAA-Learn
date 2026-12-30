@@ -143,7 +143,7 @@ fn codex_models() -> Reply {
         rpc(
             1,
             "initialize",
-            json!({"clientInfo":{"name":"buaa_learn","version":"0.4.4"}}),
+            json!({"clientInfo":{"name":"buaa_learn","version":env!("CARGO_PKG_VERSION")}}),
         )?;
         let account = rpc(2, "account/read", json!({"refreshToken":false}))?;
         if account["account"].is_null() {
@@ -335,6 +335,10 @@ fn translate(body: &Value, answer: &str) -> Reply {
         .trim();
     let v: Value = serde_json::from_str(raw).map_err(|_| invalid)?;
     let mut calls = vec![];
+    if body.get("tools").is_none() && !rows(&v["calls"]).is_empty() {
+        // Preserve the retrieved cards even if the CLI requests more tools on its final turn.
+        return Ok(json!({"choices":[{"message":{"role":"assistant","content":v.to_string()}}]}));
+    }
     for c in rows(&v["calls"]) {
         if !c["arguments"].is_object()
             || !rows(&body["tools"])
@@ -365,7 +369,7 @@ mod tests {
     fn translate_tools_and_answer() {
         let b = json!({"tools":[{"function":{"name":"search"}}]});
         let c = r#"{"calls":[{"name":"search","arguments":{"text":"重点"}}]}"#;
-        assert!(translate(&json!({}), c).is_err());
+        assert!(translate(&json!({"tools":[]}), c).is_err());
         assert_eq!(
             translate(&b, c).unwrap()["choices"][0]["message"]["tool_calls"][0]["function"]
                 ["arguments"],
@@ -397,5 +401,31 @@ mod tests {
         let second = ask(next, &stop).unwrap();
         let text = second["choices"][0]["message"]["content"].as_str().unwrap();
         assert!(text.contains("三角函数") && text.contains("E1"), "{text}");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_course_map() {
+        let ids = codex_models().unwrap();
+        let stop = AtomicBool::new(false);
+        let client = LocalClient {
+            provider: "codex",
+            stop: &stop,
+        };
+        let lessons: Vec<_> = (1..=16)
+            .map(|n| json!({"id":n.to_string(),"title":format!("第{n}讲")}))
+            .collect();
+        let input = json!({"model":ids[0],"prompt":{"scope":{"id":"course:demo","lessons":lessons},"question":"请按上课顺序整理知识地图与核心主线，每讲用简洁要点概括。"}});
+        let result=buaa_core::assistant::run(&client,&input,&stop,|name,_|{
+            assert_eq!(name,"get_course_digest");
+            Ok((1..=16).map(|n|json!({"lesson_id":n.to_string(),"title":format!("第{n}讲"),"text":format!("用正方形拼图演示 {n} 的平方等于 {}",n*n)})).collect())
+        },|_|{}).unwrap();
+        assert_eq!(result["progress"]["model_requests"], 1);
+        assert!(!rows(&result["answer"]["sections"]).is_empty());
+        let card = rows(&result["ui_blocks"])
+            .iter()
+            .find(|b| b["type"] == "course_map")
+            .unwrap();
+        assert_eq!(rows(&card["items"]).len(), 16);
     }
 }

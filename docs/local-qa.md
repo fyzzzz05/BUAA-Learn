@@ -16,4 +16,4 @@ Codex 通过云端推理。问题、所选课程上下文、历史消息、检�
 
 检测思路参考 [Orca 的 installed-agent-detection](https://github.com/stablyai/orca/blob/main/src/main/preflight/installed-agent-detection.ts)。在 src-tauri/src/local_providers.rs 的 CATALOG 注册固定命令，在 probe 返回真实可用的模型 ID，再在 LocalClient 中实现消息和工具调用转换。只检测到可执行文件时不开放问答。不要接受前端提交的任意命令或脚本。
 
-在 src-tauri 下运行 cargo test --lib。三个忽略的集成测试需要本机 Codex。live_discovery_and_selection 在临时数据库验证来源切换，live_codex 和 live_codex_fixture_qa 会用虚构资料发送真实请求并消耗额度。单独运行示例为 cargo test --lib live_codex_fixture_qa -- --ignored。
+在 src-tauri 下运行 cargo test --lib。四个忽略的集成测试需要本机 Codex。live_discovery_and_selection 在临时数据库验证来源切换，live_codex、live_course_map 和 live_codex_fixture_qa 会用虚构资料发送真实请求并消耗额度。单独运行示例为 cargo test --lib live_codex_fixture_qa -- --ignored。
