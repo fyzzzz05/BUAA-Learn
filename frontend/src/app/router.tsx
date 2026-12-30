@@ -48,7 +48,14 @@ export function parseHash(hash: string): ParsedRoute {
   if (head === 'pack') return {page: 'pack', courseId: segments[1] || undefined}
   if (head === 'tasks') return {page: 'tasks'}
   if (head === 'automations') return {page: 'automations'}
-  if (head === 'settings') return {page: 'settings'}
+  if (head === 'settings') {
+    const rawTab = segments[1] || params.get('tab') || undefined
+    const validTabs = new Set(['model', 'general', 'ai-connect', 'about'])
+    return {
+      page: 'settings',
+      subTab: rawTab && validTabs.has(rawTab) ? rawTab : undefined,
+    }
+  }
   if (head === 'jobs') return {page: 'jobs', subTab: segments[1] === 'assistant' ? 'assistant' : 'tasks'}
 
   if (head === 'course' && segments[1]) {
@@ -98,6 +105,10 @@ export function packHref(courseId?: string): string {
 export function searchHref(query?: string): string {
   const q = (query || '').trim()
   return q ? `#/search?q=${encodeURIComponent(q)}` : '#/search'
+}
+
+export function settingsHref(tab?: 'model' | 'general' | 'ai-connect' | 'about'): string {
+  return tab ? `#/settings?tab=${encodeURIComponent(tab)}` : '#/settings'
 }
 
 export function assistantHref(scope?: string, lessonId?: string, range?: {start: number; end: number} | null): string {

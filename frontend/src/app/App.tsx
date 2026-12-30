@@ -157,7 +157,7 @@ function RoutedApp() {
         ) : route.page === 'jobs' ? (
           <JobsPage initialTab={route.subTab} onNavigate={navigate} />
         ) : (
-          <SettingsPage />
+          <SettingsPage initialTab={route.subTab} />
         )}
       </AppErrorBoundary>
     </AppShell>

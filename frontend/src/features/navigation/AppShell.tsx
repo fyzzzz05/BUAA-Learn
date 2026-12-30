@@ -13,6 +13,7 @@ import {
   MessageCircle,
   NotebookPen,
   Package,
+  Plug,
   Search,
   Settings2,
   Sun,
@@ -36,7 +37,7 @@ import {
 import {TooltipProvider} from '@/shared/ui/tooltip'
 import {api} from '@/app/api'
 import {useApp} from '@/app/store'
-import {courseHref, searchHref, type ParsedRoute} from '@/app/router'
+import {courseHref, searchHref, settingsHref, type ParsedRoute} from '@/app/router'
 import type {SearchHit, SearchResponse} from '@/app/types'
 import {formatClock} from '@/shared/lib/format'
 import {LoginModal} from '@/features/auth/LoginModal'
@@ -75,7 +76,7 @@ function CommandPalette({
   onClose: () => void
   onNavigate: (href: string) => void
 }) {
-  const {state} = useApp()
+  const {state, appInfo} = useApp()
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState(0)
   const [liveHits, setLiveHits] = useState<SearchHit[]>([])
@@ -106,14 +107,28 @@ function CommandPalette({
 
   const items = useMemo(() => {
     const trimmed = query.trim()
-    const pages = [...MAIN_NAV, ...BOTTOM_NAV].map(p => ({
-      id: `page:${p.id}`,
-      group: '页面',
-      label: p.label,
-      meta: '',
-      href: p.href,
-      icon: p.icon,
-    }))
+    const pages = [
+      ...[...MAIN_NAV, ...BOTTOM_NAV].map(p => ({
+        id: `page:${p.id}`,
+        group: '页面',
+        label: p.label,
+        meta: '',
+        href: p.href,
+        icon: p.icon,
+      })),
+      ...(appInfo?.can_open_data_dir
+        ? [
+            {
+              id: 'page:ai-connect',
+              group: '页面',
+              label: '外部 AI 接入（CLI & MCP）',
+              meta: 'Claude Code · Codex · Cursor · Claude Desktop',
+              href: settingsHref('ai-connect'),
+              icon: Plug,
+            },
+          ]
+        : []),
+    ]
     const courses = (state?.courses ?? []).map(c => ({
       id: `course:${c.id}`,
       group: '本学期课程',
@@ -153,7 +168,7 @@ function CommandPalette({
         item.meta.toLocaleLowerCase().includes(q),
     )
     return [searchAction, ...hitItems, ...matchedNav]
-  }, [state?.courses, query, liveHits])
+  }, [state?.courses, appInfo?.can_open_data_dir, query, liveHits])
 
   useEffect(() => {
     if (open) {
