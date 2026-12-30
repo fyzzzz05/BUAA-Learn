@@ -12,11 +12,25 @@ export interface PlatformBriefContent {
 export type BriefViewState =
   | 'brief'
   | 'loading'
+  | 'no_materials'
   | 'error'
   | 'no_summary'
   | 'no_recording'
   | 'login_required'
   | 'unfetched'
+
+export function isNoMaterialsMessage(message: string): boolean {
+  const trimmed = message.trim()
+  return (
+    trimmed === '本节暂无课堂材料' ||
+    trimmed === '暂无课堂材料' ||
+    trimmed === '课堂材料尚不可用'
+  )
+}
+
+export function isNoRecordingCourseMessage(message: string): boolean {
+  return message.includes('未开通课堂录播')
+}
 
 export interface TrackedMaterialJobUpdate {
   trackedJobs: Record<string, string>
@@ -44,7 +58,7 @@ export function reconcileTrackedMaterialJobs(
     }
     delete nextTracked[lessonId]
     if (job.status === 'failed' || job.status === 'interrupted') {
-      nextErrors[lessonId] = job.message || '课堂材料尚不可用'
+      nextErrors[lessonId] = job.message || '获取课堂材料失败'
     } else if (job.status === 'completed') {
       delete nextErrors[lessonId]
     }
@@ -87,7 +101,9 @@ export function resolveBriefViewState(input: {
 }): BriefViewState {
   if (input.hasBrief) return 'brief'
   if (input.busyLesson && !input.hasMaterials) return 'loading'
-  if (input.materialError && !input.hasMaterials) return 'error'
+  if (input.materialError && !input.hasMaterials) {
+    return isNoMaterialsMessage(input.materialError) ? 'no_materials' : 'error'
+  }
   if (input.hasMaterials) return 'no_summary'
   if (!input.hasRecording) return 'no_recording'
   if (!input.loggedIn) return 'login_required'
