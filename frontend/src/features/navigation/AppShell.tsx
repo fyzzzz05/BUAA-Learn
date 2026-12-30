@@ -6,6 +6,7 @@ import {
   CircleUserRound,
   Clock3,
   CornerDownLeft,
+  Download,
   FolderOpen,
   Library,
   LogIn,
@@ -17,6 +18,7 @@ import {
   Search,
   Settings2,
   Sun,
+  X,
 } from 'lucide-react'
 import {
   Sidebar,
@@ -40,6 +42,11 @@ import {courseHref, searchHref, settingsHref, type ParsedRoute} from '@/app/rout
 import type {SearchHit, SearchResponse} from '@/app/types'
 import {formatClock} from '@/shared/lib/format'
 import {LoginModal} from '@/features/auth/LoginModal'
+import {
+  UPDATE_DISMISSED_STORAGE_KEY,
+  extractReleaseHighlights,
+  isUpdateDismissed,
+} from '@/features/settings/updateCheck'
 import {ToastViewport} from '@/shared/ui/workbench'
 
 const MAIN_NAV = [
@@ -310,6 +317,44 @@ function ShellInner({
   } = useApp()
   const {state: sidebarState, isMobile, setOpenMobile} = useSidebar()
   const hasAppUpdate = Boolean(appUpdate?.update_available && appUpdate.latest_version)
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(UPDATE_DISMISSED_STORAGE_KEY)
+    } catch {
+      return null
+    }
+  })
+  const [sessionHiddenUpdateVersion, setSessionHiddenUpdateVersion] = useState<string | null>(null)
+
+  const updateHighlights = useMemo(
+    () => extractReleaseHighlights(appUpdate?.notes, 4),
+    [appUpdate?.notes],
+  )
+  const showUpdateCard = Boolean(
+    hasAppUpdate &&
+      appUpdate?.latest_version &&
+      !(route.page === 'settings' && route.subTab === 'about') &&
+      !isUpdateDismissed(dismissedUpdateVersion, appUpdate.latest_version) &&
+      !isUpdateDismissed(sessionHiddenUpdateVersion, appUpdate.latest_version),
+  )
+
+  function dismissUpdateCard() {
+    const version = appUpdate?.latest_version
+    if (!version) return
+    setDismissedUpdateVersion(version)
+    try {
+      localStorage.setItem(UPDATE_DISMISSED_STORAGE_KEY, version)
+    } catch {
+      // Ignore storage write errors in restricted environments.
+    }
+  }
+
+  function openUpdateFromCard() {
+    const version = appUpdate?.latest_version
+    if (version) setSessionHiddenUpdateVersion(version)
+    setOpenMobile(false)
+    onNavigate(settingsHref('about'))
+  }
 
   useEffect(() => {
     setCommandOpen(false)
@@ -595,6 +640,63 @@ function ShellInner({
           })}
         </nav>
       </div>
+
+      <AnimatePresence>
+        {showUpdateCard && appUpdate?.latest_version && (
+          <motion.aside
+            key={appUpdate.latest_version}
+            className="wb-update-card"
+            role="region"
+            aria-label={`发现新版本 v${appUpdate.latest_version}`}
+            initial={{opacity: 0, y: 12, scale: 0.98}}
+            animate={{opacity: 1, y: 0, scale: 1}}
+            exit={{opacity: 0, y: 8, scale: 0.98}}
+            transition={{duration: 0.18, ease: [0.22, 1, 0.36, 1]}}
+          >
+            <div className="wb-update-card-head">
+              <div className="wb-update-card-title">
+                <span className="wb-update-dot" aria-hidden="true" />
+                <span>发现新版本</span>
+                <span className="wb-update-card-ver wb-mono-num">v{appUpdate.latest_version}</span>
+              </div>
+              <button
+                type="button"
+                className="wb-update-card-close"
+                aria-label="关闭更新提示"
+                onClick={dismissUpdateCard}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+
+            {updateHighlights.length > 0 && (
+              <ul className="wb-update-card-list">
+                {updateHighlights.map((item, index) => (
+                  <li key={`${index}-${item}`}>{item}</li>
+                ))}
+              </ul>
+            )}
+
+            <div className="wb-update-card-actions">
+              <button
+                type="button"
+                className="wb-btn wb-btn-primary wb-btn-sm"
+                onClick={openUpdateFromCard}
+              >
+                <Download size={13} aria-hidden="true" />
+                <span>立即更新</span>
+              </button>
+              <button
+                type="button"
+                className="wb-setting-ghost-btn"
+                onClick={dismissUpdateCard}
+              >
+                稍后
+              </button>
+            </div>
+          </motion.aside>
+        )}
+      </AnimatePresence>
 
       <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} onNavigate={onNavigate} />
       <LoginModal open={loginOpen} onClose={() => setLoginOpen(false)} />
