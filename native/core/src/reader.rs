@@ -1018,6 +1018,20 @@ impl Reader {
             .collect();
         tasks.retain(|t| filter.include_done || t["done"] != true);
         let states = self.record(Kind::Meta, "clue_states")?;
+        let refinements = self.record(Kind::Meta, "clue_refinements")?;
+        let model_settings =
+            if let Some(m) = self.store.get(&self.owner, Kind::Meta, "assistant_model")? {
+                m
+            } else if self.store.get_setting("model_owner")?.is_string() {
+                Value::Null
+            } else {
+                self.store.get_setting("model")?
+            };
+        let model = model_settings["model"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
         let courses = self.store.list(&self.owner, Kind::Course)?;
         let today = daily::local(now).date_naive();
         let mut clues = Vec::new();
@@ -1030,7 +1044,11 @@ impl Reader {
         {
             let cid = s(&l["course_id"]);
             let lid = s(&l["id"]);
-            let m = self.record(Kind::Material, lid)?;
+            let raw = self.store.raw_record(&self.owner, Kind::Material, lid)?;
+            let m = raw
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .unwrap_or(Value::Null);
             if m.is_null() {
                 if !is_future_lesson(l, today) {
                     unfetched_lessons_count += 1;
@@ -1043,13 +1061,27 @@ impl Reader {
                     continue;
                 }
             }
+            let segs = segments(&m);
+            if segs.is_empty() {
+                continue;
+            }
             let name = courses
                 .iter()
                 .find(|c| c["id"] == cid)
                 .map_or(&l["course_name"], |c| &c["name"]);
-            for clue in clues::extract(cid, lid, &segments(&m)) {
-                let state = &states[&clue.id];
-                if confirmed.contains(&clue.id)
+            let raw_clues = clues::extract(cid, lid, &segs);
+            let digest = material_clue_digest(cid, raw.as_deref().unwrap_or("null"));
+            let items: Vec<Value> = if let Some(hit) =
+                cached_refined_clues(&refinements[lid], &digest, &model, &raw_clues)
+            {
+                hit
+            } else {
+                raw_clues.into_iter().map(|c| json!(c)).collect()
+            };
+            for mut item in items {
+                let clue_id = s(&item["id"]).to_owned();
+                let state = &states[&clue_id];
+                if confirmed.contains(&clue_id)
                     || matches!(
                         state["status"].as_str().or(state.as_str()),
                         Some("ignored" | "confirmed")
@@ -1057,7 +1089,6 @@ impl Reader {
                 {
                     continue;
                 }
-                let mut item = json!(clue);
                 if let Some(k) = kind_filter {
                     if !s(&item["kind"]).eq_ignore_ascii_case(k) {
                         continue;
@@ -1201,6 +1232,40 @@ fn safe(part: &str) -> bool {
         && part
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+}
+
+fn material_clue_digest(cid: &str, raw: &str) -> String {
+    let digest = Sha256::new()
+        .chain_update(cid)
+        .chain_update([0])
+        .chain_update(raw)
+        .finalize();
+    format!("{digest:x}")
+}
+
+fn cached_refined_clues(
+    entry: &Value,
+    digest: &str,
+    model: &str,
+    raw_clues: &[clues::Clue],
+) -> Option<Vec<Value>> {
+    if entry["digest"] != digest
+        || entry["prompt_version"] != clues::REFINE_PROMPT_VERSION
+        || (!model.is_empty() && entry["model"] != model)
+    {
+        return None;
+    }
+    let direct = entry["mode"] == "direct";
+    let items = entry["clues"].as_array()?;
+    items
+        .iter()
+        .all(|g| {
+            g["id"].as_str().is_some()
+                && g["refined"] == true
+                && clues::RULES.iter().any(|r| g["kind"] == r.0)
+                && (direct || raw_clues.iter().any(|c| g["id"] == c.id))
+        })
+        .then(|| items.clone())
 }
 
 fn segments(material: &Value) -> Vec<Segment> {
@@ -1580,6 +1645,87 @@ mod tests {
             .unwrap();
         assert_eq!(today["pending_clues"], json!(d.clues));
         assert_eq!(today["upcoming_tasks"], json!(d.tasks));
+    }
+
+    #[test]
+    fn deadlines_respect_validated_clue_refinements_and_direct_scan() {
+        let mut r = fixture();
+        let hw_material = json!({"segments":[{"text":"请大家提交实验报告","start":1}]});
+        let plain_material =
+            json!({"segments":[{"text":"这节课我们讲线性代数矩阵分解","start":1}]});
+        for (id, mat) in [
+            ("rejected", hw_material.clone()),
+            ("direct", plain_material),
+            ("stale", hw_material),
+        ] {
+            put(&mut r, Kind::Lesson, id, json!({"course_id":"c","id":id}));
+            put(&mut r, Kind::Material, id, mat);
+        }
+        put(
+            &mut r,
+            Kind::Meta,
+            "assistant_model",
+            json!({"model":"test-model"}),
+        );
+        let rejected_digest = material_clue_digest(
+            "c",
+            &r.store
+                .raw_record(&r.owner, Kind::Material, "rejected")
+                .unwrap()
+                .unwrap(),
+        );
+        let direct_digest = material_clue_digest(
+            "c",
+            &r.store
+                .raw_record(&r.owner, Kind::Material, "direct")
+                .unwrap()
+                .unwrap(),
+        );
+        put(
+            &mut r,
+            Kind::Meta,
+            "clue_refinements",
+            json!({
+                "rejected": {
+                    "digest": rejected_digest,
+                    "prompt_version": clues::REFINE_PROMPT_VERSION,
+                    "model": "test-model",
+                    "clues": []
+                },
+                "direct": {
+                    "digest": direct_digest,
+                    "prompt_version": clues::REFINE_PROMPT_VERSION,
+                    "model": "test-model",
+                    "mode": "direct",
+                    "clues": [{
+                        "id": "direct-1",
+                        "kind": "homework",
+                        "text": "周五前提交矩阵分解大作业",
+                        "start": 1.0,
+                        "refined": true
+                    }]
+                },
+                "stale": {
+                    "digest": "outdated-digest",
+                    "prompt_version": clues::REFINE_PROMPT_VERSION,
+                    "model": "test-model",
+                    "clues": []
+                }
+            }),
+        );
+
+        let d = r.deadlines(Some("c"), false).unwrap();
+        let lesson_ids: Vec<&str> = d
+            .clues
+            .iter()
+            .filter_map(|c| c["lesson_id"].as_str())
+            .collect();
+        assert!(!lesson_ids.contains(&"rejected"));
+        assert!(lesson_ids.contains(&"direct"));
+        assert!(lesson_ids.contains(&"stale"));
+        let direct_clue = d.clues.iter().find(|c| c["lesson_id"] == "direct").unwrap();
+        assert_eq!(direct_clue["id"], "direct-1");
+        assert_eq!(direct_clue["text"], "周五前提交矩阵分解大作业");
     }
 
     struct Temp(PathBuf);
