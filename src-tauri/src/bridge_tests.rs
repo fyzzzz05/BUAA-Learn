@@ -3521,3 +3521,40 @@ async fn course_sync_accepts_v2_catalogue_without_top_level_code() {
     assert_eq!(lessons[0]["title"], "现代仪器分析第一讲");
     assert_eq!(lessons[0]["has_recording"], true);
 }
+
+#[tokio::test]
+async fn delete_model_clears_active_account_config_and_saved_key() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let saved = s
+        .write_json(
+            Method::PUT,
+            "/api/model",
+            json!({
+                "base_url": "https://api.deepseek.com/v1",
+                "model": "deepseek-flash",
+                "api_key": "sk-clear-me",
+                "assistant_models": ["deepseek-v4-pro"]
+            }),
+            200,
+        )
+        .await;
+    assert_eq!(saved["ready"], true);
+    assert_eq!(saved["has_key"], true);
+
+    let cleared = s
+        .write_json(Method::DELETE, "/api/model", json!({}), 200)
+        .await;
+    assert_eq!(cleared["ready"], false);
+    assert_eq!(cleared["has_key"], false);
+    assert_eq!(cleared["model"], "");
+    assert_eq!(cleared["assistant_models"], json!([]));
+
+    let state = s.get("/api/state").await;
+    assert_eq!(state["model"]["ready"], false);
+    assert_eq!(state["model"]["has_key"], false);
+    let key_file = s.dir.path().join("sessions/model-api-key.json");
+    assert!(!std::fs::read_to_string(&key_file)
+        .unwrap()
+        .contains("sk-clear-me"));
+}

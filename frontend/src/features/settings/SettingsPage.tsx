@@ -1,11 +1,29 @@
-import {useCallback, useEffect, useRef, useState} from 'react'
-import {AlertTriangle, Bell, Bug, Check, Copy, Download, ExternalLink, FolderOpen, RefreshCw} from 'lucide-react'
+import {useCallback, useEffect, useMemo, useRef, useState, type ReactNode} from 'react'
+import {
+  Bug,
+  Check,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  RefreshCw,
+} from 'lucide-react'
 import {api} from '@/app/api'
+import {settingsHref} from '@/app/router'
 import {useApp} from '@/app/store'
 import type {AppInfo, AppUpdateDownloadState, DailyPreferences, NotificationCategories} from '@/app/types'
+import {cn} from '@/shared/lib/utils'
 import {Switch} from '@/shared/ui/switch'
-import {PageHeader, SkeletonBlock, StatusBadge} from '@/shared/ui/workbench'
-import {buildCliStatusCommand, buildMcpClientConfig} from './mcpConfig'
+import {SkeletonBlock} from '@/shared/ui/workbench'
+import {ModelSetupWorkspace} from './ModelSetupWorkspace'
+import {
+  buildAiSetupPrompt,
+  buildCliStatusCommand,
+  buildMcpClientConfig,
+} from './mcpConfig'
+
+type SettingsTabId = 'model' | 'general' | 'ai-connect' | 'about'
 
 const DEFAULT_PREFS: DailyPreferences = {
   enabled: true,
@@ -33,6 +51,10 @@ const NOTIF_CATEGORY_LABELS: [keyof NotificationCategories, string][] = [
   ['login_expired', '登录状态失效'],
 ]
 
+function isSettingsTabId(value?: string): value is SettingsTabId {
+  return value === 'model' || value === 'general' || value === 'ai-connect' || value === 'about'
+}
+
 function updateSummary(notes: string) {
   const lines = notes.split(/\r?\n/).filter(line => /^[-*] /.test(line))
   if (!lines.length) return notes.trim()
@@ -45,7 +67,97 @@ function formatBytes(bytes?: number | null) {
   return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
 }
 
-function CopyButton({label, text}: {label: string; text: string}) {
+function SettingGroup({
+  id,
+  title,
+  meta,
+  footnote,
+  children,
+}: {
+  id?: string
+  title: string
+  meta?: ReactNode
+  footnote?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <section className="wb-setting-group" aria-labelledby={id}>
+      <div className="wb-setting-group-head">
+        <h2 id={id} className="wb-setting-group-title">
+          {title}
+        </h2>
+        {meta && <div className="wb-setting-group-meta">{meta}</div>}
+      </div>
+      <div className="wb-setting-list">{children}</div>
+      {footnote && <p className="wb-setting-footnote">{footnote}</p>}
+    </section>
+  )
+}
+
+function SettingRow({
+  label,
+  htmlFor,
+  hint,
+  control,
+  subrow = false,
+  stacked = false,
+  children,
+}: {
+  label: ReactNode
+  htmlFor?: string
+  hint?: ReactNode
+  control?: ReactNode
+  subrow?: boolean
+  stacked?: boolean
+  children?: ReactNode
+}) {
+  const titleNode = htmlFor ? (
+    <label htmlFor={htmlFor} className="wb-setting-label-title">
+      {label}
+    </label>
+  ) : (
+    <span className="wb-setting-label-title">{label}</span>
+  )
+
+  if (stacked) {
+    return (
+      <div className={cn('wb-setting-row is-stacked', subrow && 'is-subrow')}>
+        <div className="wb-setting-row-top">
+          <div className="wb-setting-label">
+            {titleNode}
+            {hint && <span className="wb-setting-label-hint">{hint}</span>}
+          </div>
+          {control && <div className="wb-setting-control">{control}</div>}
+        </div>
+        {children}
+      </div>
+    )
+  }
+
+  return (
+    <div className={cn('wb-setting-row', subrow && 'is-subrow')}>
+      <div className="wb-setting-label">
+        {titleNode}
+        {hint && <span className="wb-setting-label-hint">{hint}</span>}
+      </div>
+      {control && <div className="wb-setting-control">{control}</div>}
+    </div>
+  )
+}
+
+function CopyButton({
+  label,
+  text,
+  compact = false,
+  iconOnly = false,
+  primary = false,
+}: {
+  label: string
+  text: string
+  compact?: boolean
+  iconOnly?: boolean
+  primary?: boolean
+}) {
   const {notify} = useApp()
   const [copied, setCopied] = useState(false)
   const timer = useRef<number | undefined>(undefined)
@@ -57,27 +169,47 @@ function CopyButton({label, text}: {label: string; text: string}) {
       window.clearTimeout(timer.current)
       setCopied(true)
       timer.current = window.setTimeout(() => setCopied(false), 2000)
-      notify(`已复制 ${label}`, 'success')
+      notify(`已复制${label}`, 'success')
     } catch {
       notify('复制失败，请检查剪贴板权限', 'danger')
     }
   }
 
+  if (iconOnly) {
+    return (
+      <button
+        type="button"
+        className="wb-setting-ghost-btn"
+        aria-label={`复制${label}`}
+        onClick={() => void copy()}
+      >
+        {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+        <span>{copied ? '已复制' : '复制'}</span>
+      </button>
+    )
+  }
+
   return (
-    <button type="button" className="wb-btn wb-btn-secondary" onClick={copy}>
-      {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-      {copied ? '已复制' : '复制'} {label}
+    <button
+      type="button"
+      className={cn(
+        'wb-btn',
+        primary ? 'wb-btn-primary' : 'wb-btn-secondary',
+        compact && 'wb-btn-sm',
+      )}
+      onClick={() => void copy()}
+    >
+      {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+      <span>{copied ? '已复制' : `复制${label}`}</span>
     </button>
   )
 }
 
-function TauriPanel({info}: {info: AppInfo}) {
+function UpdateSection({info}: {info: AppInfo}) {
   const {appUpdate, checkAppUpdate, notify} = useApp()
   const [checking, setChecking] = useState(false)
   const [checkedManually, setCheckedManually] = useState(false)
   const [checkError, setCheckError] = useState('')
-  const [opening, setOpening] = useState(false)
-  const [openError, setOpenError] = useState('')
   const [downloadState, setDownloadState] = useState<AppUpdateDownloadState | null>(
     appUpdate?.download_state ?? null,
   )
@@ -103,7 +235,8 @@ function TauriPanel({info}: {info: AppInfo}) {
     }
   }, [appUpdate?.update_available, appUpdate?.latest_version])
 
-  const downloading = downloadState?.status === 'downloading' || downloadState?.status === 'verifying'
+  const downloading =
+    downloadState?.status === 'downloading' || downloadState?.status === 'verifying'
 
   useEffect(() => {
     if (!downloading) return
@@ -157,7 +290,9 @@ function TauriPanel({info}: {info: AppInfo}) {
     setInstalling(true)
     setCheckError('')
     try {
-      const res = await api<{ok: boolean; install_mode: string}>('/app/update/install', {method: 'POST'})
+      const res = await api<{ok: boolean; install_mode: string}>('/app/update/install', {
+        method: 'POST',
+      })
       if (res.install_mode === 'dmg') {
         setInstallHint('已打开安装包，将 BUAA Learn 拖入「应用程序」覆盖即可，本地数据与登录态会自动保留。')
       } else {
@@ -171,20 +306,10 @@ function TauriPanel({info}: {info: AppInfo}) {
     }
   }
 
-  async function openData() {
-    setOpening(true)
-    setOpenError('')
-    try {
-      const result = await api<{ok: boolean; message?: string}>('/app/open-data-dir', {method: 'POST'})
-      if (!result.ok) setOpenError(result.message || '无法打开数据目录。')
-    } catch (error) {
-      setOpenError(error instanceof Error ? error.message : '无法打开数据目录。')
-    } finally {
-      setOpening(false)
-    }
-  }
-
-  const installMode = appUpdate?.install_mode ?? downloadState?.install_mode ?? (info.platform === 'windows' ? 'installer' : info.platform === 'macos' ? 'dmg' : 'browser')
+  const installMode =
+    appUpdate?.install_mode ??
+    downloadState?.install_mode ??
+    (info.platform === 'windows' ? 'installer' : info.platform === 'macos' ? 'dmg' : 'browser')
   const readyForThisVersion =
     downloadState?.status === 'ready' &&
     Boolean(appUpdate?.latest_version) &&
@@ -192,142 +317,280 @@ function TauriPanel({info}: {info: AppInfo}) {
   const pct = downloadState?.progress != null ? Math.round(downloadState.progress) : null
 
   return (
-    <div id="desktop-settings" className="wb-settings-stack">
-      <section className="wb-settings-card" aria-labelledby="app-updates-heading">
-        <div className="wb-settings-card-head">
-          <h2 id="app-updates-heading">应用版本与更新</h2>
-          <StatusBadge tone={appUpdate?.update_available ? 'amber' : 'neutral'}>
-            {appUpdate?.update_available ? `v${info.version} → v${appUpdate.latest_version}` : `v${info.version}`}
-          </StatusBadge>
-        </div>
-        <div className="wb-settings-card-body" aria-live="polite">
-          <div className="wb-inline-actions">
-            <button type="button" className="wb-btn wb-btn-secondary" disabled={checking || downloading} onClick={checkUpdate}>
-              <RefreshCw size={14} className={checking ? 'wb-spin' : undefined} aria-hidden="true" />
-              {checking ? '正在检查…' : '检查更新'}
-            </button>
+    <SettingGroup id="app-updates-heading" title="版本与更新">
+      <SettingRow
+        label="当前版本"
+        hint={
+          <span className="wb-mono-num">
+            {appUpdate?.update_available
+              ? `v${info.version} → v${appUpdate.latest_version}`
+              : `v${info.version}`}
+          </span>
+        }
+        control={
+          <div className="wb-setting-inline">
             {checkedManually && appUpdate && !appUpdate.update_available && (
-              <span>{appUpdate.latest_version ? '已是最新版本' : '暂无正式版本'}</span>
+              <span className="wb-setting-muted-text">
+                {appUpdate.latest_version ? '已是最新版本' : '暂无正式版本'}
+              </span>
             )}
+            <button
+              type="button"
+              className="wb-btn wb-btn-secondary wb-btn-sm"
+              disabled={checking || downloading}
+              onClick={() => void checkUpdate()}
+            >
+              <RefreshCw size={13} className={checking ? 'wb-spin' : undefined} aria-hidden="true" />
+              <span>{checking ? '正在检查…' : '检查更新'}</span>
+            </button>
           </div>
-          {checkError && <div className="wb-alert wb-alert-danger">{checkError}</div>}
-          {downloadState?.status === 'error' && downloadState.error && (
-            <div className="wb-alert wb-alert-danger">{downloadState.error}</div>
-          )}
-          {appUpdate?.update_available && (
-            <div className="wb-release-box">
-              <div className="wb-release-head">
-                <strong>发现新版本 v{appUpdate.latest_version}</strong>
-                {appUpdate.size ? <span className="wb-mono-num">{formatBytes(appUpdate.size)}</span> : null}
-              </div>
-              {appUpdate.notes && <pre>{updateSummary(appUpdate.notes)}</pre>}
+        }
+      />
 
-              {downloading && (
-                <div className="wb-update-progress" role="status">
-                  <div className="wb-update-progress-track">
-                    <div
-                      className="wb-update-progress-fill"
-                      style={{width: `${downloadState?.status === 'verifying' ? 100 : pct ?? 15}%`}}
-                    />
-                  </div>
-                  <span className="wb-mono-num">
-                    {downloadState?.status === 'verifying'
-                      ? '正在校验 SHA-256…'
-                      : `${formatBytes(downloadState?.downloaded_bytes)}${downloadState?.total_bytes ? ` / ${formatBytes(downloadState.total_bytes)}` : ''}${pct != null ? ` (${pct}%)` : ''}`}
-                  </span>
+      {checkError && (
+        <div className="wb-setting-row is-stacked" role="alert">
+          <div className="wb-alert wb-alert-danger">{checkError}</div>
+        </div>
+      )}
+
+      {downloadState?.status === 'error' && downloadState.error && (
+        <div className="wb-setting-row is-stacked" role="alert">
+          <div className="wb-alert wb-alert-danger">{downloadState.error}</div>
+        </div>
+      )}
+
+      {appUpdate?.update_available && (
+        <div className="wb-setting-row is-stacked" aria-live="polite">
+          <div className="wb-release-box">
+            <div className="wb-release-head">
+              <strong>发现新版本 v{appUpdate.latest_version}</strong>
+              {appUpdate.size ? <span className="wb-mono-num">{formatBytes(appUpdate.size)}</span> : null}
+            </div>
+            {appUpdate.notes && <pre>{updateSummary(appUpdate.notes)}</pre>}
+
+            {downloading && (
+              <div className="wb-update-progress" role="status">
+                <div className="wb-update-progress-track">
+                  <div
+                    className="wb-update-progress-fill"
+                    style={{width: `${downloadState?.status === 'verifying' ? 100 : pct ?? 15}%`}}
+                  />
                 </div>
+                <span className="wb-mono-num">
+                  {downloadState?.status === 'verifying'
+                    ? '正在校验 SHA-256…'
+                    : `${formatBytes(downloadState?.downloaded_bytes)}${downloadState?.total_bytes ? ` / ${formatBytes(downloadState.total_bytes)}` : ''}${pct != null ? ` (${pct}%)` : ''}`}
+                </span>
+              </div>
+            )}
+
+            {installHint && <div className="wb-alert wb-alert-blue">{installHint}</div>}
+
+            <div className="wb-inline-actions">
+              {readyForThisVersion ? (
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-primary wb-btn-sm"
+                  disabled={installing}
+                  onClick={() => void launchInstall()}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>
+                    {installing ? '正在启动…' : installMode === 'dmg' ? '打开安装包' : '退出并安装更新'}
+                  </span>
+                </button>
+              ) : downloading ? (
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-secondary wb-btn-sm"
+                  onClick={() => void cancelInAppDownload()}
+                >
+                  取消下载
+                </button>
+              ) : appUpdate.can_download_in_app ? (
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-primary wb-btn-sm"
+                  onClick={() => void startInAppDownload()}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>应用内下载更新</span>
+                </button>
+              ) : appUpdate.download_url ? (
+                <a
+                  className="wb-btn wb-btn-primary wb-btn-sm"
+                  href={appUpdate.download_url}
+                  title={appUpdate.asset_name ?? undefined}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>{installMode === 'browser' ? '前往浏览器下载 APK' : '下载安装包'}</span>
+                </a>
+              ) : null}
+
+              {appUpdate.can_download_in_app && appUpdate.download_url && (
+                <a
+                  className="wb-btn wb-btn-ghost wb-btn-sm"
+                  href={appUpdate.download_url}
+                  title={appUpdate.asset_name ?? undefined}
+                >
+                  浏览器下载
+                </a>
               )}
 
-              {installHint && <div className="wb-alert wb-alert-blue">{installHint}</div>}
-
-              <div className="wb-inline-actions">
-                {readyForThisVersion ? (
-                  <button
-                    type="button"
-                    className="wb-btn wb-btn-primary"
-                    disabled={installing}
-                    onClick={() => void launchInstall()}
-                  >
-                    <Download size={14} aria-hidden="true" />
-                    <span>{installing ? '正在启动…' : installMode === 'dmg' ? '打开安装包' : '退出并安装更新'}</span>
-                  </button>
-                ) : downloading ? (
-                  <button type="button" className="wb-btn wb-btn-secondary" onClick={() => void cancelInAppDownload()}>
-                    取消下载
-                  </button>
-                ) : appUpdate.can_download_in_app ? (
-                  <button type="button" className="wb-btn wb-btn-primary" onClick={() => void startInAppDownload()}>
-                    <Download size={14} aria-hidden="true" />
-                    <span>应用内下载更新</span>
-                  </button>
-                ) : appUpdate.download_url ? (
-                  <a className="wb-btn wb-btn-primary" href={appUpdate.download_url} title={appUpdate.asset_name ?? undefined}>
-                    <Download size={14} aria-hidden="true" />
-                    <span>{installMode === 'browser' ? '前往浏览器下载 APK' : '下载安装包'}</span>
-                  </a>
-                ) : null}
-
-                {appUpdate.can_download_in_app && appUpdate.download_url && (
-                  <a className="wb-btn wb-btn-ghost" href={appUpdate.download_url} title={appUpdate.asset_name ?? undefined}>
-                    浏览器下载
-                  </a>
-                )}
-
-                <a className="wb-btn wb-btn-secondary" href={appUpdate.release_url}>
-                  <ExternalLink size={14} aria-hidden="true" />查看发布页
-                </a>
-              </div>
+              <a className="wb-btn wb-btn-secondary wb-btn-sm" href={appUpdate.release_url}>
+                <ExternalLink size={13} aria-hidden="true" />
+                <span>查看发布页</span>
+              </a>
             </div>
-          )}
+          </div>
         </div>
-      </section>
-      {info.can_open_data_dir && (
-        <section className="wb-settings-card" aria-labelledby="local-data-heading">
-          <div className="wb-settings-card-head">
-            <h2 id="local-data-heading">本地数据</h2>
-            <button type="button" className="wb-btn wb-btn-secondary" disabled={opening} onClick={openData}>
-              <FolderOpen size={14} aria-hidden="true" />打开数据目录
-            </button>
-          </div>
-          {openError && <div role="alert" className="wb-alert wb-alert-danger">{openError}</div>}
-        </section>
       )}
-      {info.can_open_data_dir && (
-        <section className="wb-settings-card" aria-labelledby="cli-mcp-heading">
-          <div className="wb-settings-card-head">
-            <h2 id="cli-mcp-heading">CLI 与 MCP</h2>
-            <StatusBadge tone={info.cli_available ? 'green' : 'neutral'}>
-              {info.cli_available ? '已就绪' : '未检测到可执行文件'}
-            </StatusBadge>
+    </SettingGroup>
+  )
+}
+
+function AiConnectPanel({info}: {info: AppInfo}) {
+  const [manualOpen, setManualOpen] = useState(false)
+  const setupPrompt = useMemo(() => buildAiSetupPrompt(info), [info])
+  const mcpConfig = useMemo(() => buildMcpClientConfig(info), [info])
+  const statusCommand = useMemo(() => buildCliStatusCommand(info), [info])
+
+  return (
+    <div id="desktop-settings" className="wb-settings-groups">
+      <SettingGroup
+        id="cli-mcp-setup-heading"
+        title="发给 AI 自动配置"
+        footnote="无需额外 API Key；外部 AI 仅读取当前账号在本机已同步的课表、字幕、课件与作业线索。"
+      >
+        <SettingRow
+          label="粘贴给 Claude Code、Codex、Cursor 等 AI"
+          stacked
+          control={<CopyButton label="提示词" text={setupPrompt} compact primary />}
+        >
+          <pre className="wb-setting-code is-wrap">
+            <code>{setupPrompt}</code>
+          </pre>
+        </SettingRow>
+      </SettingGroup>
+
+      <SettingGroup id="cli-mcp-manual-heading" title="手动配置">
+        <button
+          type="button"
+          className="wb-setting-row wb-setting-disclosure"
+          aria-expanded={manualOpen}
+          aria-controls="cli-mcp-manual-panel"
+          onClick={() => setManualOpen(v => !v)}
+        >
+          <span className="wb-setting-label">
+            <span className="wb-setting-label-title">MCP JSON 与 CLI 命令</span>
+          </span>
+          <span className="wb-setting-control">
+            <ChevronRight
+              size={15}
+              className={cn('wb-setting-chevron', manualOpen && 'is-open')}
+              aria-hidden="true"
+            />
+          </span>
+        </button>
+
+        {manualOpen && (
+          <div id="cli-mcp-manual-panel" className="wb-setting-manual-body">
+            <SettingRow
+              label="MCP 配置"
+              stacked
+              control={<CopyButton label="配置" text={mcpConfig} compact />}
+            >
+              <pre className="wb-setting-code">
+                <code>{mcpConfig}</code>
+              </pre>
+            </SettingRow>
+
+            <SettingRow
+              label="CLI 状态命令"
+              stacked
+              control={<CopyButton label="命令" text={statusCommand} compact />}
+            >
+              <pre className="wb-setting-code is-single">
+                <code>{statusCommand}</code>
+              </pre>
+            </SettingRow>
           </div>
-          <div className="wb-settings-card-body">
-            {info.cli_binary_path && (
-              <code className="wb-mono-num" style={{overflowWrap: 'anywhere', whiteSpace: 'normal'}}>
-                {info.cli_binary_path}
-              </code>
-            )}
-            <div className="wb-inline-actions">
-              <CopyButton label="MCP 配置" text={buildMcpClientConfig(info)} />
-              <CopyButton label="CLI 命令" text={buildCliStatusCommand(info)} />
-            </div>
-          </div>
-        </section>
-      )}
+        )}
+      </SettingGroup>
+
+      <SettingGroup id="cli-mcp-heading" title="本机状态">
+        <SettingRow
+          label="CLI & MCP 服务"
+          control={
+            <span className="wb-setting-status">
+              <span
+                className={cn('wb-setting-dot', info.cli_available ? 'is-ok' : 'is-muted')}
+                aria-hidden="true"
+              />
+              <span>{info.cli_available ? '已就绪' : '未检测到可执行文件'}</span>
+            </span>
+          }
+        />
+        {info.cli_binary_path && (
+          <SettingRow
+            label="程序路径"
+            control={
+              <div className="wb-setting-inline wb-setting-path-wrap">
+                <code className="wb-setting-path">{info.cli_binary_path}</code>
+                <CopyButton label="路径" text={info.cli_binary_path} iconOnly />
+              </div>
+            }
+          />
+        )}
+      </SettingGroup>
     </div>
   )
 }
 
-export function SettingsPage() {
-  const {state, appInfo, loading, refresh, notify} = useApp()
-  const [baseUrl, setBaseUrl] = useState('')
-  const [modelName, setModelName] = useState('')
-  const [apiKey, setApiKey] = useState('')
-  const [extraModels, setExtraModels] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [initialized, setInitialized] = useState(false)
+export function SettingsPage({initialTab}: {initialTab?: string}) {
+  const {state, appInfo, appUpdate, loading, notify} = useApp()
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(() =>
+    isSettingsTabId(initialTab) ? initialTab : 'model',
+  )
   const [copiedDiag, setCopiedDiag] = useState(false)
   const [prefs, setPrefs] = useState<DailyPreferences>(DEFAULT_PREFS)
   const [savingPrefs, setSavingPrefs] = useState(false)
+  const [openingData, setOpeningData] = useState(false)
+  const [openDataError, setOpenDataError] = useState('')
+  const tabRefs = useRef<Partial<Record<SettingsTabId, HTMLButtonElement | null>>>({})
+
+  const tabs = useMemo(() => {
+    const list: {id: SettingsTabId; label: string; dot?: boolean}[] = [
+      {id: 'model', label: '模型服务', dot: Boolean(state && !state.model.ready)},
+      {id: 'general', label: '常规与通知'},
+    ]
+    if (appInfo?.can_open_data_dir) {
+      list.push({id: 'ai-connect', label: '外部 AI 接入'})
+    }
+    list.push({id: 'about', label: '更新与关于', dot: Boolean(appUpdate?.update_available)})
+    return list
+  }, [appInfo?.can_open_data_dir, appUpdate?.update_available, state])
+
+  useEffect(() => {
+    if (isSettingsTabId(initialTab)) {
+      setActiveTab(initialTab)
+    }
+  }, [initialTab])
+
+  useEffect(() => {
+    if (!tabs.some(tab => tab.id === activeTab)) {
+      if (activeTab === 'ai-connect' && appInfo === null) return
+      setActiveTab('model')
+    }
+  }, [tabs, activeTab, appInfo])
+
+  const selectTab = useCallback((next: SettingsTabId) => {
+    setActiveTab(next)
+    const targetHash = next === 'model' ? '#/settings' : settingsHref(next)
+    if (window.location.hash !== targetHash) {
+      window.history.replaceState(null, '', targetHash)
+    }
+  }, [])
 
   useEffect(() => {
     void api<DailyPreferences>('/notifications/settings')
@@ -354,48 +617,18 @@ export function SettingsPage() {
     [notify],
   )
 
-  useEffect(() => {
-    if (state?.model && !initialized) {
-      setBaseUrl(state.model.base_url || '')
-      setModelName(state.model.model || '')
-      setExtraModels((state.model.assistant_models || []).join('\n'))
-      setInitialized(true)
-    }
-  }, [state?.model, initialized])
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
-    if (!modelName.trim()) {
-      notify('请填写模型名称', 'danger')
-      return
-    }
-    setSaving(true)
+  async function openDataDir() {
+    setOpeningData(true)
+    setOpenDataError('')
     try {
-      const assistantList = extraModels
-        .split(/[\n,]+/)
-        .map(s => s.trim())
-        .filter(Boolean)
-
-      await api('/model', {
-        method: 'PUT',
-        body: JSON.stringify({
-          base_url: baseUrl.trim(),
-          model: modelName.trim(),
-          api_key: apiKey.trim() ? apiKey.trim() : null,
-          assistant_models: assistantList.length ? assistantList : undefined,
-        }),
+      const result = await api<{ok: boolean; message?: string}>('/app/open-data-dir', {
+        method: 'POST',
       })
-      setApiKey('')
-      const next = await refresh()
-      if (next && !next.model.ready) {
-        notify('配置已保存，请填写该服务的 API Key', 'danger')
-      } else if (next) {
-        notify('模型配置已保存', 'success')
-      }
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '保存模型配置失败', 'danger')
+      if (!result.ok) setOpenDataError(result.message || '无法打开数据目录。')
+    } catch (error) {
+      setOpenDataError(error instanceof Error ? error.message : '无法打开数据目录。')
     } finally {
-      setSaving(false)
+      setOpeningData(false)
     }
   }
 
@@ -423,280 +656,316 @@ export function SettingsPage() {
     }
   }
 
+  function handleTabKeyDown(e: React.KeyboardEvent<HTMLButtonElement>, index: number) {
+    let nextIndex = -1
+    if (e.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length
+    else if (e.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length
+    else if (e.key === 'Home') nextIndex = 0
+    else if (e.key === 'End') nextIndex = tabs.length - 1
+    if (nextIndex === -1) return
+    e.preventDefault()
+    const nextTab = tabs[nextIndex]!
+    selectTab(nextTab.id)
+    tabRefs.current[nextTab.id]?.focus()
+  }
+
   if (loading && !state) {
     return (
-      <div className="wb-page">
-        <SkeletonBlock className="h-8 w-40 mb-6" />
-        <SkeletonBlock className="h-72 w-full max-w-2xl" />
+      <div className="wb-page wb-settings-page">
+        <div className="wb-settings-shell">
+          <SkeletonBlock className="h-9 w-72 mb-6" />
+          <SkeletonBlock className="h-56 w-full" />
+        </div>
       </div>
     )
   }
 
+  const showBackgroundResident =
+    appInfo?.platform !== 'macos' && appInfo?.platform !== 'android'
+
   return (
     <div className="wb-page wb-settings-page">
-      <PageHeader
-        title="模型与设置"
-        meta={
-          state?.model.ready ? (
-            <StatusBadge tone="green">模型已就绪</StatusBadge>
-          ) : (
-            <StatusBadge tone="amber">未配置模型</StatusBadge>
-          )
-        }
-      />
+      <div className="wb-settings-shell">
+        <header className="wb-settings-header">
+          <nav className="wb-settings-tabs" role="tablist" aria-label="设置分区">
+            {tabs.map((tab, index) => {
+              const active = tab.id === activeTab
+              return (
+                <button
+                  key={tab.id}
+                  ref={el => {
+                    tabRefs.current[tab.id] = el
+                  }}
+                  type="button"
+                  role="tab"
+                  id={`settings-tab-${tab.id}`}
+                  aria-selected={active}
+                  aria-controls={`settings-panel-${tab.id}`}
+                  tabIndex={active ? 0 : -1}
+                  className={cn('wb-settings-tab', active && 'is-active')}
+                  onClick={() => selectTab(tab.id)}
+                  onKeyDown={e => handleTabKeyDown(e, index)}
+                >
+                  <span>{tab.label}</span>
+                  {tab.dot && <span className="wb-settings-tab-dot" aria-hidden="true" />}
+                </button>
+              )
+            })}
+          </nav>
+        </header>
 
-      <div className="wb-settings-stack">
-        <section className="wb-settings-card" aria-labelledby="model-config-heading">
-          <div className="wb-settings-card-head">
-            <h2 id="model-config-heading">学习模型服务</h2>
-            {state?.model.has_key && <StatusBadge tone="blue">已保存 API Key</StatusBadge>}
+        {activeTab === 'model' && (
+          <div
+            role="tabpanel"
+            id="settings-panel-model"
+            aria-labelledby="settings-tab-model"
+          >
+            <ModelSetupWorkspace />
           </div>
+        )}
 
-          <form className="wb-settings-form" onSubmit={e => void handleSubmit(e)}>
-            <div className="wb-field">
-              <label htmlFor="cfg-base-url">服务地址（Base URL）</label>
-              <input
-                id="cfg-base-url"
-                type="url"
-                value={baseUrl}
-                onChange={e => setBaseUrl(e.target.value)}
-                placeholder="https://api.deepseek.com/v1"
-                required
+        {activeTab === 'general' && (
+          <div
+            role="tabpanel"
+            id="settings-panel-general"
+            aria-labelledby="settings-tab-general"
+            className="wb-settings-groups"
+          >
+            <SettingGroup id="daily-notif-heading" title="课堂提醒">
+              <SettingRow
+                label="接收课堂更新提醒"
+                hint="关闭后仍可在「今日」查看汇总"
+                control={
+                  <Switch
+                    checked={prefs.enabled}
+                    disabled={savingPrefs}
+                    onCheckedChange={v => void updatePrefs({...prefs, enabled: Boolean(v)})}
+                    aria-label="接收课堂更新提醒"
+                  />
+                }
               />
-            </div>
 
-            <div className="wb-field">
-              <label htmlFor="cfg-model">默认模型名称</label>
-              <input
-                id="cfg-model"
-                type="text"
-                value={modelName}
-                onChange={e => setModelName(e.target.value)}
-                placeholder="填写服务商提供的模型 ID"
-                required
-              />
-            </div>
+              {prefs.enabled &&
+                NOTIF_CATEGORY_LABELS.map(([key, label]) => (
+                  <SettingRow
+                    key={key}
+                    subrow
+                    label={label}
+                    control={
+                      <Switch
+                        checked={prefs.categories[key]}
+                        disabled={savingPrefs}
+                        onCheckedChange={v =>
+                          void updatePrefs({
+                            ...prefs,
+                            categories: {...prefs.categories, [key]: Boolean(v)},
+                          })
+                        }
+                        aria-label={label}
+                      />
+                    }
+                  />
+                ))}
 
-            <div className="wb-field">
-              <label htmlFor="cfg-api-key">API Key</label>
-              <input
-                id="cfg-api-key"
-                type="password"
-                value={apiKey}
-                onChange={e => setApiKey(e.target.value)}
-                placeholder={state?.model.has_key && baseUrl.trim().replace(/\/+$/, '') === state.model.base_url
-                  ? '留空则沿用已保存的密钥' : '本机无鉴权服务可留空'}
-                autoComplete="off"
-              />
-            </div>
-
-            <div className="wb-field">
-              <label htmlFor="cfg-extra-models">课程问答可选模型（可选，每行一个）</label>
-              <textarea
-                id="cfg-extra-models"
-                rows={3}
-                value={extraModels}
-                onChange={e => setExtraModels(e.target.value)}
-                placeholder="需要支持工具调用（Function Calling）的模型 ID"
-              />
-            </div>
-
-            <div className="wb-alert wb-alert-amber">
-              <AlertTriangle size={15} aria-hidden="true" />
-              <span>使用 AI 线索精修或学习助手提问时，课堂文本会发送到上述模型服务，调用费用由对应服务商计费；API Key 仅保存在本机。</span>
-            </div>
-
-            <div className="wb-form-actions">
-              <button type="submit" className="wb-btn wb-btn-primary" disabled={saving}>
-                <Check size={14} aria-hidden="true" />
-                <span>{saving ? '保存中…' : '保存模型配置'}</span>
-              </button>
-            </div>
-          </form>
-        </section>
-
-        <section className="wb-settings-card" aria-labelledby="daily-notif-heading">
-          <div className="wb-settings-card-head">
-            <h2 id="daily-notif-heading">通知与后台更新</h2>
-            <StatusBadge tone={prefs.enabled ? 'green' : 'neutral'}>
-              {prefs.enabled ? '已开启' : '已关闭系统提醒'}
-            </StatusBadge>
-          </div>
-          <div className="wb-settings-card-body">
-            <div className="wb-pref-row">
-              <div className="wb-pref-info">
-                <strong>接收课堂更新提醒</strong>
-                <small>关闭后仍可在「今日」首页查看合并后的更新列表</small>
-              </div>
-              <Switch
-                checked={prefs.enabled}
-                disabled={savingPrefs}
-                onCheckedChange={v => void updatePrefs({...prefs, enabled: Boolean(v)})}
-                aria-label="接收课堂更新提醒"
-              />
-            </div>
-
-            {prefs.enabled && (
-              <div className="wb-pref-grid">
-                {NOTIF_CATEGORY_LABELS.map(([key, label]) => (
-                  <div key={key} className="wb-pref-row is-compact">
-                    <span>{label}</span>
+              <SettingRow
+                label="免打扰时段"
+                control={
+                  <div className="wb-pref-quiet-controls">
+                    <input
+                      type="time"
+                      className="wb-search-date-input wb-pref-time-input wb-setting-time"
+                      value={prefs.quiet_hours.start}
+                      disabled={!prefs.quiet_hours.enabled || savingPrefs}
+                      onChange={e =>
+                        void updatePrefs({
+                          ...prefs,
+                          quiet_hours: {...prefs.quiet_hours, start: e.target.value},
+                        })
+                      }
+                      aria-label="免打扰开始时间"
+                    />
+                    <span className="wb-setting-muted-text">–</span>
+                    <input
+                      type="time"
+                      className="wb-search-date-input wb-pref-time-input wb-setting-time"
+                      value={prefs.quiet_hours.end}
+                      disabled={!prefs.quiet_hours.enabled || savingPrefs}
+                      onChange={e =>
+                        void updatePrefs({
+                          ...prefs,
+                          quiet_hours: {...prefs.quiet_hours, end: e.target.value},
+                        })
+                      }
+                      aria-label="免打扰结束时间"
+                    />
                     <Switch
-                      checked={prefs.categories[key]}
+                      checked={prefs.quiet_hours.enabled}
                       disabled={savingPrefs}
                       onCheckedChange={v =>
                         void updatePrefs({
                           ...prefs,
-                          categories: {...prefs.categories, [key]: Boolean(v)},
+                          quiet_hours: {...prefs.quiet_hours, enabled: Boolean(v)},
                         })
                       }
-                      aria-label={label}
+                      aria-label="开启免打扰时段"
                     />
                   </div>
-                ))}
-              </div>
-            )}
-
-            <div className="wb-pref-row">
-              <div className="wb-pref-info">
-                <strong>免打扰时段</strong>
-                <small>免打扰期间不弹系统通知，仅静默汇总</small>
-              </div>
-              <div className="wb-pref-quiet-controls">
-                <input
-                  type="time"
-                  className="wb-search-date-input wb-pref-time-input"
-                  value={prefs.quiet_hours.start}
-                  disabled={!prefs.quiet_hours.enabled || savingPrefs}
-                  onChange={e =>
-                    void updatePrefs({
-                      ...prefs,
-                      quiet_hours: {...prefs.quiet_hours, start: e.target.value},
-                    })
-                  }
-                  aria-label="免打扰开始时间"
-                />
-                <span>–</span>
-                <input
-                  type="time"
-                  className="wb-search-date-input wb-pref-time-input"
-                  value={prefs.quiet_hours.end}
-                  disabled={!prefs.quiet_hours.enabled || savingPrefs}
-                  onChange={e =>
-                    void updatePrefs({
-                      ...prefs,
-                      quiet_hours: {...prefs.quiet_hours, end: e.target.value},
-                    })
-                  }
-                  aria-label="免打扰结束时间"
-                />
-                <Switch
-                  checked={prefs.quiet_hours.enabled}
-                  disabled={savingPrefs}
-                  onCheckedChange={v =>
-                    void updatePrefs({
-                      ...prefs,
-                      quiet_hours: {...prefs.quiet_hours, enabled: Boolean(v)},
-                    })
-                  }
-                  aria-label="开启免打扰时段"
-                />
-              </div>
-            </div>
-
-            {appInfo?.platform !== 'macos' && appInfo?.platform !== 'android' && (
-              <div className="wb-pref-row">
-                <div className="wb-pref-info">
-                  <strong>桌面端关闭窗口时保持后台驻留</strong>
-                  <small>关闭主窗口后继续定时拉取已关注课程；关闭此项则关闭窗口直接退出</small>
-                </div>
-                <Switch
-                  checked={prefs.desktop_background_resident}
-                  disabled={savingPrefs}
-                  onCheckedChange={v =>
-                    void updatePrefs({...prefs, desktop_background_resident: Boolean(v)})
-                  }
-                  aria-label="桌面端后台驻留"
-                />
-              </div>
-            )}
-
-            <div className="wb-pref-row">
-              <div className="wb-pref-info">
-                <strong>开机自动启动（桌面端）</strong>
-              </div>
-              <Switch
-                checked={prefs.desktop_autostart}
-                disabled={savingPrefs}
-                onCheckedChange={v =>
-                  void updatePrefs({...prefs, desktop_autostart: Boolean(v)})
                 }
-                aria-label="开机自动启动"
               />
-            </div>
-          </div>
-        </section>
+            </SettingGroup>
 
-        {appInfo && <TauriPanel info={appInfo} />}
+            <SettingGroup id="desktop-behavior-heading" title="桌面端">
+              {showBackgroundResident && (
+                <SettingRow
+                  label="关闭窗口时保持后台驻留"
+                  hint="关闭后将直接退出应用"
+                  control={
+                    <Switch
+                      checked={prefs.desktop_background_resident}
+                      disabled={savingPrefs}
+                      onCheckedChange={v =>
+                        void updatePrefs({
+                          ...prefs,
+                          desktop_background_resident: Boolean(v),
+                        })
+                      }
+                      aria-label="桌面端后台驻留"
+                    />
+                  }
+                />
+              )}
 
-        <section className="wb-settings-card" aria-labelledby="about-oss-heading">
-          <div className="wb-settings-card-head">
-            <h2 id="about-oss-heading">开源项目与反馈</h2>
-            <StatusBadge tone="neutral">MIT License</StatusBadge>
+              <SettingRow
+                label="开机自动启动"
+                control={
+                  <Switch
+                    checked={prefs.desktop_autostart}
+                    disabled={savingPrefs}
+                    onCheckedChange={v =>
+                      void updatePrefs({...prefs, desktop_autostart: Boolean(v)})
+                    }
+                    aria-label="开机自动启动"
+                  />
+                }
+              />
+
+              {appInfo?.can_open_data_dir && (
+                <SettingRow
+                  label="本地数据目录"
+                  control={
+                    <button
+                      type="button"
+                      className="wb-btn wb-btn-secondary wb-btn-sm"
+                      disabled={openingData}
+                      onClick={() => void openDataDir()}
+                    >
+                      <FolderOpen size={13} aria-hidden="true" />
+                      <span>打开目录</span>
+                    </button>
+                  }
+                />
+              )}
+
+              {openDataError && (
+                <div className="wb-setting-row is-stacked" role="alert">
+                  <div className="wb-alert wb-alert-danger">{openDataError}</div>
+                </div>
+              )}
+            </SettingGroup>
           </div>
-          <div className="wb-settings-card-body">
-            <div className="wb-inline-actions" style={{justifyContent: 'space-between'}}>
-              <div className="wb-inline-actions">
-                <button
-                  type="button"
-                  className="wb-btn wb-btn-secondary"
-                  onClick={() => void copyDiagnostics()}
-                >
-                  {copiedDiag ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                  <span>{copiedDiag ? '已复制诊断信息' : '复制脱敏诊断信息'}</span>
-                </button>
-                <a
-                  className="wb-btn wb-btn-secondary"
-                  href="https://github.com/fyzzzz05/BUAA-Learn/issues/new/choose"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <Bug size={14} aria-hidden="true" />
-                  <span>反馈问题 / 提建议</span>
-                </a>
-              </div>
-              <div className="wb-inline-actions">
-                <a
-                  className="wb-btn wb-btn-ghost wb-btn-sm"
-                  href="https://fyzzzz05.github.io/BUAA-Learn/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <span>项目主页</span>
-                  <ExternalLink size={12} aria-hidden="true" />
-                </a>
-                <a
-                  className="wb-btn wb-btn-ghost wb-btn-sm"
-                  href="https://github.com/fyzzzz05/BUAA-Learn"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <span>GitHub</span>
-                  <ExternalLink size={12} aria-hidden="true" />
-                </a>
-                <a
-                  className="wb-btn wb-btn-ghost wb-btn-sm"
-                  href="https://github.com/fyzzzz05/BUAA-Learn/blob/main/CHANGELOG.md"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <span>更新日志</span>
-                  <ExternalLink size={12} aria-hidden="true" />
-                </a>
-              </div>
-            </div>
+        )}
+
+        {activeTab === 'ai-connect' && appInfo?.can_open_data_dir && (
+          <div
+            role="tabpanel"
+            id="settings-panel-ai-connect"
+            aria-labelledby="settings-tab-ai-connect"
+          >
+            <AiConnectPanel info={appInfo} />
           </div>
-        </section>
+        )}
+
+        {activeTab === 'about' && (
+          <div
+            role="tabpanel"
+            id="settings-panel-about"
+            aria-labelledby="settings-tab-about"
+            className="wb-settings-groups"
+          >
+            {appInfo && <UpdateSection info={appInfo} />}
+
+            <SettingGroup id="about-oss-heading" title="诊断与反馈">
+              <SettingRow
+                label="脱敏诊断信息"
+                control={
+                  <button
+                    type="button"
+                    className="wb-btn wb-btn-secondary wb-btn-sm"
+                    onClick={() => void copyDiagnostics()}
+                  >
+                    {copiedDiag ? (
+                      <Check size={13} aria-hidden="true" />
+                    ) : (
+                      <Copy size={13} aria-hidden="true" />
+                    )}
+                    <span>{copiedDiag ? '已复制' : '复制诊断信息'}</span>
+                  </button>
+                }
+              />
+
+              <SettingRow
+                label="问题与建议"
+                control={
+                  <a
+                    className="wb-btn wb-btn-secondary wb-btn-sm"
+                    href="https://github.com/fyzzzz05/BUAA-Learn/issues/new/choose"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <Bug size={13} aria-hidden="true" />
+                    <span>前往反馈</span>
+                  </a>
+                }
+              />
+
+              <SettingRow
+                label="开源项目"
+                hint="MIT License"
+                control={
+                  <div className="wb-setting-links">
+                    <a
+                      className="wb-setting-link"
+                      href="https://fyzzzz05.github.io/BUAA-Learn/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span>项目主页</span>
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                    <a
+                      className="wb-setting-link"
+                      href="https://github.com/fyzzzz05/BUAA-Learn"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span>GitHub</span>
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                    <a
+                      className="wb-setting-link"
+                      href="https://github.com/fyzzzz05/BUAA-Learn/blob/main/CHANGELOG.md"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span>更新日志</span>
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  </div>
+                }
+              />
+            </SettingGroup>
+          </div>
+        )}
       </div>
     </div>
   )

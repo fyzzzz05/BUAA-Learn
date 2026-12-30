@@ -8,11 +8,12 @@ import {
   FileArchive,
   LogIn,
   Package,
+  Plug,
   RefreshCw,
 } from 'lucide-react'
 import {api, ApiError} from '@/app/api'
 import {useApp} from '@/app/store'
-import {courseHref, packHref} from '@/app/router'
+import {courseHref, packHref, settingsHref} from '@/app/router'
 import type {
   BatchFetchState,
   CoursePackConfig,
@@ -799,6 +800,23 @@ export function CoursePackPage({
               </div>
             )}
           </section>
+
+          {appInfo?.can_open_data_dir && (
+            <div className="wb-pack-mcp-hint">
+              <span className="wb-pack-mcp-hint-text">
+                <Plug size={14} aria-hidden="true" />
+                <span>常用 Claude Code / Cursor / Codex？接入 MCP 可直接查课，免手动导出</span>
+              </span>
+              <button
+                type="button"
+                className="wb-setting-link"
+                onClick={() => onNavigate(settingsHref('ai-connect'))}
+              >
+                <span>配置接入</span>
+                <ChevronRight size={13} aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </div>
       ) : null}
     </div>
