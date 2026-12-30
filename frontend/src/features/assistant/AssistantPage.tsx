@@ -176,7 +176,7 @@ export function AssistantPage({
   const eventSourceRef = useRef<EventSource | null>(null)
 
   const owner = state?.auth.profile?.owner || ''
-  const modelReady = Boolean(state?.model.ready)
+  const modelReady = Boolean(state?.model.ready || state?.model.local_provider)
 
   const closeStream = useCallback(() => {
     if (eventSourceRef.current) {

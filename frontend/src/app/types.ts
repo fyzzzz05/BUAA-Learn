@@ -152,6 +152,7 @@ export interface NoticeItem {
 }
 
 export interface ModelConfig {
+  local_provider?: string | null
   base_url: string
   model: string
   has_key: boolean

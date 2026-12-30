@@ -3649,3 +3649,110 @@ async fn slide_cache_stats_and_clear_are_account_scoped() {
     assert!(!own_dir.exists());
     assert!(other_dir.join("b.jpg").exists());
 }
+
+#[tokio::test]
+async fn local_qa_does_not_replace_api_or_cross_accounts() {
+    let s = Server::start(true).await;
+    s.write_json(
+        Method::PUT,
+        "/api/model",
+        json!({"base_url":"https://example.org/v1","model":"remote","api_key":"api-secret"}),
+        200,
+    )
+    .await;
+    s.write_json(
+        Method::PUT,
+        "/api/model/local",
+        json!({"provider":"unknown","model":"m"}),
+        400,
+    )
+    .await;
+    {
+        let mut db = s.auth.db.lock().unwrap();
+        db.put(
+            "a",
+            Kind::Meta,
+            "local_qa_source",
+            &json!({"provider":"codex","model":"m"}),
+        )
+        .unwrap();
+        assert!(local_providers::source(&db, "b").is_ok_and(|v| v.is_null()));
+    }
+    assert_eq!(s.get("/api/assistant").await["models"][0]["id"], "m");
+    let state = s.get("/api/state").await;
+    assert_eq!(state["model"]["local_provider"], "codex");
+    assert_eq!(state["model"]["model"], "remote");
+    s.write_json(
+        Method::PUT,
+        "/api/model/local",
+        json!({"provider":"api"}),
+        200,
+    )
+    .await;
+    assert_eq!(s.get("/api/assistant").await["models"][0]["id"], "remote");
+    assert_eq!(s.get("/api/state").await["model"]["has_api_key"], true);
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_discovery_and_selection() {
+    let s = Server::start(true).await;
+    let scan = s.post("/api/model/local", 200).await;
+    for item in rows(&scan["providers"]) {
+        println!(
+            "{} {} {}",
+            item["label"],
+            item["status"],
+            rows(&item["models"]).len()
+        );
+    }
+    let model = &scan["providers"][0]["models"][0];
+    assert!(model.is_string());
+    s.write_json(
+        Method::PUT,
+        "/api/model/local",
+        json!({"provider":"codex","model":model}),
+        200,
+    )
+    .await;
+    assert_eq!(&s.get("/api/assistant").await["models"][0]["id"], model);
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_codex_fixture_qa() {
+    let s = Server::start(true).await;
+    let scan = s.post("/api/model/local", 200).await;
+    let model = &scan["providers"][0]["models"][0];
+    s.write_json(
+        Method::PUT,
+        "/api/model/local",
+        json!({"provider":"codex","model":model}),
+        200,
+    )
+    .await;
+    let run = s.write_json(Method::POST,"/api/assistant/runs",
+        json!({"scope":"lesson:1","question":"请用 get_course_deadlines 查询这节课的作业，引用原文证据。","conversation":"fixture"}),200).await;
+    let path = format!("/api/assistant/runs/{}/events", run["id"].as_str().unwrap());
+    let data = s
+        .request(Method::GET, &path)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let last: Value = serde_json::from_str(
+        data.lines()
+            .rev()
+            .find_map(|line| line.strip_prefix("data:"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(last["status"], "completed", "{last}");
+    assert!(!rows(&last["progress"]["steps"]).is_empty());
+    assert!(
+        last["result"]["answer"].to_string().contains("E1"),
+        "{last}"
+    );
+}
