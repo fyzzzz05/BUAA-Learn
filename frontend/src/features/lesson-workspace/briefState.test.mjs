@@ -66,7 +66,18 @@ test('resolveBriefViewState distinguishes loading, error, no_summary, and unfetc
       hasBrief: false,
       hasMaterials: false,
       busyLesson: false,
-      materialError: '学校接口返回业务异常（search-ppt，业务码 5009）',
+      materialError: '本节暂无课堂材料',
+      hasRecording: true,
+      loggedIn: true,
+    }),
+    'no_materials',
+  )
+  assert.equal(
+    resolveBriefViewState({
+      hasBrief: false,
+      hasMaterials: false,
+      busyLesson: false,
+      materialError: '获取 PPT 截图失败：学校服务返回错误码 5009',
       hasRecording: true,
       loggedIn: true,
     }),
@@ -137,13 +148,13 @@ test('reconcileTrackedMaterialJobs preserves and settles per-lesson failures acr
       kind: 'materials',
       target: 'lessonA',
       status: 'failed',
-      message: '学校接口返回业务异常（search-ppt，业务码 5009）',
+      message: '获取 PPT 截图失败：学校服务返回错误码 5009',
     },
     {id: 'job-c', kind: 'materials', target: 'lessonC', status: 'completed'},
   ])
   assert.equal(settled.changed, true)
   assert.deepEqual(settled.trackedJobs, {})
   assert.deepEqual(settled.materialErrors, {
-    lessonA: '学校接口返回业务异常（search-ppt，业务码 5009）',
+    lessonA: '获取 PPT 截图失败：学校服务返回错误码 5009',
   })
 })

@@ -66,7 +66,8 @@ fn reason(e: &SyncError) -> String {
             "无法连接学校网络，请确认已接入校园网或北航 VPN 后重试".to_owned()
         }
         SyncError::Network(Error::InvalidResponse) => "学校接口返回异常".to_owned(),
-        SyncError::Network(Error::MissingMaterials) => "课堂材料尚不可用".to_owned(),
+        SyncError::Network(Error::MissingMaterials) => "本节暂无课堂材料".to_owned(),
+        SyncError::Network(Error::NoRecordingEntry) => "这门课程未开通课堂录播".to_owned(),
         SyncError::Network(
             err @ (Error::NonJsonResponse { .. }
             | Error::ApiBusinessError { .. }
@@ -598,13 +599,17 @@ impl AuthManager {
         }
         let preserve_auth = matches!(
             result,
-            Err(SyncError::Network(Error::MissingMaterials) | SyncError::LocalStorage(_))
+            Err(
+                SyncError::Network(Error::MissingMaterials | Error::NoRecordingEntry)
+                    | SyncError::LocalStorage(_)
+            )
         );
         let err_msg = match result {
             Ok(()) => None,
-            Err(e @ (SyncError::Network(Error::MissingMaterials) | SyncError::LocalStorage(_))) => {
-                Some(message(e))
-            }
+            Err(
+                e @ (SyncError::Network(Error::MissingMaterials | Error::NoRecordingEntry)
+                | SyncError::LocalStorage(_)),
+            ) => Some(message(e)),
             Err(e) => {
                 match &e {
                     SyncError::Network(Error::LoginRequired) => {

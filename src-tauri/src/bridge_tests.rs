@@ -1373,7 +1373,16 @@ async fn app_routes_require_local_auth_and_writes_require_local_header() {
             assert_eq!(s.request(method, path).send().await.unwrap().status(), 403);
         }
     }
-    let info = s.get("/api/app/info").await;
+    let mut info = s.get("/api/app/info").await;
+    let fields = info.as_object_mut().unwrap();
+    let available = fields.remove("cli_available").unwrap().as_bool().unwrap();
+    let path = fields.remove("cli_binary_path").unwrap();
+    if available {
+        assert_eq!(fields["can_open_data_dir"], true);
+        assert!(std::path::Path::new(path.as_str().unwrap()).is_file());
+    } else {
+        assert!(path.is_null());
+    }
     assert_eq!(
         info,
         json!({"version":env!("CARGO_PKG_VERSION"),"runtime":"tauri",
@@ -3310,6 +3319,47 @@ fn teaching_calendar_extends_late_semester_weeks_and_handles_unknown_terms() {
 }
 
 #[tokio::test]
+async fn runtime_file_authenticates_and_tracks_its_owner() {
+    let s = Server::start(true).await;
+    let path = s.dir.path().join(buaa_core::workspace::BRIDGE_FILENAME);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let info: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(info["port"], s.handle.port);
+    assert_eq!(info["pid"], std::process::id());
+    assert!(info["token"] == s.handle.session_token);
+    for endpoint in ["/api/app/info", "/api/jobs"] {
+        let response = s
+            .client
+            .get(format!("http://127.0.0.1:{}{endpoint}", info["port"]))
+            .header("X-Buaa-Desktop", info["token"].as_str().unwrap())
+            .header("X-Buaa-Local", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+    }
+    let newer = start_bridge(BridgeConfig::new(s.dir.path().to_owned()), s.auth.clone())
+        .await
+        .unwrap();
+    drop(s.handle);
+    tokio::task::yield_now().await;
+    let info: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(info["token"] == newer.session_token);
+    drop(newer);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while path.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn missing_materials_keeps_auth_connected_and_recovers_missing_recording_id() {
     let s = Server::start(false).await;
     s.connect("abc").await;
@@ -3324,7 +3374,7 @@ async fn missing_materials_keeps_auth_connected_and_recovers_missing_recording_i
         .iter()
         .find(|j| j["target"] == "5" && j["kind"] == "materials")
         .unwrap();
-    assert_eq!(job["message"], "课堂材料尚不可用");
+    assert_eq!(job["message"], "本节暂无课堂材料");
 
     // Lesson with missing/zero recording_course_id recovers via course/signed entry.
     *s.school.0.lock().unwrap() = "ok";
@@ -3360,7 +3410,7 @@ async fn material_fetch_layers_double_empty_protocol_and_storage_errors() {
         .iter()
         .find(|j| j["target"] == "10" && j["kind"] == "materials")
         .unwrap();
-    assert_eq!(job["message"], "课堂材料尚不可用");
+    assert_eq!(job["message"], "本节暂无课堂材料");
 
     // 2. Double-empty segments & slides WITH key_points-only summary saves and enriches lesson brief.
     *s.school.0.lock().unwrap() = "key_points_only";
@@ -3384,7 +3434,7 @@ async fn material_fetch_layers_double_empty_protocol_and_storage_errors() {
         .unwrap();
     assert_eq!(
         job["message"],
-        "学校接口返回非 JSON 响应（search-trans-result，HTTP 200）"
+        "获取课堂字幕失败：学校接口返回了异常页面（HTTP 200）"
     );
 
     // 4. Business error code reports endpoint and code.
@@ -3396,7 +3446,7 @@ async fn material_fetch_layers_double_empty_protocol_and_storage_errors() {
         .unwrap();
     assert_eq!(
         job["message"],
-        "学校接口返回业务异常（search-ppt，业务码 5009）"
+        "获取 PPT 截图失败：backend busy（错误码 5009）"
     );
 
     // 5. Local storage failure (missing course record makes save_materials fail) does not report school API error.
@@ -3454,7 +3504,7 @@ async fn batch_missing_materials_with_expired_portal_token_does_not_log_out_user
         .find(|l| l["lesson_id"] == "5")
         .unwrap();
     assert_eq!(lesson5["status"], "partial");
-    assert_eq!(lesson5["message"], "课堂材料尚不可用");
+    assert_eq!(lesson5["message"], "本节暂无课堂材料");
 }
 
 #[tokio::test]
@@ -3470,4 +3520,132 @@ async fn course_sync_accepts_v2_catalogue_without_top_level_code() {
     assert_eq!(lessons[0]["id"], "1");
     assert_eq!(lessons[0]["title"], "现代仪器分析第一讲");
     assert_eq!(lessons[0]["has_recording"], true);
+}
+
+#[tokio::test]
+async fn delete_model_clears_active_account_config_and_saved_key() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let saved = s
+        .write_json(
+            Method::PUT,
+            "/api/model",
+            json!({
+                "base_url": "https://api.deepseek.com/v1",
+                "model": "deepseek-flash",
+                "api_key": "sk-clear-me",
+                "assistant_models": ["deepseek-v4-pro"]
+            }),
+            200,
+        )
+        .await;
+    assert_eq!(saved["ready"], true);
+    assert_eq!(saved["has_key"], true);
+
+    let cleared = s
+        .write_json(Method::DELETE, "/api/model", json!({}), 200)
+        .await;
+    assert_eq!(cleared["ready"], false);
+    assert_eq!(cleared["has_key"], false);
+    assert_eq!(cleared["model"], "");
+    assert_eq!(cleared["assistant_models"], json!([]));
+
+    let state = s.get("/api/state").await;
+    assert_eq!(state["model"]["ready"], false);
+    assert_eq!(state["model"]["has_key"], false);
+    let key_file = s.dir.path().join("sessions/model-api-key.json");
+    assert!(!std::fs::read_to_string(&key_file)
+        .unwrap()
+        .contains("sk-clear-me"));
+}
+
+#[tokio::test]
+async fn auto_sync_latest_queues_without_downloading_slides_and_respects_opt_out() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    s.job("/api/sync", "completed").await;
+
+    // Default auto_sync_latest=true automatically queues unconfigured courses without manual opt-in.
+    assert_eq!(
+        s.post("/api/automations/run-due", 200).await["queued"],
+        json!(["c"])
+    );
+    s.settle().await;
+
+    // Slide cache remains empty because automatic sync only fetches lightweight text/metadata.
+    let cache = s.get("/api/app/slide-cache").await;
+    assert_eq!(cache["bytes"], 0);
+    assert_eq!(cache["files"], 0);
+
+    // Explicit per-course opt-out or turning off auto_sync_latest prevents re-queuing.
+    let owner = s.get("/api/state").await["auth"]["profile"]["owner"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.auth
+        .db
+        .lock()
+        .unwrap()
+        .put(&owner, Kind::Meta, "daily_attempts", &json!({}))
+        .unwrap();
+    s.write_json(
+        Method::PUT,
+        "/api/courses/c/automation",
+        json!({"enabled": false}),
+        200,
+    )
+    .await;
+    assert_eq!(
+        s.post("/api/automations/run-due", 200).await["queued"],
+        json!([])
+    );
+
+    // Re-enabling a legacy per-course rule still stays paused while auto_sync_latest is false.
+    s.write_json(
+        Method::PUT,
+        "/api/courses/c/automation",
+        json!({"enabled": true}),
+        200,
+    )
+    .await;
+    s.write_json(
+        Method::PUT,
+        "/api/notifications/settings",
+        json!({"auto_sync_latest": false}),
+        200,
+    )
+    .await;
+    assert_eq!(
+        s.post("/api/automations/run-due", 200).await["queued"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn slide_cache_stats_and_clear_are_account_scoped() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let owner = s.get("/api/state").await["auth"]["profile"]["owner"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let own_dir = s.dir.path().join("slide-cache").join(&owner);
+    let other_dir = s.dir.path().join("slide-cache").join("other-user");
+    std::fs::create_dir_all(&own_dir).unwrap();
+    std::fs::create_dir_all(&other_dir).unwrap();
+    std::fs::write(own_dir.join("a.jpg"), vec![1u8; 2048]).unwrap();
+    std::fs::write(other_dir.join("b.jpg"), vec![2u8; 1024]).unwrap();
+
+    let stats = s.get("/api/app/slide-cache").await;
+    assert_eq!(stats["bytes"], 2048);
+    assert_eq!(stats["files"], 1);
+
+    let cleared = s
+        .write_json(Method::DELETE, "/api/app/slide-cache", json!({}), 200)
+        .await;
+    assert_eq!(cleared["cleared_bytes"], 2048);
+    assert_eq!(cleared["cleared_files"], 1);
+    assert_eq!(cleared["bytes"], 0);
+    assert!(!own_dir.exists());
+    assert!(other_dir.join("b.jpg").exists());
 }

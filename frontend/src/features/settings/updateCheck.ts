@@ -1,6 +1,7 @@
 import type {AppUpdate} from '@/app/types'
 
 export const UPDATE_CHECK_STORAGE_KEY = 'buaa-update-check-v1'
+export const UPDATE_DISMISSED_STORAGE_KEY = 'buaa-update-dismissed-v1'
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000
 
 export interface CachedUpdateCheck {
@@ -47,4 +48,77 @@ export function shouldRunSilentUpdateCheck(
   if (cache.result && cache.result.current_version !== currentVersion) return true
   if (now < cache.checkedAt) return true
   return now - cache.checkedAt >= UPDATE_CHECK_INTERVAL_MS
+}
+
+export function isUpdateDismissed(
+  dismissedVersion: unknown,
+  latestVersion: string | null | undefined,
+): boolean {
+  return (
+    typeof dismissedVersion === 'string' &&
+    Boolean(latestVersion) &&
+    dismissedVersion === latestVersion
+  )
+}
+
+function cleanMarkdownInline(line: string): string {
+  return line
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function isBoilerplateLine(line: string): boolean {
+  const lower = line.toLowerCase()
+  return (
+    lower.startsWith('full changelog:') ||
+    lower.includes('sha256') ||
+    lower.startsWith('sha-256') ||
+    /^[-*_]{3,}$/.test(line) ||
+    line.startsWith('|')
+  )
+}
+
+/** Extract concise user-facing highlights from GitHub Release markdown notes. */
+export function extractReleaseHighlights(notes: string | null | undefined, maxItems = 4): string[] {
+  if (!notes || maxItems <= 0) return []
+  const bullets: string[] = []
+  const fallback: string[] = []
+  const seen = new Set<string>()
+  let inCodeFence = false
+
+  for (const rawLine of notes.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (trimmed.startsWith('```')) {
+      inCodeFence = !inCodeFence
+      continue
+    }
+    if (inCodeFence || !trimmed || trimmed.startsWith('#') || isBoilerplateLine(trimmed)) {
+      continue
+    }
+
+    const bulletMatch = trimmed.match(/^(?:[-*•+]|\d+[.)])\s+(.+)$/)
+    if (bulletMatch) {
+      const text = cleanMarkdownInline(bulletMatch[1])
+      if (text && !isBoilerplateLine(text) && !seen.has(text)) {
+        seen.add(text)
+        bullets.push(text)
+        if (bullets.length >= maxItems) break
+      }
+      continue
+    }
+
+    if (fallback.length < maxItems) {
+      const text = cleanMarkdownInline(trimmed)
+      if (text && !isBoilerplateLine(text) && !seen.has(text)) {
+        seen.add(text)
+        fallback.push(text)
+      }
+    }
+  }
+
+  return bullets.length > 0 ? bullets : fallback.slice(0, maxItems)
 }

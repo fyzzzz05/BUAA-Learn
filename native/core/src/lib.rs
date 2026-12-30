@@ -7,18 +7,21 @@ use thiserror::Error;
 
 pub mod analysis_pipeline;
 pub mod automation;
+pub mod catalogue;
 pub mod clues;
 pub mod course_pack;
 pub mod extraction;
 pub mod learning;
 pub mod materials;
 pub mod network;
+pub mod reader;
 pub mod search;
 pub mod slide_image;
 pub mod slide_pdf;
 pub mod store;
 pub mod timeline;
 pub mod topic_resolution;
+pub mod workspace;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PortalDataError {

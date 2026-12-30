@@ -64,7 +64,7 @@ export function AppProvider({children}: {children: ReactNode}) {
   const [offlineMode, setOfflineMode] = useState(false)
   const toastSeq = useRef(0)
   const prevActiveIds = useRef<Set<string>>(new Set())
-  const silentJobIdsRef = useRef<Set<string>>(new Set())
+  const watchedJobIdsRef = useRef<Set<string>>(new Set())
 
   const dismissToast = useCallback((id: number) => {
     setToasts(list => list.filter(t => t.id !== id))
@@ -88,7 +88,7 @@ export function AppProvider({children}: {children: ReactNode}) {
       )
       for (const prevId of prevActiveIds.current) {
         if (!running.has(prevId)) {
-          if (silentJobIdsRef.current.delete(prevId)) {
+          if (!watchedJobIdsRef.current.delete(prevId)) {
             continue
           }
           const doneJob = next.jobs.find(j => j.id === prevId)
@@ -100,8 +100,8 @@ export function AppProvider({children}: {children: ReactNode}) {
         }
       }
       prevActiveIds.current = running
-      for (const id of silentJobIdsRef.current) {
-        if (!running.has(id)) silentJobIdsRef.current.delete(id)
+      for (const id of watchedJobIdsRef.current) {
+        if (!running.has(id)) watchedJobIdsRef.current.delete(id)
       }
       setState(next)
       setError('')
@@ -254,8 +254,8 @@ export function AppProvider({children}: {children: ReactNode}) {
   ) => {
     try {
       const job = await api<JobItem>(path, {method: 'POST'})
-      if (options?.silent && job?.id) {
-        silentJobIdsRef.current.add(job.id)
+      if (!options?.silent && job?.id) {
+        watchedJobIdsRef.current.add(job.id)
       }
       if (!options?.silent && successMessage) notify(successMessage)
       await refresh()

@@ -5,6 +5,8 @@ export interface AppInfo {
   arch: string
   can_open_data_dir: boolean
   can_pick_save_path?: boolean
+  cli_available?: boolean
+  cli_binary_path?: string | null
 }
 
 export interface AppUpdateDownloadState {
@@ -101,6 +103,8 @@ export interface JobItem {
   id: string
   kind: string
   target?: string
+  target_label?: string
+  course_id?: string
   status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted'
   message?: string
   progress?: number | null
@@ -153,6 +157,46 @@ export interface ModelConfig {
   has_key: boolean
   ready: boolean
   assistant_models?: string[]
+}
+
+export type ModelTestStatus =
+  | 'ok'
+  | 'invalid_url'
+  | 'invalid_model'
+  | 'missing_key'
+  | 'auth_error'
+  | 'not_found'
+  | 'rate_limited'
+  | 'timeout'
+  | 'unreachable'
+  | 'http_error'
+  | 'invalid_response'
+
+export interface ModelTestResponse {
+  ok: boolean
+  status: ModelTestStatus
+  message: string
+  latency_ms: number
+  http_status: number | null
+}
+
+export type ModelListStatus =
+  | 'ok'
+  | 'invalid_url'
+  | 'missing_key'
+  | 'auth_error'
+  | 'unavailable'
+  | 'rate_limited'
+  | 'timeout'
+  | 'unreachable'
+  | 'http_error'
+
+export interface ModelListResponse {
+  ok: boolean
+  status: ModelListStatus
+  message: string
+  models: string[]
+  http_status: number | null
 }
 
 export interface AppStatePayload {
@@ -980,6 +1024,7 @@ export interface DailyPreferences {
   enabled: boolean
   categories: NotificationCategories
   quiet_hours: QuietHoursConfig
+  auto_sync_latest: boolean
   desktop_background_resident: boolean
   desktop_autostart: boolean
 }

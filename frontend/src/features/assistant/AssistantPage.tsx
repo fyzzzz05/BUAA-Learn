@@ -15,6 +15,7 @@ import {
   MessageCircle,
   Paperclip,
   Play,
+  Plug,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -24,7 +25,7 @@ import {
 } from 'lucide-react'
 import {api} from '@/app/api'
 import {useApp} from '@/app/store'
-import {courseHref} from '@/app/router'
+import {courseHref, settingsHref} from '@/app/router'
 import {AssistantBlocks} from './AssistantBlocks'
 import type {
   AssistantCitation,
@@ -142,7 +143,7 @@ export function AssistantPage({
   initialRange?: {start: number; end: number} | null
   onNavigate: (href: string) => void
 }) {
-  const {state, notify, login, refresh} = useApp()
+  const {state, appInfo, notify, login, refresh} = useApp()
   const [context, setContext] = useState<AssistantContextPayload | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -681,13 +682,25 @@ export function AssistantPage({
                 <p>优先结合智学北航摘要、本地笔记与作业记录作答；需要核实原话或课件时，再随时点开出处。</p>
 
                 {!modelReady ? (
-                  <button
-                    type="button"
-                    className="wb-btn wb-btn-primary"
-                    onClick={() => onNavigate('#/settings')}
-                  >
-                    先配置学习模型
-                  </button>
+                  <div className="wb-welcome-actions">
+                    <button
+                      type="button"
+                      className="wb-btn wb-btn-primary"
+                      onClick={() => onNavigate('#/settings')}
+                    >
+                      先配置学习模型
+                    </button>
+                    {appInfo?.can_open_data_dir && (
+                      <button
+                        type="button"
+                        className="wb-btn wb-btn-secondary"
+                        onClick={() => onNavigate(settingsHref('ai-connect'))}
+                      >
+                        <Plug size={14} aria-hidden="true" />
+                        <span>连接 Claude / Cursor</span>
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   scenarioCards.length > 0 && (
                     <div className="wb-scenario-grid">

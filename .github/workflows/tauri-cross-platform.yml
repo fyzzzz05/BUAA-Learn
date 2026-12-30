@@ -59,6 +59,7 @@ jobs:
           save-if: ${{ github.ref_type != 'tag' }}
           workspaces: |
             native/core
+            native/cli
             src-tauri
       - &frontend
         name: Build frontend for the embedded WebView
@@ -73,6 +74,12 @@ jobs:
         run: npm run typecheck
       - name: Test core
         working-directory: native/core
+        run: |
+          cargo test --locked
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Test CLI & MCP
+        working-directory: native/cli
         run: |
           cargo test --locked
           cargo fmt --check
@@ -124,6 +131,12 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: src-tauri
         run: cargo check --locked --lib --features custom-protocol --target ${{ matrix.target }}
+      - name: Check CLI on Intel Mac
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: cargo check --locked --manifest-path native/cli/Cargo.toml --target x86_64-apple-darwin
+      - name: Test CLI on Windows
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        run: cargo test --locked --manifest-path native/cli/Cargo.toml
       - name: Test Windows integration
         if: runner.os == 'Windows'
         working-directory: src-tauri
@@ -152,12 +165,25 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            native/cli
+            src-tauri
           save-if: ${{ github.ref_type != 'tag' }}
       - *frontend
       - name: Test Tauri on native host
         working-directory: src-tauri
         run: cargo test --locked
+      - name: Build bundled CLI & MCP sidecar
+        shell: bash
+        run: |
+          TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
+          cargo build --locked --release --manifest-path native/cli/Cargo.toml
+          mkdir -p src-tauri/binaries
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp native/cli/target/release/buaa-learn-cli.exe "src-tauri/binaries/buaa-learn-cli-${TRIPLE}.exe"
+          else
+            cp -p native/cli/target/release/buaa-learn-cli "src-tauri/binaries/buaa-learn-cli-${TRIPLE}"
+          fi
       - name: Build installers without distribution certificates
         shell: bash
         env:
@@ -166,7 +192,7 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             export APPLE_SIGNING_IDENTITY="-"
           fi
-          npx --yes '@tauri-apps/cli@^2' build --bundles "${{ matrix.bundles }}"
+          npx --yes '@tauri-apps/cli@^2' build --config src-tauri/tauri.desktop.conf.json --bundles "${{ matrix.bundles }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

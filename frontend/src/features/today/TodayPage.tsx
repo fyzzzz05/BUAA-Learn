@@ -125,7 +125,6 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
   const hasTasks = upcomingTasks.length > 0
   const hasContent =
     Boolean(data?.today_classes.length) ||
-    Boolean(data?.next_class) ||
     hasTasks ||
     pendingClues.length > 0
 
@@ -194,9 +193,9 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
               </button>
             </div>
 
-            {data?.today_classes.length ? (
+            {Boolean(data?.today_classes.length) && (
               <div className="wb-today-list">
-                {data.today_classes.map((cls, idx) => (
+                {data!.today_classes.map((cls, idx) => (
                   <button
                     key={`${cls.course_id}-${cls.time}-${idx}`}
                     type="button"
@@ -222,25 +221,6 @@ export function TodayPage({onNavigate}: {onNavigate: (href: string) => void}) {
                   </button>
                 ))}
               </div>
-            ) : data?.next_class ? (
-              <button
-                type="button"
-                className="wb-today-row is-clickable"
-                onClick={() => onNavigate(courseHref(data.next_class!.course_id))}
-              >
-                <span className="wb-today-time">
-                  {data.next_class.is_today
-                    ? data.next_class.time
-                    : `${data.next_class.date.slice(5)} ${data.next_class.time}`}
-                </span>
-                <span className="wb-today-main">
-                  <strong>下一节：{data.next_class.name}</strong>
-                  {data.next_class.room && <small>{data.next_class.room}</small>}
-                </span>
-                <ArrowUpRight size={14} aria-hidden="true" />
-              </button>
-            ) : (
-              <div className="wb-today-muted">本学期课表暂无待上课程</div>
             )}
           </section>
 
