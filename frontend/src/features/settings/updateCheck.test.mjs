@@ -8,6 +8,7 @@ const {code} = transformSync(source, {loader: 'ts', format: 'esm', target: 'es20
 const {
   UPDATE_CHECK_INTERVAL_MS,
   extractReleaseHighlights,
+  extractReleaseSections,
   isUpdateDismissed,
   readCachedUpdate,
   shouldRunSilentUpdateCheck,
@@ -88,6 +89,21 @@ test('extractReleaseHighlights parses concise markdown bullets and skips boilerp
   ])
   assert.deepEqual(extractReleaseHighlights('修复了若干稳定性问题。', 3), ['修复了若干稳定性问题。'])
   assert.deepEqual(extractReleaseHighlights('', 3), [])
+
+  // Plain-text notes (e.g. from Atom fallback) still group sections and strip PR details.
+  const plainNotes = [
+    '修复与优化',
+    '保留学校接口真实报错与录播入口识别（#137）：修复 get-sub-info 非成功业务码等一堆详细说明。',
+    '升级设置页「复制诊断信息」（#137）：新增内存脱敏异常记录。',
+    '安装包',
+    'macOS arm64 BUAA-Learn-0.5.1-mac-arm64.dmg',
+  ].join('\n')
+  assert.deepEqual(extractReleaseSections(plainNotes, 4), [
+    {
+      heading: '修复与优化',
+      items: ['保留学校接口真实报错与录播入口识别', '升级设置页「复制诊断信息」'],
+    },
+  ])
 })
 
 test('isUpdateDismissed only matches the exact dismissed version', () => {

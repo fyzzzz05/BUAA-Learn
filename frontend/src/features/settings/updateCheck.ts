@@ -62,6 +62,28 @@ export function isUpdateDismissed(
   )
 }
 
+export interface ReleaseHighlightSection {
+  heading?: string
+  items: string[]
+}
+
+const KNOWN_SECTION_HEADINGS = new Set([
+  '新增',
+  '修复',
+  '优化',
+  '改进',
+  '修复与优化',
+  '优化与修复',
+  '变更',
+  '新特性',
+  'Added',
+  'Fixed',
+  'Changed',
+  'Improvements',
+])
+
+const SKIP_SECTION_HEADINGS = new Set(['安装包', '下载', '校验', 'Downloads', 'Installers', 'Checksums'])
+
 function cleanMarkdownInline(line: string): string {
   return line
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
@@ -74,21 +96,27 @@ function cleanMarkdownInline(line: string): string {
 }
 
 function summarizeHighlight(raw: string): string {
-  // Prefer the bold headline in changelog bullets (`**标题**（#123）：详细说明…`).
+  // Prefer bold headline (`**标题**（#123）：详细说明…`) or plain `标题（#123）：详细说明…`.
   const boldLead = raw.match(/^(?:\*\*([^*]+)\*\*|__([^_]+)__)\s*(?:[（(][^）)]*[）)])?\s*[：:]/)
   if (boldLead) {
     const title = cleanMarkdownInline(boldLead[1] || boldLead[2] || '')
     if (title) return title
   }
-  let text = cleanMarkdownInline(raw)
-  if (text.length > 36) {
+  const cleaned = cleanMarkdownInline(raw)
+  const plainLead = cleaned.match(/^([^：:]{4,32}?)\s*[：:]/)
+  if (plainLead) {
+    const title = plainLead[1]?.trim()
+    if (title) return title
+  }
+  let text = cleaned
+  if (text.length > 34) {
     const firstClause = text.split(/[；;。]/)[0]?.trim()
     if (firstClause && firstClause.length >= 6) {
       text = firstClause
     }
   }
-  if (text.length > 36) {
-    text = `${text.slice(0, 35).trimEnd()}…`
+  if (text.length > 34) {
+    text = `${text.slice(0, 33).trimEnd()}…`
   }
   return text
 }
@@ -99,18 +127,37 @@ function isBoilerplateLine(line: string): boolean {
     lower.startsWith('full changelog:') ||
     lower.includes('sha256') ||
     lower.startsWith('sha-256') ||
+    lower.startsWith('构建记录') ||
+    lower.startsWith('下载后请将安装包') ||
     /^[-*_]{3,}$/.test(line) ||
     line.startsWith('|')
   )
 }
 
-/** Extract concise user-facing highlights from GitHub Release markdown notes. */
-export function extractReleaseHighlights(notes: string | null | undefined, maxItems = 3): string[] {
+/** Parse release notes into concise Markdown-like sections for the update card. */
+export function extractReleaseSections(
+  notes: string | null | undefined,
+  maxItems = 4,
+): ReleaseHighlightSection[] {
   if (!notes || maxItems <= 0) return []
-  const bullets: string[] = []
-  const fallback: string[] = []
+  const sections: ReleaseHighlightSection[] = []
+  let currentHeading: string | undefined
+  let skipCurrentSection = false
+  let total = 0
   const seen = new Set<string>()
   let inCodeFence = false
+
+  const pushItem = (text: string) => {
+    if (!text || isBoilerplateLine(text) || seen.has(text) || total >= maxItems) return
+    seen.add(text)
+    total += 1
+    const last = sections[sections.length - 1]
+    if (last && last.heading === currentHeading) {
+      last.items.push(text)
+    } else {
+      sections.push({heading: currentHeading, items: [text]})
+    }
+  }
 
   for (const rawLine of notes.split(/\r?\n/)) {
     const trimmed = rawLine.trim()
@@ -118,29 +165,45 @@ export function extractReleaseHighlights(notes: string | null | undefined, maxIt
       inCodeFence = !inCodeFence
       continue
     }
-    if (inCodeFence || !trimmed || trimmed.startsWith('#') || isBoilerplateLine(trimmed)) {
+    if (inCodeFence || !trimmed || isBoilerplateLine(trimmed)) {
       continue
     }
+
+    const headingMatch = trimmed.match(/^#{1,6}\s+(.+)$/)
+    if (headingMatch) {
+      const label = cleanMarkdownInline(headingMatch[1])
+      if (SKIP_SECTION_HEADINGS.has(label)) {
+        skipCurrentSection = true
+      } else if (KNOWN_SECTION_HEADINGS.has(label)) {
+        skipCurrentSection = false
+        currentHeading = label
+      } else {
+        skipCurrentSection = false
+      }
+      continue
+    }
+
+    if (SKIP_SECTION_HEADINGS.has(trimmed)) {
+      skipCurrentSection = true
+      continue
+    }
+    if (KNOWN_SECTION_HEADINGS.has(trimmed)) {
+      skipCurrentSection = false
+      currentHeading = trimmed
+      continue
+    }
+    if (skipCurrentSection) continue
 
     const bulletMatch = trimmed.match(/^(?:[-*•+]|\d+[.)])\s+(.+)$/)
-    if (bulletMatch) {
-      const text = summarizeHighlight(bulletMatch[1])
-      if (text && !isBoilerplateLine(text) && !seen.has(text)) {
-        seen.add(text)
-        bullets.push(text)
-        if (bullets.length >= maxItems) break
-      }
-      continue
-    }
-
-    if (fallback.length < maxItems) {
-      const text = summarizeHighlight(trimmed)
-      if (text && !isBoilerplateLine(text) && !seen.has(text)) {
-        seen.add(text)
-        fallback.push(text)
-      }
-    }
+    const candidate = summarizeHighlight(bulletMatch ? bulletMatch[1] : trimmed)
+    pushItem(candidate)
+    if (total >= maxItems) break
   }
 
-  return bullets.length > 0 ? bullets : fallback.slice(0, maxItems)
+  return sections
+}
+
+/** Extract concise user-facing highlights from GitHub Release markdown notes. */
+export function extractReleaseHighlights(notes: string | null | undefined, maxItems = 4): string[] {
+  return extractReleaseSections(notes, maxItems).flatMap(section => section.items)
 }

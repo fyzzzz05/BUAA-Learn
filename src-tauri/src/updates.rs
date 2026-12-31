@@ -277,12 +277,32 @@ struct Entry {
     content: String,
 }
 
+fn atom_html_to_markdown(raw: &str) -> String {
+    let h = regex::Regex::new(r"(?is)<h[1-6][^>]*>(.*?)</h[1-6]>").unwrap();
+    let strong = regex::Regex::new(r"(?is)<(?:strong|b)[^>]*>(.*?)</(?:strong|b)>").unwrap();
+    let code = regex::Regex::new(r"(?is)<code[^>]*>(.*?)</code>").unwrap();
+    let li = regex::Regex::new(r"(?is)<li[^>]*>(.*?)</li>").unwrap();
+    let p_br = regex::Regex::new(r"(?is)</p>|<br\s*/?>").unwrap();
+    let tags = regex::Regex::new(r"<[^>]+>").unwrap();
+
+    let s = h.replace_all(raw, "\n### $1\n");
+    let s = strong.replace_all(&s, "**$1**");
+    let s = code.replace_all(&s, "`$1`");
+    let s = li.replace_all(&s, "\n- $1\n");
+    let s = p_br.replace_all(&s, "\n");
+    let s = tags.replace_all(&s, "");
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+}
+
 fn latest_atom(body: &str) -> Result<Option<Release>, &'static str> {
     if !body.contains("<feed") {
         return Err(INVALID);
     }
     let feed: Feed = quick_xml::de::from_str(body).map_err(|_| INVALID)?;
-    let html = regex::Regex::new(r"<[^>]+>").unwrap();
     Ok(feed
         .entry
         .into_iter()
@@ -290,7 +310,7 @@ fn latest_atom(body: &str) -> Result<Option<Release>, &'static str> {
             let v = version(entry.id.rsplit('/').next()?)?;
             Some(Release {
                 version: v,
-                notes: html.replace_all(&entry.content, "").into_owned(),
+                notes: atom_html_to_markdown(&entry.content).trim().to_owned(),
                 asset: None,
             })
         })

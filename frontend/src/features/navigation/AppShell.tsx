@@ -44,7 +44,7 @@ import {formatClock} from '@/shared/lib/format'
 import {LoginModal} from '@/features/auth/LoginModal'
 import {
   UPDATE_DISMISSED_STORAGE_KEY,
-  extractReleaseHighlights,
+  extractReleaseSections,
   isUpdateDismissed,
 } from '@/features/settings/updateCheck'
 import {ToastViewport} from '@/shared/ui/workbench'
@@ -326,8 +326,8 @@ function ShellInner({
   })
   const [sessionHiddenUpdateVersion, setSessionHiddenUpdateVersion] = useState<string | null>(null)
 
-  const updateHighlights = useMemo(
-    () => extractReleaseHighlights(appUpdate?.notes, 3),
+  const updateSections = useMemo(
+    () => extractReleaseSections(appUpdate?.notes, 4),
     [appUpdate?.notes],
   )
   const showUpdateCard = Boolean(
@@ -669,12 +669,21 @@ function ShellInner({
               </button>
             </div>
 
-            {updateHighlights.length > 0 && (
-              <ul className="wb-update-card-list">
-                {updateHighlights.map((item, index) => (
-                  <li key={`${index}-${item}`}>{item}</li>
+            {updateSections.length > 0 && (
+              <div className="wb-update-card-body">
+                {updateSections.map((section, sectionIdx) => (
+                  <div key={`${section.heading ?? 'default'}-${sectionIdx}`} className="wb-update-card-section">
+                    {section.heading && (
+                      <div className="wb-update-card-section-title">{section.heading}</div>
+                    )}
+                    <ul className="wb-update-card-list">
+                      {section.items.map((item, index) => (
+                        <li key={`${index}-${item}`}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
                 ))}
-              </ul>
+              </div>
             )}
 
             <div className="wb-update-card-actions">
