@@ -221,6 +221,7 @@ function UpdateSection({info}: {info: AppInfo}) {
   )
   const [installing, setInstalling] = useState(false)
   const [installHint, setInstallHint] = useState('')
+  const autoInstallAfterDownloadRef = useRef(false)
 
   useEffect(() => {
     if (appUpdate?.download_state) {
@@ -272,18 +273,49 @@ function UpdateSection({info}: {info: AppInfo}) {
     }
   }
 
+  const launchInstall = useCallback(async () => {
+    setInstalling(true)
+    setCheckError('')
+    try {
+      const res = await api<{ok: boolean; install_mode: string}>('/app/update/install', {
+        method: 'POST',
+      })
+      if (res.install_mode === 'auto_restart') {
+        setInstallHint('新版本已就绪，正在自动替换并重启应用，本地数据与登录态会自动保留…')
+        notify('正在自动更新并重启…', 'success')
+      } else if (res.install_mode === 'dmg') {
+        setInstallHint('当前目录不支持原地覆盖，已打开安装包，将 BUAA Learn 拖入「应用程序」覆盖即可。')
+        notify('已打开安装包镜像', 'success')
+      } else {
+        setInstallHint('正在启动安装向导并退出当前版本，安装完成后本地数据与登录态会自动保留。')
+        notify('已启动更新安装程序', 'success')
+      }
+    } catch (error) {
+      setCheckError(error instanceof Error ? error.message : '无法启动安装程序，请尝试在浏览器下载。')
+    } finally {
+      setInstalling(false)
+    }
+  }, [notify])
+
   async function startInAppDownload() {
     setCheckError('')
     setInstallHint('')
+    autoInstallAfterDownloadRef.current = true
     try {
       const st = await api<AppUpdateDownloadState>('/app/update/download', {method: 'POST'})
       setDownloadState(st)
+      if (st.status === 'ready') {
+        autoInstallAfterDownloadRef.current = false
+        await launchInstall()
+      }
     } catch (error) {
+      autoInstallAfterDownloadRef.current = false
       setCheckError(error instanceof Error ? error.message : '无法开始下载更新，请改用浏览器下载。')
     }
   }
 
   async function cancelInAppDownload() {
+    autoInstallAfterDownloadRef.current = false
     try {
       const st = await api<AppUpdateDownloadState>('/app/update/cancel', {method: 'POST'})
       setDownloadState(st)
@@ -292,30 +324,20 @@ function UpdateSection({info}: {info: AppInfo}) {
     }
   }
 
-  async function launchInstall() {
-    setInstalling(true)
-    setCheckError('')
-    try {
-      const res = await api<{ok: boolean; install_mode: string}>('/app/update/install', {
-        method: 'POST',
-      })
-      if (res.install_mode === 'dmg') {
-        setInstallHint('已打开安装包，将 BUAA Learn 拖入「应用程序」覆盖即可，本地数据与登录态会自动保留。')
-      } else {
-        setInstallHint('正在启动安装向导并退出当前版本，安装完成后本地数据与登录态会自动保留。')
-      }
-      notify('已启动更新安装程序', 'success')
-    } catch (error) {
-      setCheckError(error instanceof Error ? error.message : '无法启动安装程序，请尝试在浏览器下载。')
-    } finally {
-      setInstalling(false)
+  useEffect(() => {
+    if (!autoInstallAfterDownloadRef.current) return
+    if (downloadState?.status === 'ready') {
+      autoInstallAfterDownloadRef.current = false
+      void launchInstall()
+    } else if (downloadState?.status === 'error' || downloadState?.status === 'idle') {
+      autoInstallAfterDownloadRef.current = false
     }
-  }
+  }, [downloadState?.status, launchInstall])
 
   const installMode =
     appUpdate?.install_mode ??
     downloadState?.install_mode ??
-    (info.platform === 'windows' ? 'installer' : info.platform === 'macos' ? 'dmg' : 'browser')
+    (info.platform === 'windows' ? 'installer' : info.platform === 'macos' ? 'auto_restart' : 'browser')
   const readyForThisVersion =
     downloadState?.status === 'ready' &&
     Boolean(appUpdate?.latest_version) &&
@@ -402,7 +424,15 @@ function UpdateSection({info}: {info: AppInfo}) {
                 >
                   <Download size={13} aria-hidden="true" />
                   <span>
-                    {installing ? '正在启动…' : installMode === 'dmg' ? '打开安装包' : '退出并安装更新'}
+                    {installing
+                      ? installMode === 'auto_restart'
+                        ? '正在更新并重启…'
+                        : '正在启动…'
+                      : installMode === 'auto_restart'
+                        ? '立即更新并重启'
+                        : installMode === 'dmg'
+                          ? '打开安装包'
+                          : '退出并安装更新'}
                   </span>
                 </button>
               ) : downloading ? (
@@ -420,7 +450,7 @@ function UpdateSection({info}: {info: AppInfo}) {
                   onClick={() => void startInAppDownload()}
                 >
                   <Download size={13} aria-hidden="true" />
-                  <span>应用内下载更新</span>
+                  <span>{installMode === 'auto_restart' ? '下载并更新重启' : '下载并安装更新'}</span>
                 </button>
               ) : appUpdate.download_url ? (
                 <a

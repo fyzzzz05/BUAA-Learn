@@ -5,6 +5,7 @@ import {isActive, sameJobs} from './jobPolling'
 import type {AppInfo, AppStatePayload, AppUpdate, JobItem} from './types'
 import {readStorage, writeStorage} from '@/shared/lib/format'
 import {
+  UPDATE_BACKGROUND_CHECK_INTERVAL_MS,
   UPDATE_CHECK_STORAGE_KEY,
   readCachedUpdate,
   shouldRunSilentUpdateCheck,
@@ -131,7 +132,7 @@ export function AppProvider({children}: {children: ReactNode}) {
     void refresh()
   }, [refresh])
 
-  // Silent startup + periodic update check (1h throttled per installed version) for Tauri builds.
+  // Automatic startup update check (5m cooldown per launch) + hourly background check.
   useEffect(() => {
     let active = true
     let timer: number | undefined
@@ -147,7 +148,7 @@ export function AppProvider({children}: {children: ReactNode}) {
           timer = window.setTimeout(() => {
             if (!active) return
             void checkAppUpdate().catch(() => undefined)
-          }, 1500)
+          }, 1200)
         }
         interval = window.setInterval(() => {
           if (!active) return
@@ -155,7 +156,7 @@ export function AppProvider({children}: {children: ReactNode}) {
           if (shouldRunSilentUpdateCheck(latestCache, info.version)) {
             void checkAppUpdate().catch(() => undefined)
           }
-        }, 30 * 60 * 1000)
+        }, UPDATE_BACKGROUND_CHECK_INTERVAL_MS)
       })
       .catch(() => undefined)
     return () => {

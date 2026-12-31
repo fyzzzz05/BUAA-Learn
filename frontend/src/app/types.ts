@@ -17,7 +17,7 @@ export interface AppUpdateDownloadState {
   total_bytes: number | null
   progress: number | null
   error: string | null
-  install_mode: 'installer' | 'dmg' | 'browser'
+  install_mode: 'installer' | 'auto_restart' | 'dmg' | 'browser'
 }
 
 export interface AppUpdate {
@@ -29,7 +29,7 @@ export interface AppUpdate {
   asset_name: string | null
   size?: number | null
   sha256?: string | null
-  install_mode?: 'installer' | 'dmg' | 'browser'
+  install_mode?: 'installer' | 'auto_restart' | 'dmg' | 'browser'
   can_download_in_app?: boolean
   download_state?: AppUpdateDownloadState
   notes: string

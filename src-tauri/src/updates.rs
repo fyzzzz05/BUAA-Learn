@@ -64,7 +64,80 @@ fn target(platform: &str, arch: &str) -> Option<&'static str> {
 pub fn install_mode(platform: &str) -> &'static str {
     match platform {
         "windows" => "installer",
-        "macos" => "dmg",
+        "macos" => "auto_restart",
+        _ => "browser",
+    }
+}
+
+pub fn current_macos_app_bundle() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let exe = std::env::current_exe().ok()?;
+        let bundle = find_macos_app_bundle(&exe)?;
+        if is_writable_app_bundle(&bundle) {
+            return Some(bundle);
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn find_macos_app_bundle(exe: &Path) -> Option<PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name().and_then(|s| s.to_str()) != Some("MacOS") {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name().and_then(|s| s.to_str()) != Some("Contents") {
+        return None;
+    }
+    let app_bundle = contents_dir.parent()?;
+    if app_bundle.extension().and_then(|s| s.to_str()) != Some("app") {
+        return None;
+    }
+    let text = app_bundle.to_string_lossy();
+    if text.starts_with("/Volumes/") || text.contains("/AppTranslocation/") {
+        return None;
+    }
+    Some(app_bundle.to_path_buf())
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_writable_app_bundle(bundle: &Path) -> bool {
+    let Some(parent) = bundle.parent() else {
+        return false;
+    };
+    let probe = parent.join(format!(
+        ".buaa-learn-update-probe-{}-{:x}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0)
+    ));
+    match disk::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = disk::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+pub fn runtime_install_mode() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "installer",
+        "macos" => {
+            if current_macos_app_bundle().is_some() {
+                "auto_restart"
+            } else {
+                "dmg"
+            }
+        }
         _ => "browser",
     }
 }
@@ -320,7 +393,7 @@ impl DownloadState {
             "total_bytes": self.total_bytes,
             "progress": progress,
             "error": self.error,
-            "install_mode": install_mode(std::env::consts::OS),
+            "install_mode": runtime_install_mode(),
         })
     }
 }
@@ -743,6 +816,7 @@ pub async fn check(manager: &UpdateManager, data_dir: &Path) -> Result<Value, &'
     manager.record_target(data_dir, update_target);
 
     let mut payload = response(&current, latest.as_ref(), std::env::consts::OS);
+    payload["install_mode"] = json!(runtime_install_mode());
     payload["download_state"] = manager.status();
     Ok(payload)
 }
@@ -915,5 +989,31 @@ mod tests {
                 &Url::parse(&installer(&Version::new(0, 4, 0), suffix).1).unwrap()
             ));
         }
+    }
+
+    #[test]
+    fn macos_app_bundle_detection_rejects_dmg_and_translocated_paths() {
+        assert_eq!(
+            find_macos_app_bundle(Path::new(
+                "/Applications/BUAA Learn.app/Contents/MacOS/buaa-learn"
+            )),
+            Some(PathBuf::from("/Applications/BUAA Learn.app"))
+        );
+        assert_eq!(
+            find_macos_app_bundle(Path::new(
+                "/Volumes/BUAA Learn/BUAA Learn.app/Contents/MacOS/buaa-learn"
+            )),
+            None
+        );
+        assert_eq!(
+            find_macos_app_bundle(Path::new(
+                "/private/var/folders/xx/AppTranslocation/123/d/BUAA Learn.app/Contents/MacOS/buaa-learn"
+            )),
+            None
+        );
+        assert_eq!(
+            find_macos_app_bundle(Path::new("/Users/dev/target/debug/buaa-learn")),
+            None
+        );
     }
 }

@@ -86,7 +86,7 @@ pub trait SaveFileHost: Send + Sync {
 }
 
 pub trait UpdateInstallHost: Send + Sync {
-    fn launch_installer(&self, path: &std::path::Path) -> Result<(), String>;
+    fn launch_installer(&self, path: &std::path::Path) -> Result<&'static str, &'static str>;
 }
 
 pub struct BridgeConfig {
@@ -646,15 +646,12 @@ async fn update_install(State(state): State<Shared>) -> ApiResult {
         let path = updates
             .verified_installer(&root)
             .map_err(|msg| ApiError(StatusCode::BAD_REQUEST, msg))?;
-        host.launch_installer(&path).map_err(|_| {
-            ApiError(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "无法启动安装程序，请尝试在浏览器下载",
-            )
-        })?;
+        let mode = host
+            .launch_installer(&path)
+            .map_err(|msg| ApiError(StatusCode::INTERNAL_SERVER_ERROR, msg))?;
         Ok(json!({
             "ok": true,
-            "install_mode": crate::updates::install_mode(std::env::consts::OS)
+            "install_mode": mode
         }))
     })
     .await

@@ -2,7 +2,8 @@ import type {AppUpdate} from '@/app/types'
 
 export const UPDATE_CHECK_STORAGE_KEY = 'buaa-update-check-v1'
 export const UPDATE_DISMISSED_STORAGE_KEY = 'buaa-update-dismissed-v1'
-export const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000
+export const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000
+export const UPDATE_BACKGROUND_CHECK_INTERVAL_MS = 60 * 60 * 1000
 
 export interface CachedUpdateCheck {
   checkedAt: number
@@ -36,7 +37,7 @@ export function readCachedUpdate(cache: unknown, currentVersion: string): AppUpd
   return cache.result
 }
 
-/** Throttle silent update checks to once every 1h per installed version. */
+/** Check on each app launch with a short 5-minute cooldown to avoid burst API calls. */
 export function shouldRunSilentUpdateCheck(
   cache: unknown,
   currentVersion: string,
