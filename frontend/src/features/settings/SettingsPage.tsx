@@ -19,6 +19,10 @@ import {Switch} from '@/shared/ui/switch'
 import {SkeletonBlock} from '@/shared/ui/workbench'
 import {ModelSetupWorkspace} from './ModelSetupWorkspace'
 import {
+  formatSanitizedDiagnostics,
+  type SchoolDiagnosticsResponse,
+} from './diagnostics'
+import {
   buildAiSetupPrompt,
   buildCliStatusCommand,
   buildMcpClientConfig,
@@ -663,19 +667,16 @@ export function SettingsPage({initialTab}: {initialTab?: string}) {
   }
 
   async function copyDiagnostics() {
-    const coursesCount = state?.courses.length ?? 0
-    const automationsOn = (state?.automations ?? []).filter(a => a.enabled).length
-    const info = appInfo ?? (await api<AppInfo>('/app/info').catch(() => null))
-    const runtime = info ? 'Tauri v' + info.version : 'Tauri'
-    const lines = [
-      'BUAA Learn Diagnostics (Sanitized)',
-      `- Runtime: ${runtime}`,
-      `- Platform: ${info ? `${info.platform} ${info.arch}` : navigator.platform || 'unknown'}`,
-      `- Semester: ${state?.semester?.id || 'unset'}`,
-      `- Courses: ${coursesCount} (Automations enabled: ${automationsOn})`,
-      `- Model configured: ${state?.model.ready ? 'yes' : 'no'} (${state?.model.model || 'none'})`,
-      `- Logged in: ${state?.auth?.logged_in ? 'yes' : 'no'}`,
-    ].join('\n')
+    const [info, schoolDiagnostics] = await Promise.all([
+      appInfo ? Promise.resolve(appInfo) : api<AppInfo>('/app/info').catch(() => null),
+      api<SchoolDiagnosticsResponse>('/diagnostics/school').catch(() => null),
+    ])
+    const lines = formatSanitizedDiagnostics({
+      state,
+      appInfo: info,
+      schoolDiagnostics,
+      navigatorPlatform: navigator.platform,
+    })
     try {
       await navigator.clipboard.writeText(lines)
       setCopiedDiag(true)

@@ -62,7 +62,7 @@ pub struct PlatformSummary {
 
 fn platform_groups(body: &str) -> Option<Vec<Value>> {
     let mut body: Value = serde_json::from_str(body).ok()?;
-    if body["success"] != true || body["result"]["code"].as_f64() != Some(200.0) {
+    if body["success"] != true || !matches!(json_code(&body["result"]), Some(0 | 200)) {
         return None;
     }
     match body.get_mut("result")?.get_mut("data")?.take() {
@@ -303,7 +303,7 @@ pub fn parse_segments(body: &str) -> Result<Vec<Segment>, MaterialError> {
         return Err(MaterialError::RequestFailed);
     }
     let groups = match body.get("list") {
-        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Null) => Vec::new(),
         Some(Value::Array(rows)) => rows.clone(),
         _ => return Err(MaterialError::InvalidTranscript),
     };
@@ -426,7 +426,6 @@ mod tests {
             "{}",
             r#"{"success":true}"#,
             r#"{"success":1,"result":{"code":200,"data":[]}}"#,
-            r#"{"success":true,"result":{"code":"200","data":[]}}"#,
             r#"{"success":true,"result":{"code":500,"data":[]}}"#,
             r#"{"success":true,"result":{"code":200,"data":{}}}"#,
         ] {

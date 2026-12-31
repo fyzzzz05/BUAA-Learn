@@ -573,7 +573,11 @@ impl AuthManager {
                 return Err(Error::RecordingAuth.into());
             };
             s.set_recording_token(grant.token)?;
-            grant.course_id
+            drop(state);
+            self.checkpoint(a, s)?;
+            grant
+                .course_id
+                .filter(|id| crate::transport::valid_course_id(id))
         } else {
             None
         };
@@ -599,17 +603,17 @@ impl AuthManager {
         }
         let preserve_auth = matches!(
             result,
-            Err(
-                SyncError::Network(Error::MissingMaterials | Error::NoRecordingEntry)
-                    | SyncError::LocalStorage(_)
-            )
+            Err(SyncError::Network(
+                Error::MissingMaterials
+                    | Error::NoRecordingEntry
+                    | Error::ApiBusinessError { .. }
+                    | Error::ParseError { .. }
+                    | Error::NonJsonResponse { .. }
+            ) | SyncError::LocalStorage(_))
         );
         let err_msg = match result {
             Ok(()) => None,
-            Err(
-                e @ (SyncError::Network(Error::MissingMaterials | Error::NoRecordingEntry)
-                | SyncError::LocalStorage(_)),
-            ) => Some(message(e)),
+            Err(e) if preserve_auth => Some(message(e)),
             Err(e) => {
                 match &e {
                     SyncError::Network(Error::LoginRequired) => {

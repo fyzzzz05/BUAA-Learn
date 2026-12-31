@@ -277,6 +277,7 @@ async fn start_with_refinements(
             axum::routing::delete(search_service::remove),
         )
         .route("/api/app/info", get(app_info))
+        .route("/api/diagnostics/school", get(school_diagnostics))
         .route("/api/app/check-update", post(check_update))
         .route("/api/app/update/status", get(update_status))
         .route("/api/app/update/download", post(update_download))
@@ -542,6 +543,66 @@ async fn app_info(State(state): State<Shared>) -> Json<Value> {
         "can_open_data_dir":cfg!(desktop),
         "can_pick_save_path":state.save_host.is_some()
     }))
+}
+
+async fn school_diagnostics(State(state): State<Shared>) -> ApiResult {
+    let auth_raw = state.auth.status();
+    let auth_message = buaa_core::network::redact_diagnostic_text(
+        auth_raw["message"].as_str().unwrap_or_default(),
+    );
+    let auth = json!({
+        "state": auth_raw["state"],
+        "logged_in": auth_raw["logged_in"],
+        "recording_authorized": auth_raw["recording_authorized"],
+        "message": auth_message,
+    });
+    let school_events = buaa_core::network::recent_school_diagnostics();
+    database(state, move |store, owner, _| {
+        let mut failed_jobs: Vec<Value> = if owner.is_empty() {
+            Vec::new()
+        } else {
+            store
+                .list(owner, Kind::Job)?
+                .into_iter()
+                .filter(|job| matches!(job["status"].as_str(), Some("failed" | "interrupted")))
+                .collect()
+        };
+        failed_jobs.sort_by(|a, b| {
+            b["updated_at"]
+                .as_str()
+                .unwrap_or_default()
+                .cmp(a["updated_at"].as_str().unwrap_or_default())
+        });
+        let failed_jobs: Vec<Value> = failed_jobs
+            .into_iter()
+            .take(10)
+            .map(|job| {
+                let message = buaa_core::network::redact_diagnostic_text(
+                    job["message"].as_str().unwrap_or_default(),
+                );
+                let mut item = json!({
+                    "kind": job["kind"].as_str().unwrap_or_default(),
+                    "status": job["status"].as_str().unwrap_or_default(),
+                    "updated_at": job["updated_at"].as_str().unwrap_or_default(),
+                    "message": message,
+                });
+                if let Some(label) = job["target_label"]
+                    .as_str()
+                    .map(buaa_core::network::redact_diagnostic_text)
+                    .filter(|s| !s.is_empty())
+                {
+                    item["target_label"] = json!(label);
+                }
+                item
+            })
+            .collect();
+        Ok(json!({
+            "auth": auth,
+            "failed_jobs": failed_jobs,
+            "school_events": school_events,
+        }))
+    })
+    .await
 }
 
 async fn check_update(State(state): State<Shared>) -> ApiResult {

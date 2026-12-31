@@ -32,6 +32,19 @@ impl Transport for ReqwestTransport {
         }
         let response = outgoing.send().map_err(|_| NetworkError::Transport)?;
         if response.status().is_redirection() {
+            if request
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("Authorization"))
+                && response
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| response.url().join(v).ok())
+                    .is_some_and(|url| crate::sso::valid_entry(&url) && login_url(&url))
+            {
+                return Err(NetworkError::RecordingAuth);
+            }
             return Err(NetworkError::Transport);
         }
         Ok(Response {
@@ -47,73 +60,288 @@ pub trait SchoolTransport: Transport + Send {
 fn find_id(v: &serde_json::Value) -> Option<String> {
     match v {
         serde_json::Value::Object(m) => match m.get("course_id") {
-            Some(serde_json::Value::String(s)) if !s.is_empty() => Some(s.clone()),
-            Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+            Some(serde_json::Value::String(s)) if valid_course_id(s) => Some(s.clone()),
+            Some(serde_json::Value::Number(n)) if n.as_u64().is_some_and(|n| n > 0) => {
+                Some(n.to_string())
+            }
             _ => m.values().find_map(find_id),
         },
         serde_json::Value::Array(a) => a.iter().find_map(find_id),
         _ => None,
     }
 }
+pub(crate) fn valid_course_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "0"
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn login_url(url: &url::Url) -> bool {
+    matches!(url.path().trim_end_matches('/'), "/login" | "/cas/login")
+}
+
+fn entry_body(raw: &str, status: u16) -> Result<String, NetworkError> {
+    use buaa_core::network::{
+        check_recording_response, record_school_diagnostic, recording_login_page,
+        summarize_json_shape, summarize_raw_shape,
+    };
+    use NetworkError::*;
+    let endpoint = "recording-entry";
+    let unavailable = |s: &str| {
+        [
+            "未开通录播",
+            "未开通课堂录播",
+            "未开通课程录播",
+            "暂无录播",
+            "没有开通录播",
+        ]
+        .iter()
+        .any(|m| s.contains(m))
+    };
+    if let Ok(body) = serde_json::from_str::<serde_json::Value>(raw) {
+        match check_recording_response(&body, endpoint) {
+            Err(ApiBusinessError {
+                code,
+                detail: Some(ref text),
+                ..
+            }) if unavailable(text) => {
+                record_school_diagnostic(
+                    endpoint,
+                    Some(status),
+                    code,
+                    "no_recording_entry",
+                    summarize_json_shape(&body),
+                    Some(text),
+                );
+                return Err(NoRecordingEntry);
+            }
+            Err(err) => {
+                let (code, kind, detail) = match &err {
+                    RecordingAuth => (None, "auth", None),
+                    ApiBusinessError { code, detail, .. } => (*code, "business", detail.as_deref()),
+                    ParseError { stage, .. } => (None, "parse", Some(*stage)),
+                    _ => (None, "invalid", None),
+                };
+                record_school_diagnostic(
+                    endpoint,
+                    Some(status),
+                    code,
+                    kind,
+                    summarize_json_shape(&body),
+                    detail,
+                );
+                return Err(err);
+            }
+            Ok(()) => {}
+        }
+        return find_id(&body).ok_or_else(|| {
+            if ["msg", "message", "errMsg"]
+                .iter()
+                .any(|k| body[*k].as_str().is_some_and(unavailable))
+            {
+                record_school_diagnostic(
+                    endpoint,
+                    Some(status),
+                    None,
+                    "no_recording_entry",
+                    summarize_json_shape(&body),
+                    Some("这门课程未开通课堂录播"),
+                );
+                NoRecordingEntry
+            } else {
+                record_school_diagnostic(
+                    endpoint,
+                    Some(status),
+                    None,
+                    "parse",
+                    summarize_json_shape(&body),
+                    Some("录播入口缺少课程标识"),
+                );
+                ParseError {
+                    endpoint,
+                    stage: "录播入口缺少课程标识",
+                }
+            }
+        });
+    }
+    if recording_login_page(raw) {
+        record_school_diagnostic(
+            endpoint,
+            Some(status),
+            None,
+            "auth",
+            summarize_raw_shape(raw),
+            Some("录播入口返回登录页"),
+        );
+        return Err(RecordingAuth);
+    }
+    if unavailable(raw) {
+        record_school_diagnostic(
+            endpoint,
+            Some(status),
+            None,
+            "no_recording_entry",
+            summarize_raw_shape(raw),
+            Some("这门课程未开通课堂录播"),
+        );
+        return Err(NoRecordingEntry);
+    }
+    // Read only literal numeric identifiers, never execute scripts or follow embedded URLs.
+    static ID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"["']course_id["']\s*:\s*["']?([1-9][0-9]{0,18})["']?\s*[,}]"#).unwrap()
+    });
+    if raw.trim_start().starts_with('<') {
+        let mut ids = ID.captures_iter(raw);
+        if let Some(first) = ids.next() {
+            if ids.all(|v| v[1] == first[1]) {
+                return Ok(first[1].into());
+            }
+        }
+    }
+    record_school_diagnostic(
+        endpoint,
+        Some(status),
+        None,
+        "non_json",
+        summarize_raw_shape(raw),
+        None,
+    );
+    Err(NonJsonResponse { endpoint, status })
+}
 impl SchoolTransport for ReqwestTransport {
     fn recording_id(&self, mut entry: url::Url) -> Result<String, NetworkError> {
-        use NetworkError::{
-            NoRecordingEntry, NonJsonResponse, ParseError, RecordingAuth, Transport,
-        };
+        use buaa_core::network::record_school_diagnostic;
+        use NetworkError::{NonJsonResponse, ParseError, RecordingAuth, Transport};
         for _ in 0..10 {
             if !crate::sso::valid_entry(&entry) {
+                record_school_diagnostic(
+                    "recording-entry",
+                    None,
+                    None,
+                    "parse",
+                    "redirect_host".into(),
+                    Some("录播跳转地址不受信任"),
+                );
                 return Err(ParseError {
                     endpoint: "recording-entry",
                     stage: "录播跳转地址不受信任",
                 });
             }
+            if login_url(&entry) {
+                record_school_diagnostic(
+                    "recording-entry",
+                    None,
+                    None,
+                    "auth",
+                    "redirect_login".into(),
+                    Some("录播跳转至登录页"),
+                );
+                return Err(RecordingAuth);
+            }
             if let Some((_, id)) = entry
                 .query_pairs()
-                .find(|(k, v)| k == "course_id" && !v.is_empty())
+                .find(|(k, v)| k == "course_id" && valid_course_id(v))
             {
                 return Ok(id.into_owned());
             }
-            let r = self
-                .client
-                .get(entry.clone())
-                .send()
-                .map_err(|_| Transport)?;
+            let r = self.client.get(entry.clone()).send().map_err(|_| {
+                record_school_diagnostic(
+                    "recording-entry",
+                    None,
+                    None,
+                    "transport",
+                    "transport_error".into(),
+                    None,
+                );
+                Transport
+            })?;
             let status = r.status().as_u16();
-            if matches!(status, 401 | 403) {
+            if matches!(status, 401 | 403 | 419 | 440) {
+                record_school_diagnostic(
+                    "recording-entry",
+                    Some(status),
+                    None,
+                    "auth",
+                    "http_auth".into(),
+                    None,
+                );
                 return Err(RecordingAuth);
             }
             if status >= 500 {
+                record_school_diagnostic(
+                    "recording-entry",
+                    Some(status),
+                    None,
+                    "transport",
+                    "http_5xx".into(),
+                    None,
+                );
                 return Err(Transport);
             }
             if !r.status().is_redirection() {
                 if !r.status().is_success() {
+                    record_school_diagnostic(
+                        "recording-entry",
+                        Some(status),
+                        None,
+                        "non_json",
+                        "http_error".into(),
+                        None,
+                    );
                     return Err(NonJsonResponse {
                         endpoint: "recording-entry",
                         status,
                     });
                 }
-                let body: serde_json::Value = r.json().map_err(|_| NonJsonResponse {
-                    endpoint: "recording-entry",
-                    status,
-                })?;
-                return find_id(&body).ok_or(NoRecordingEntry);
+                return entry_body(&r.text().map_err(|_| Transport)?, status);
             }
             let next = entry
                 .join(
                     r.headers()
                         .get("location")
                         .and_then(|s| s.to_str().ok())
-                        .ok_or(ParseError {
-                            endpoint: "recording-entry",
-                            stage: "录播入口缺少跳转地址",
+                        .ok_or_else(|| {
+                            record_school_diagnostic(
+                                "recording-entry",
+                                Some(status),
+                                None,
+                                "parse",
+                                "redirect_missing_location".into(),
+                                Some("录播入口缺少跳转地址"),
+                            );
+                            ParseError {
+                                endpoint: "recording-entry",
+                                stage: "录播入口缺少跳转地址",
+                            }
                         })?,
                 )
-                .map_err(|_| ParseError {
-                    endpoint: "recording-entry",
-                    stage: "录播入口跳转地址格式异常",
+                .map_err(|_| {
+                    record_school_diagnostic(
+                        "recording-entry",
+                        Some(status),
+                        None,
+                        "parse",
+                        "redirect_bad_location".into(),
+                        Some("录播入口跳转地址格式异常"),
+                    );
+                    ParseError {
+                        endpoint: "recording-entry",
+                        stage: "录播入口跳转地址格式异常",
+                    }
                 })?;
             entry = crate::sso::upgrade_recording_url(&next).unwrap_or(next);
         }
+        record_school_diagnostic(
+            "recording-entry",
+            None,
+            None,
+            "parse",
+            "redirect_limit".into(),
+            Some("录播入口重定向次数过多"),
+        );
         Err(ParseError {
             endpoint: "recording-entry",
             stage: "录播入口重定向次数过多",
@@ -206,5 +434,39 @@ mod tests {
             destination.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+    }
+    #[test]
+    fn entry_distinguishes_login_unavailable_and_unknown_html() {
+        use NetworkError::*;
+        assert_eq!(
+            entry_body("<form action='/cas/login'>", 200),
+            Err(RecordingAuth)
+        );
+        assert_eq!(
+            entry_body("<p>本课程未开通录播</p>", 200),
+            Err(NoRecordingEntry)
+        );
+        assert_eq!(
+            entry_body(r#"<script>var data={"course_id":"456"}</script>"#, 200),
+            Ok("456".into())
+        );
+        for raw in [
+            "<html>gateway</html>",
+            r#"<a href="https://evil.example/?course_id=77">"#,
+            r#"<script>[{"course_id":12},{"course_id":34}]</script>"#,
+        ] {
+            assert!(matches!(entry_body(raw, 200), Err(NonJsonResponse { .. })));
+        }
+        assert!(matches!(
+            entry_body(r#"{"code":5009,"course_id":17}"#, 200),
+            Err(ApiBusinessError {
+                code: Some(5009),
+                ..
+            })
+        ));
+        assert!(matches!(
+            entry_body(r#"{"course_id":0}"#, 200),
+            Err(ParseError { .. })
+        ));
     }
 }

@@ -101,6 +101,30 @@ pub struct CanonicalLesson {
     pub clues: Vec<CourseClue>,
     image_hashes: Vec<String>,
 }
+impl CanonicalLesson {
+    /// The index and missing-material notices alone are not lesson content.
+    pub fn has_export_content(&self, options: &CustomPackOptions, format: PackFormat) -> bool {
+        if format == PackFormat::Pdf {
+            return !self.image_hashes.is_empty();
+        }
+        (options.include_summary
+            && self
+                .lesson
+                .summary
+                .as_ref()
+                .is_some_and(|s| s != &Default::default()))
+            || (options.include_chapters && !self.lesson.chapters.is_empty())
+            || (options.include_transcript && !self.lesson.transcript.is_empty())
+            || (options.include_clues && !self.clues.is_empty())
+            || (options.include_slides_pdf && !self.image_hashes.is_empty())
+    }
+}
+
+impl PackPreset {
+    pub fn options(&self) -> CustomPackOptions {
+        render::options(self)
+    }
+}
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
