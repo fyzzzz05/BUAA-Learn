@@ -94,7 +94,7 @@ test('falls back to store jobs when school diagnostics endpoint is unavailable',
           target_label: '工程伦理',
           status: 'failed',
           updated_at: '2026-12-31T03:56:00Z',
-          message: '打开录播课程失败：学校接口返回了异常页面（HTTP 200）',
+          message: '获取课次资源失败：学号 23371234 / SY2306123 无权限（错误码 4003）',
         },
         {
           id: 'j2',
@@ -111,6 +111,10 @@ test('falls back to store jobs when school diagnostics endpoint is unavailable',
   assert.match(report, /recording_authorized=no/)
   assert.match(report, /Recent failed jobs \(1\):/)
   assert.match(report, /工程伦理/)
+  assert.match(report, /\[redacted\]/)
+  assert.match(report, /4003/)
+  assert.equal(report.includes('23371234'), false)
+  assert.equal(report.includes('SY2306123'), false)
   assert.equal(report.includes('同步完成'), false)
   assert.match(report, /Recent school API errors: none/)
 })

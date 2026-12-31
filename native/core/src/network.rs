@@ -140,6 +140,78 @@ impl DiagnosticRing {
 static SCHOOL_DIAGNOSTICS: LazyLock<Mutex<DiagnosticRing>> =
     LazyLock::new(|| Mutex::new(DiagnosticRing::default()));
 
+pub fn redact_diagnostic_text(raw: &str) -> String {
+    let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return String::new();
+    }
+    let lower = normalized.to_ascii_lowercase();
+    if ["<html", "<!doctype"].iter().any(|tag| lower.contains(tag)) {
+        return "[html]".into();
+    }
+    let mut out = String::with_capacity(normalized.len());
+    for (idx, word) in normalized.split(' ').enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        let wlower = word.to_ascii_lowercase();
+        let redacted_word = if wlower.contains("http://")
+            || wlower.contains("https://")
+            || [
+                "bearer",
+                "token=",
+                "signature=",
+                "ticket=",
+                "cookie=",
+                "password=",
+                "access_token",
+                "sessionid",
+            ]
+            .iter()
+            .any(|k| wlower.contains(k))
+            || word.contains('<')
+        {
+            "[redacted]".to_owned()
+        } else {
+            redact_identifiers_in_token(word)
+        };
+        out.push_str(&redacted_word);
+    }
+    out.chars().take(160).collect()
+}
+
+fn redact_identifiers_in_token(token: &str) -> String {
+    let mut out = String::with_capacity(token.len());
+    let chars: Vec<char> = token.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '-') {
+            let start = i;
+            while i < chars.len()
+                && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '-'))
+            {
+                i += 1;
+            }
+            let run: String = chars[start..i].iter().collect();
+            let digit_count = run.chars().filter(|c| c.is_ascii_digit()).count();
+            let max_digit_run = run
+                .split(|c: char| !c.is_ascii_digit())
+                .map(str::len)
+                .max()
+                .unwrap_or(0);
+            if run.len() >= 24 || max_digit_run >= 7 || (digit_count >= 7 && run.len() <= 14) {
+                out.push_str("[redacted]");
+            } else {
+                out.push_str(&run);
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 fn sanitize_diagnostic_detail(raw: &str) -> Option<String> {
     let sanitized = sanitize_school_message(raw)?;
     // Guard against student IDs or long numeric/opaque identifiers slipping through.
@@ -2311,6 +2383,13 @@ mod tests {
             sanitize_diagnostic_detail("课程未开放回放权限"),
             Some("课程未开放回放权限".into())
         );
+        let redacted_job = redact_diagnostic_text(
+            "获取课次资源失败：学号 23371234 / SY2306123 无权限（错误码 4003）",
+        );
+        assert!(!redacted_job.contains("23371234"));
+        assert!(!redacted_job.contains("SY2306123"));
+        assert!(redacted_job.contains("4003"));
+        assert!(redacted_job.contains("[redacted]"));
     }
 
     #[test]

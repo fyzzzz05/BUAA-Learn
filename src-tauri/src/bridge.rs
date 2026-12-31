@@ -547,11 +547,14 @@ async fn app_info(State(state): State<Shared>) -> Json<Value> {
 
 async fn school_diagnostics(State(state): State<Shared>) -> ApiResult {
     let auth_raw = state.auth.status();
+    let auth_message = buaa_core::network::redact_diagnostic_text(
+        auth_raw["message"].as_str().unwrap_or_default(),
+    );
     let auth = json!({
         "state": auth_raw["state"],
         "logged_in": auth_raw["logged_in"],
         "recording_authorized": auth_raw["recording_authorized"],
-        "message": auth_raw["message"],
+        "message": auth_message,
     });
     let school_events = buaa_core::network::recent_school_diagnostics();
     database(state, move |store, owner, _| {
@@ -574,15 +577,18 @@ async fn school_diagnostics(State(state): State<Shared>) -> ApiResult {
             .into_iter()
             .take(10)
             .map(|job| {
+                let message = buaa_core::network::redact_diagnostic_text(
+                    job["message"].as_str().unwrap_or_default(),
+                );
                 let mut item = json!({
                     "kind": job["kind"].as_str().unwrap_or_default(),
                     "status": job["status"].as_str().unwrap_or_default(),
                     "updated_at": job["updated_at"].as_str().unwrap_or_default(),
-                    "message": job["message"].as_str().unwrap_or_default(),
+                    "message": message,
                 });
                 if let Some(label) = job["target_label"]
                     .as_str()
-                    .map(str::trim)
+                    .map(buaa_core::network::redact_diagnostic_text)
                     .filter(|s| !s.is_empty())
                 {
                     item["target_label"] = json!(label);

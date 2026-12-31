@@ -33,6 +33,19 @@ function compactText(raw?: string | null): string {
   return (raw ?? '').replace(/\s+/g, ' ').trim()
 }
 
+export function redactDiagnosticText(raw?: string | null): string {
+  const normalized = compactText(raw)
+  if (!normalized) return ''
+  if (/<html|<!doctype/i.test(normalized)) return '[html]'
+  return normalized
+    .replace(/https?:\/\/\S+/gi, '[redacted]')
+    .replace(/\b(bearer|token|signature|ticket|cookie|password|access_token|sessionid)\s*[:=]?\s*\S+/gi, '[redacted]')
+    .replace(/<[^>]*>/g, '[redacted]')
+    .replace(/[A-Za-z0-9_-]{24,}/g, '[redacted]')
+    .replace(/[A-Za-z]{0,4}\d{7,}[A-Za-z0-9_-]*/g, '[redacted]')
+    .slice(0, 160)
+}
+
 function fallbackFailedJobs(jobs?: JobItem[]): SanitizedFailedJob[] {
   if (!Array.isArray(jobs)) return []
   return jobs
@@ -66,7 +79,7 @@ export function formatSanitizedDiagnostics(input: {
   const recordingAuthorized =
     schoolDiagnostics?.auth?.recording_authorized ?? state?.auth?.recording_authorized ?? false
   const authState = schoolDiagnostics?.auth?.state ?? state?.auth?.state ?? 'unknown'
-  const authMessage = compactText(schoolDiagnostics?.auth?.message ?? state?.auth?.message)
+  const authMessage = redactDiagnosticText(schoolDiagnostics?.auth?.message ?? state?.auth?.message)
 
   const failedJobs =
     schoolDiagnostics?.failed_jobs !== undefined
@@ -90,8 +103,8 @@ export function formatSanitizedDiagnostics(input: {
     lines.push(`- Recent failed jobs (${failedJobs.length}):`)
     for (const job of failedJobs) {
       const time = compactText(job.updated_at) || 'unknown-time'
-      const label = compactText(job.target_label)
-      const msg = compactText(job.message) || job.status
+      const label = redactDiagnosticText(job.target_label)
+      const msg = redactDiagnosticText(job.message) || job.status
       lines.push(`  - [${time}] ${job.kind}${label ? ` (${label})` : ''}: ${msg}`)
     }
   }
@@ -108,7 +121,7 @@ export function formatSanitizedDiagnostics(input: {
       if (ev.http_status !== undefined) parts.push(`http=${ev.http_status}`)
       if (ev.business_code !== undefined) parts.push(`code=${ev.business_code}`)
       if (ev.shape) parts.push(`shape=${compactText(ev.shape)}`)
-      const detail = compactText(ev.detail)
+      const detail = redactDiagnosticText(ev.detail)
       if (detail) parts.push(`detail=${detail}`)
       lines.push(`  - ${parts.join(' | ')}`)
     }

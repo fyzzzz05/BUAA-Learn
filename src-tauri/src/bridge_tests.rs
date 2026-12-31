@@ -3739,7 +3739,7 @@ async fn school_diagnostics_endpoint_exposes_sanitized_auth_jobs_and_events() {
                 "target": "l1",
                 "target_label": "Operations Research · 第16周",
                 "status": "failed",
-                "message": "获取课次资源失败：当前课程未开放回放（错误码 4003）",
+                "message": "获取课次资源失败：学号 23371234 无权限（错误码 4003）",
                 "updated_at": "2026-12-31T04:00:00Z"
             }),
         )
@@ -3772,6 +3772,7 @@ async fn school_diagnostics_endpoint_exposes_sanitized_auth_jobs_and_events() {
     assert!(diag["auth"].get("profile").is_none());
     let serialized = diag.to_string();
     assert!(!serialized.contains(&owner));
+    assert!(!serialized.contains("23371234"));
     assert!(!serialized.contains("portal-token"));
     assert!(!serialized.contains("recording-token"));
     let failed_jobs = diag["failed_jobs"].as_array().unwrap();
@@ -3781,6 +3782,11 @@ async fn school_diagnostics_endpoint_exposes_sanitized_auth_jobs_and_events() {
         failed_jobs[0]["target_label"],
         "Operations Research · 第16周"
     );
+    assert!(failed_jobs[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("[redacted]"));
+    assert!(failed_jobs[0]["message"].as_str().unwrap().contains("4003"));
     assert!(diag["school_events"]
         .as_array()
         .unwrap()
