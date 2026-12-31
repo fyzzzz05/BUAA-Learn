@@ -59,7 +59,7 @@ fn stamp(seconds: f64) -> String {
 fn range(a: f64, b: f64) -> String {
     format!("[{}–{}]", stamp(a), stamp(b))
 }
-fn options(p: &PackPreset) -> CustomPackOptions {
+pub(super) fn options(p: &PackPreset) -> CustomPackOptions {
     if let PackPreset::Custom(o) = p {
         return o.clone();
     }

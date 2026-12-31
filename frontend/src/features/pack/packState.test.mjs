@@ -4,6 +4,7 @@ import {
   completedCourseJobKey,
   needsOverviewReconcile,
   resolvePackAvailability,
+  needsPackFetch,
   selectCourseRunState,
 } from './packState.ts'
 
@@ -129,4 +130,14 @@ test('selectCourseRunState ignores stale run state from a previously selected co
   assert.equal(selectCourseRunState(completedC1, 'c1')?.run_id, 'r1')
   assert.equal(selectCourseRunState(completedC1, 'c2'), null)
   assert.equal(selectCourseRunState(null, 'c1'), null)
+})
+
+test('retry empty or video-only legacy partials, skip genuine partials and unavailable recordings', () => {
+  const batch = {total: 1, pending: 0, failed: 0}
+  const needs = lesson => needsPackFetch({...batch, lessons: [lesson]}, 1, 0)
+  assert.equal(needs({...emptyPartialLesson, status: 'partial'}), true)
+  assert.equal(needs({...emptyPartialLesson, status: 'partial', has_video: true}), true)
+  assert.equal(needs({...emptyPartialLesson, status: 'no_recording'}), false)
+  assert.equal(needs({...partialWithSlides, status: 'partial'}), false)
+  assert.equal(needsPackFetch(null, 16, 0), true)
 })
