@@ -68,8 +68,29 @@ function cleanMarkdownInline(line: string): string {
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/__([^_]+)__/g, '$1')
+    .replace(/[（(]\s*#\d+(?:\s*[、,，]\s*#\d+)*\s*[）)]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+function summarizeHighlight(raw: string): string {
+  // Prefer the bold headline in changelog bullets (`**标题**（#123）：详细说明…`).
+  const boldLead = raw.match(/^(?:\*\*([^*]+)\*\*|__([^_]+)__)\s*(?:[（(][^）)]*[）)])?\s*[：:]/)
+  if (boldLead) {
+    const title = cleanMarkdownInline(boldLead[1] || boldLead[2] || '')
+    if (title) return title
+  }
+  let text = cleanMarkdownInline(raw)
+  if (text.length > 36) {
+    const firstClause = text.split(/[；;。]/)[0]?.trim()
+    if (firstClause && firstClause.length >= 6) {
+      text = firstClause
+    }
+  }
+  if (text.length > 36) {
+    text = `${text.slice(0, 35).trimEnd()}…`
+  }
+  return text
 }
 
 function isBoilerplateLine(line: string): boolean {
@@ -84,7 +105,7 @@ function isBoilerplateLine(line: string): boolean {
 }
 
 /** Extract concise user-facing highlights from GitHub Release markdown notes. */
-export function extractReleaseHighlights(notes: string | null | undefined, maxItems = 4): string[] {
+export function extractReleaseHighlights(notes: string | null | undefined, maxItems = 3): string[] {
   if (!notes || maxItems <= 0) return []
   const bullets: string[] = []
   const fallback: string[] = []
@@ -103,7 +124,7 @@ export function extractReleaseHighlights(notes: string | null | undefined, maxIt
 
     const bulletMatch = trimmed.match(/^(?:[-*•+]|\d+[.)])\s+(.+)$/)
     if (bulletMatch) {
-      const text = cleanMarkdownInline(bulletMatch[1])
+      const text = summarizeHighlight(bulletMatch[1])
       if (text && !isBoilerplateLine(text) && !seen.has(text)) {
         seen.add(text)
         bullets.push(text)
@@ -113,7 +134,7 @@ export function extractReleaseHighlights(notes: string | null | undefined, maxIt
     }
 
     if (fallback.length < maxItems) {
-      const text = cleanMarkdownInline(trimmed)
+      const text = summarizeHighlight(trimmed)
       if (text && !isBoilerplateLine(text) && !seen.has(text)) {
         seen.add(text)
         fallback.push(text)

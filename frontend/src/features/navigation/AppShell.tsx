@@ -327,7 +327,7 @@ function ShellInner({
   const [sessionHiddenUpdateVersion, setSessionHiddenUpdateVersion] = useState<string | null>(null)
 
   const updateHighlights = useMemo(
-    () => extractReleaseHighlights(appUpdate?.notes, 4),
+    () => extractReleaseHighlights(appUpdate?.notes, 3),
     [appUpdate?.notes],
   )
   const showUpdateCard = Boolean(
