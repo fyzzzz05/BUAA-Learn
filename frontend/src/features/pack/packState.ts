@@ -78,3 +78,9 @@ export function completedCourseJobKey(
     .sort()
     .join('|')
 }
+
+export function needsPackFetch(batch: BatchFetchState | null | undefined, total: number, available: number): boolean {
+  if (!batch) return total === 0 || available === 0
+  return batch.total === 0 || batch.pending > 0 || batch.failed > 0 ||
+    batch.lessons.some(item => item.status !== 'no_recording' && !hasExportableBatchMaterial(item))
+}

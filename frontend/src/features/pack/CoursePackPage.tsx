@@ -35,8 +35,10 @@ import {
 } from '@/shared/ui/workbench'
 import {
   completedCourseJobKey,
+  hasExportableBatchMaterial,
   needsOverviewReconcile,
   resolvePackAvailability,
+  needsPackFetch,
   selectCourseRunState,
   type CourseScopedRunState,
 } from './packState'
@@ -62,7 +64,7 @@ function normalizeToCustom(cfg: CoursePackConfig): CoursePackConfig {
     include_slides_pdf: isCustom ? Boolean(cfg.custom?.include_slides_pdf) : cfg.preset === 'full',
     include_transcript: isCustom ? Boolean(cfg.custom?.include_transcript) : cfg.preset !== 'light',
     include_summary: isCustom ? Boolean(cfg.custom?.include_summary) : true,
-    include_chapters: false,
+    include_chapters: isCustom ? Boolean(cfg.custom?.include_summary) : true,
     include_clues: false,
   }
   return {
@@ -180,6 +182,9 @@ export function CoursePackPage({
       prevBatchRunningRef.current = false
       reconciledKeyRef.current = ''
       setRunEntry(null)
+      setOverview(null)
+      setBatch(null)
+      setConfig(null)
       void loadCoursePack(selectedCourseId)
     }
   }, [selectedCourseId, loadCoursePack])
@@ -293,7 +298,7 @@ export function CoursePackPage({
     async (next: CoursePackConfig) => {
       const sanitizedCustom: CoursePackCustomConfig = {
         ...next.custom,
-        include_chapters: false,
+        include_chapters: next.custom.include_summary,
         include_clues: false,
       }
       const normalized: CoursePackConfig = {
@@ -322,7 +327,7 @@ export function CoursePackPage({
       if (!selectedCourseId || !config) return
       const sanitizedCustom: CoursePackCustomConfig = {
         ...config.custom,
-        include_chapters: false,
+        include_chapters: config.custom.include_summary,
         include_clues: false,
       }
       const format = deriveFormat(sanitizedCustom)
@@ -425,11 +430,14 @@ export function CoursePackPage({
 
   const summary = overview?.summary
   const {availableLessons, totalLessons} = resolvePackAvailability(overview, batch)
-  const incrementalCount = (summary?.new_lessons || 0) + (summary?.updated_lessons || 0)
+  const incrementalCount = overview?.lessons.filter(
+    item => item.status !== 'unchanged' && hasExportableBatchMaterial(item) &&
+      (!config?.custom.lesson_ids.length || config.custom.lesson_ids.includes(item.lesson_id)),
+  ).length ?? 0
   const hasLastExport = Boolean(overview?.last_export)
   const needsFetch = Boolean(
     state?.auth.logged_in &&
-      (totalLessons === 0 || (batch?.pending ?? 0) > 0 || (batch?.failed ?? 0) > 0),
+      needsPackFetch(batch, totalLessons, availableLessons),
   )
 
   const hasTextSelected = Boolean(
@@ -568,7 +576,7 @@ export function CoursePackPage({
                   [
                     ['include_slides_pdf', '课件 PDF'],
                     ['include_transcript', '字幕'],
-                    ['include_summary', '智学摘要'],
+                    ['include_summary', '智学摘要与章节'],
                   ] as const
                 ).map(([key, label]) => (
                   <label key={key} className="wb-pack-check-item">
@@ -621,9 +629,10 @@ export function CoursePackPage({
                               const nextIds = checked
                                 ? Array.from(new Set([...base, row.lesson_id]))
                                 : base.filter(id => id !== row.lesson_id)
+                              if (!nextIds.length) return
                               void saveConfig({
                                 ...config,
-                                custom: {...config.custom, lesson_ids: nextIds},
+                                custom: {...config.custom, lesson_ids: nextIds.length === allIds.length ? [] : nextIds},
                               })
                             }}
                           />

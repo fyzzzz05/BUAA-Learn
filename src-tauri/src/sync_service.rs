@@ -21,6 +21,18 @@ impl Batch {
             _ => false,
         }
     }
+    fn empty_summary(&self, items: &[Value]) -> String {
+        let scope = match (self.scope.as_deref(), self.start_date) {
+            (Some("daily"), Some(start)) => format!("{start} 起"),
+            (Some("backfill"), _) => "全课程".into(),
+            _ => "本次范围内".into(),
+        };
+        let checked = items
+            .iter()
+            .filter(|l| self.matches(l) && l["status"] != "no_recording")
+            .count();
+        format!("{scope}无待获取材料（检查 {checked} 讲回放）")
+    }
     fn matches(&self, l: &Value) -> bool {
         match self.scope.as_deref() {
             Some("daily") => field(l, "date")
@@ -378,16 +390,17 @@ impl SyncService {
                     if fresh_rid.is_empty() || fresh_rid == "0" || cid.is_empty() {
                         return Ok(());
                     }
+                    let mut records = vec![
+                        json!({"kind":"course","id":cid,"body":{"recording_id":fresh_rid,"no_recording":false}}),
+                    ];
+                    // Preserve an explicit per-lesson override from the recording catalogue.
+                    if lesson_rid.is_empty() || lesson_rid == course_rid {
+                        records.push(json!({"kind":"lesson","id":id,"body":{"course_id":cid,"recording_course_id":fresh_rid}}));
+                    }
                     self.db
                         .lock()
                         .unwrap()
-                        .merge_school_records(
-                            o,
-                            &[
-                                json!({"kind":"course","id":cid,"body":{"recording_id":fresh_rid}}),
-                                json!({"kind":"lesson","id":id,"body":{"course_id":cid,"recording_course_id":fresh_rid}}),
-                            ],
-                        )
+                        .merge_school_records(o, &records)
                         .map_err(|_| SyncError::LocalStorage("更新录播课程标识"))
                 };
                 let allow_portal_recovery =
@@ -400,27 +413,16 @@ impl SyncService {
                 {
                     let fresh_rid = self.auth.recording_id(a, s, &cid, &task_id)?;
                     refreshed_entry = true;
-                    if lesson_rid.is_empty() {
-                        persist_rid(&fresh_rid)?;
-                    }
+                    persist_rid(&fresh_rid)?;
                 }
                 let fetched = match self.materials.fetch(o, s, id.clone(), reason) {
                     Ok(()) => Ok(()),
                     Err(SyncError::Network(Error::MissingMaterials))
                         if allow_portal_recovery && !refreshed_entry && !cid.is_empty() =>
                     {
-                        match self.auth.recording_id(a, s, &cid, &task_id) {
-                            Ok(fresh_rid) => {
-                                if !fresh_rid.is_empty() && fresh_rid != "0" {
-                                    persist_rid(&fresh_rid)?;
-                                }
-                                self.materials.fetch(o, s, id.clone(), reason)
-                            }
-                            Err(
-                                e @ SyncError::Network(Error::LoginRequired | Error::RecordingAuth),
-                            ) => Err(e),
-                            Err(_) => Err(Error::MissingMaterials.into()),
-                        }
+                        let fresh_rid = self.auth.recording_id(a, s, &cid, &task_id)?;
+                        persist_rid(&fresh_rid)?;
+                        self.materials.fetch(o, s, id.clone(), reason)
                     }
                     Err(e) => Err(e),
                 };
@@ -445,7 +447,11 @@ impl SyncService {
                             parts.push("智学速览".into());
                         }
                         set_summary(if parts.is_empty() {
-                            "暂无可用课堂材料".into()
+                            if m["videos"].as_array().is_some_and(|v| !v.is_empty()) {
+                                "仅有回放，暂无可导出材料".into()
+                            } else {
+                                "本节暂无课堂材料".into()
+                            }
                         } else {
                             format!("已获取 {}", parts.join("、"))
                         });
@@ -524,13 +530,24 @@ fn inventory(l: &Value, m: &Value) -> Value {
     if !slides {
         missing.push("课件")
     }
-    let (status, msg) = if l["has_recording"] != true || field(l, "recording_course_id").is_empty()
-    {
+    let (status, msg) = if l["has_recording"] != true {
         ("no_recording", "暂无录播".into())
     } else if missing.is_empty() {
         ("ready", String::new())
-    } else if transcript || slides || summary || chapters || videos {
-        ("partial", format!("暂无{}", missing.join("、")))
+    } else if transcript || slides || summary || chapters {
+        let warning = m["limitations"].as_array().and_then(|rows| {
+            rows.iter()
+                .filter_map(Value::as_str)
+                .find(|text| text.starts_with("获取智学摘要失败"))
+        });
+        (
+            "partial",
+            warning
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("暂无{}", missing.join("、"))),
+        )
+    } else if videos {
+        ("failed", "仅有回放，暂无可导出材料".into())
     } else {
         ("pending", String::new())
     };
@@ -565,14 +582,18 @@ pub fn batch_state(db: &Store, o: &str, id: &str) -> Result<Value, buaa_core::st
             .as_array()
             .and_then(|v| v.iter().find(|x| x["lesson_id"] == lid))
         {
-            if item["status"] != "no_recording"
-                && (old["status"] == "fetching"
-                    || (old["status"] == "failed" && item["status"] != "ready")
-                    || (item["status"] == "pending"
-                        && matches!(field(old, "status"), "partial" | "no_recording")))
+            if old["status"] == "fetching"
+                && prev["status"] == "running"
+                && item["status"] != "no_recording"
             {
-                item["status"] = old["status"].clone();
-                item["message"] = old["message"].clone();
+                item["status"] = "fetching".into();
+            } else if matches!(field(&item, "status"), "pending" | "failed")
+                && matches!(field(old, "status"), "failed" | "partial")
+            {
+                item["status"] = "failed".into();
+                if !field(old, "message").is_empty() {
+                    item["message"] = old["message"].clone();
+                }
             }
         }
         items.push(item);
@@ -638,7 +659,6 @@ impl SyncService {
                 .map_err(|_| SyncError::LocalStorage("保存批量获取进度"))
         };
         let mut items = load()?;
-        save(&items, true, Value::Null)?;
         let course_missing_rid = {
             let db = self.db.lock().unwrap();
             db.get(o, Kind::Course, id)
@@ -692,11 +712,11 @@ impl SyncService {
             item["message"] = "".into();
             targets.push(i);
         }
-        save(&items, true, Value::Null)?;
         let mut fetched_ok = 0usize;
         let mut fetched_unavailable = 0usize;
         if !targets.is_empty() {
             self.auth.checkpoint(a, s)?;
+            save(&items, true, Value::Null)?;
             let creds = s.credentials();
             let portal_token = field(&creds, "token").to_owned();
             let role = field(&creds, "role").to_owned();
@@ -780,12 +800,23 @@ impl SyncService {
                                     let mut guard = shared_items.lock().unwrap();
                                     if let Some((lesson, material)) = loaded {
                                         guard[i] = inventory(&lesson, &material);
-                                        if guard[i]["status"] == "pending" {
-                                            guard[i]["status"] = "partial".into();
-                                            guard[i]["message"] = "暂无课堂材料".into();
-                                        }
+                                    } else {
+                                        guard[i]["status"] = "failed".into();
+                                        guard[i]["message"] = "读取已保存的课堂材料失败".into();
                                     }
-                                    ok_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    if guard[i]["status"] == "pending" {
+                                        guard[i]["status"] = "failed".into();
+                                        guard[i]["message"] = "本节暂无课堂材料".into();
+                                    }
+                                    let counter = if matches!(
+                                        field(&guard[i], "status"),
+                                        "ready" | "partial"
+                                    ) {
+                                        &ok_counter
+                                    } else {
+                                        &miss_counter
+                                    };
+                                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                     let _ = save(&guard, true, Value::Null);
                                 }
                                 Err(
@@ -804,14 +835,7 @@ impl SyncService {
                                 }
                                 Err(e) => {
                                     let mut guard = shared_items.lock().unwrap();
-                                    guard[i]["status"] =
-                                        if matches!(e, SyncError::Network(Error::MissingMaterials))
-                                        {
-                                            "partial"
-                                        } else {
-                                            "failed"
-                                        }
-                                        .into();
+                                    guard[i]["status"] = "failed".into();
                                     guard[i]["message"] = message(e).into();
                                     miss_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                     let _ = save(&guard, true, Value::Null);
@@ -834,12 +858,17 @@ impl SyncService {
                 return Err(e);
             }
         }
+        if fetched_ok + fetched_unavailable != targets.len() {
+            let err = SyncError::Network(Error::Transport);
+            save(&items, false, json!(reason(&err)))?;
+            return Err(err);
+        }
         let total = items.len();
         set_summary(if targets.is_empty() {
             if total == 0 {
                 "暂无课次".into()
             } else {
-                format!("已是最新（共 {total} 讲）")
+                b.empty_summary(&items)
             }
         } else if fetched_ok > 0 && fetched_unavailable > 0 {
             format!("新增 {fetched_ok} 讲材料，{fetched_unavailable} 讲暂不可用")
@@ -852,5 +881,26 @@ impl SyncService {
         // PPT images are cached on demand when exporting slide PDFs or slide-enabled packs.
         save(&items, false, Value::Null)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scoped_summary_and_video_only_inventory() {
+        let l = json!({"id":"l","has_recording":true,"date":"2026-09-01"});
+        let item = inventory(&l, &json!({"videos":[{}]}));
+        assert_eq!(item["status"], "failed");
+        assert_eq!(inventory(&l, &json!({"slides":[{}]}))["status"], "partial");
+        let mut b = Batch {
+            scope: Some("daily".into()),
+            start_date: Some("2026-12-17".parse().unwrap()),
+            ..Default::default()
+        };
+        let text = b.empty_summary(std::slice::from_ref(&item));
+        assert!(text.contains("2026-12-17") && text.contains("0 讲"));
+        b.scope = Some("backfill".into());
+        assert!(b.empty_summary(&[item]).contains("1 讲"));
     }
 }

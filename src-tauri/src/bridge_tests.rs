@@ -28,6 +28,12 @@ impl crate::auth::LoginHost for MockHost {
 }
 impl crate::transport::SchoolTransport for Recording {
     fn recording_id(&self, _: url::Url) -> Result<String, NetworkError> {
+        if *self.0.lock().unwrap() == "entry_error" {
+            return Err(NetworkError::NonJsonResponse {
+                endpoint: "recording-entry",
+                status: 200,
+            });
+        }
         Ok("r".into())
     }
 }
@@ -63,10 +69,10 @@ impl Transport for Recording {
             match (mode, lid.as_str()) {
                 ("mixed", "3") => return Err(NetworkError::Transport),
                 ("interrupt", "3") => return Err(NetworkError::LoginRequired),
-                ("mixed" | "batch_expired_portal", "5") => {
+                ("mixed" | "batch_expired_portal" | "entry_error", "5") => {
                     return Ok(network::Response {
                         status: 200,
-                        body: r#"{"code":1}"#.into(),
+                        body: r#"{"code":10002,"msg":"暂无课堂材料"}"#.into(),
                     })
                 }
                 _ => {}
@@ -141,7 +147,7 @@ impl Transport for Recording {
                 json!({"code":0,"list":[{"created_sec":0,"content":{"pptimgurl":"https://classroom.msa.buaa.edu.cn/a.png"}}]})
             }
             "/courseapi/v2/intelligent-summary/detail" if lid == "4" || mode == "double_empty" => {
-                json!({"success":false})
+                json!({"success":true,"result":{"code":200,"data":[]}})
             }
             "/courseapi/v2/intelligent-summary/detail" if mode == "key_points_only" => {
                 json!({"success":true,"result":{"code":200,"data":[
@@ -2525,8 +2531,8 @@ async fn batch_retry_and_resume() {
     let b = s.run_batch(json!({})).await;
     assert_eq!(b["completed"], 1, "{b}");
     assert_eq!(b["no_recording"], 1);
-    assert_eq!(b["failed"], 1);
-    assert_eq!(b["partial"], 2);
+    assert_eq!(b["failed"], 2);
+    assert_eq!(b["partial"], 1);
     assert_eq!(b["lessons"][3]["has_summary"], false);
     assert_eq!(b["lessons"][3]["has_slides"], true);
     assert_eq!(
@@ -2537,10 +2543,12 @@ async fn batch_retry_and_resume() {
     *s.school.0.lock().unwrap() = "retry";
     let b = s.run_batch(json!({"retry_failed_only":true})).await;
     assert_eq!(b["failed"], 0);
-    assert_eq!(*s.school.1.lock().unwrap(), ["3"]);
+    let mut retried = s.school.1.lock().unwrap().clone();
+    retried.sort();
+    assert_eq!(retried, ["3", "5"]);
     s.school.1.lock().unwrap().clear();
     s.run_batch(json!({})).await;
-    assert_eq!(*s.school.1.lock().unwrap(), ["5"]);
+    assert!(s.school.1.lock().unwrap().is_empty());
 }
 #[tokio::test]
 async fn batch_stops_at_expiry() {
@@ -2649,19 +2657,27 @@ async fn offline_pack_export_and_isolation() {
     assert!(zip.file_names().any(|name| name == "02-另一课.md"));
     s.seed_lessons("a", &["3", "4"]);
     let inc = json!({"mode":"new_lessons_only"});
-    let next = s.write_json(Method::POST, export, inc.clone(), 200).await;
-    assert_eq!(next["included_lessons"], 2);
+    s.write_json(Method::POST, export, inc.clone(), 400).await;
     assert_eq!(
-        s.write_json(Method::POST, export, inc, 200).await["empty_diff"],
-        true
+        s.get(path).await["last_export"]["artifact_id"],
+        full["artifact_id"]
     );
+    {
+        let mut db = s.auth.db.lock().unwrap();
+        let mut m = db.get("a", Kind::Material, "1").unwrap().unwrap();
+        m["lesson_id"] = json!("3");
+        db.save_materials("a", "c", "3", &m).unwrap();
+    }
+    let next = s.write_json(Method::POST, export, inc.clone(), 200).await;
+    assert_eq!(next["included_lessons"], 1);
+    s.write_json(Method::POST, export, inc, 400).await;
     let library = s.get("/api/library").await;
     assert_eq!(rows(&library["files"]).len(), 2);
     assert!(rows(&library["files"])
         .iter()
         .all(|f| f["kind"] == "pack" && f["available"] == true));
     let before = s.get(path).await;
-    assert_eq!(before["summary"]["unchanged_lessons"], 4);
+    assert_eq!(before["summary"]["unchanged_lessons"], 3);
     s.write_json(Method::POST, export, json!({"format":"pdf"}), 400)
         .await;
     assert_eq!(s.get(path).await["last_export"], before["last_export"]);
@@ -3364,7 +3380,7 @@ async fn missing_materials_keeps_auth_connected_and_recovers_missing_recording_i
     let s = Server::start(false).await;
     s.connect("abc").await;
     let owner = derive_owner_id("abc");
-    // Lesson 5 has get-sub-info returning {"code":1} in "mixed" mode -> MissingMaterials.
+    // Lesson 5 has get-sub-info returning an explicit empty result in "mixed" mode -> MissingMaterials.
     s.seed_lessons(&owner, &["5"]);
     *s.school.0.lock().unwrap() = "mixed";
     let failed = s.job("/api/lessons/5/open", "failed").await;
@@ -3503,7 +3519,7 @@ async fn batch_missing_materials_with_expired_portal_token_does_not_log_out_user
         .iter()
         .find(|l| l["lesson_id"] == "5")
         .unwrap();
-    assert_eq!(lesson5["status"], "partial");
+    assert_eq!(lesson5["status"], "failed");
     assert_eq!(lesson5["message"], "本节暂无课堂材料");
 }
 
@@ -3648,4 +3664,132 @@ async fn slide_cache_stats_and_clear_are_account_scoped() {
     assert_eq!(cleared["bytes"], 0);
     assert!(!own_dir.exists());
     assert!(other_dir.join("b.jpg").exists());
+}
+
+#[tokio::test]
+async fn empty_pack_and_stale_partial_are_retryable() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let owner = derive_owner_id("abc");
+    s.seed_lessons(&owner, &["5"]);
+    s.auth.db.lock().unwrap().put(&owner,Kind::Meta,"batch_fetch:c",&json!({"status":"partial","lessons":[{"lesson_id":"5","status":"partial","message":"本节暂无课堂材料"}]})).unwrap();
+    let state = s.get("/api/courses/c/batch-fetch").await;
+    assert_eq!(state["failed"], 1);
+    assert_eq!(state["partial"], 0);
+    s.write_json(Method::POST, "/api/courses/c/pack/export", json!({}), 400)
+        .await;
+    assert!(s.get("/api/courses/c/pack").await["last_export"].is_null());
+    *s.school.0.lock().unwrap() = "entry_error";
+    let state = s.job("/api/lessons/5/open", "failed").await;
+    assert!(rows(&state["jobs"])
+        .iter()
+        .any(|j| j["target"] == "5" && j["message"].as_str().unwrap_or("").contains("HTTP 200")));
+    *s.school.0.lock().unwrap() = "ok";
+    s.job("/api/lessons/5/open", "completed").await;
+    assert_eq!(s.get("/api/courses/c/batch-fetch").await["failed"], 0);
+}
+
+#[tokio::test]
+async fn retry_empty_pack_pipeline_after_school_materials_arrive() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let owner = derive_owner_id("abc");
+    s.seed_lessons(&owner, &["1"]);
+    let path = "/api/courses/c/pack/run";
+    for (mode, status) in [("double_empty", "failed"), ("ok", "completed")] {
+        *s.school.0.lock().unwrap() = mode;
+        s.write_json(Method::POST,path,json!({"preset":"custom","custom":{"lesson_ids":[]},"mode":"full","sync_before_export":true}),202).await;
+        let run = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let run = s.get(path).await;
+                if run["status"] != "running" {
+                    break run;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(run["status"], status, "{run}");
+        let view = s.get("/api/courses/c/pack").await;
+        assert_eq!(view["config"]["custom"]["lesson_ids"], json!([]));
+        if status == "failed" {
+            assert!(view["last_export"].is_null());
+            assert_eq!(s.get("/api/courses/c/batch-fetch").await["failed"], 1);
+        } else {
+            assert_eq!(view["last_export"]["included_lessons"], 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn school_diagnostics_endpoint_exposes_sanitized_auth_jobs_and_events() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let owner = derive_owner_id("abc");
+    {
+        let mut db = s.auth.db.lock().unwrap();
+        db.put(
+            &owner,
+            Kind::Job,
+            "job-fail-1",
+            &json!({
+                "id": "job-fail-1",
+                "kind": "materials",
+                "target": "l1",
+                "target_label": "Operations Research · 第16周",
+                "status": "failed",
+                "message": "获取课次资源失败：学号 23371234 无权限（错误码 4003）",
+                "updated_at": "2026-12-31T04:00:00Z"
+            }),
+        )
+        .unwrap();
+        db.put(
+            &owner,
+            Kind::Job,
+            "job-ok-1",
+            &json!({
+                "id": "job-ok-1",
+                "kind": "sync",
+                "status": "completed",
+                "message": "同步完成",
+                "updated_at": "2026-12-31T04:01:00Z"
+            }),
+        )
+        .unwrap();
+    }
+    buaa_core::network::record_school_diagnostic(
+        "get-sub-info",
+        Some(200),
+        Some(4003),
+        "business",
+        "obj{code:num,data:null,msg:str}".into(),
+        Some("当前课程未开放回放"),
+    );
+    let diag = s.get("/api/diagnostics/school").await;
+    assert_eq!(diag["auth"]["logged_in"], true);
+    assert_eq!(diag["auth"]["recording_authorized"], true);
+    assert!(diag["auth"].get("profile").is_none());
+    let serialized = diag.to_string();
+    assert!(!serialized.contains(&owner));
+    assert!(!serialized.contains("23371234"));
+    assert!(!serialized.contains("portal-token"));
+    assert!(!serialized.contains("recording-token"));
+    let failed_jobs = diag["failed_jobs"].as_array().unwrap();
+    assert_eq!(failed_jobs.len(), 1);
+    assert_eq!(failed_jobs[0]["kind"], "materials");
+    assert_eq!(
+        failed_jobs[0]["target_label"],
+        "Operations Research · 第16周"
+    );
+    assert!(failed_jobs[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("[redacted]"));
+    assert!(failed_jobs[0]["message"].as_str().unwrap().contains("4003"));
+    assert!(diag["school_events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|ev| ev["endpoint"] == "get-sub-info" && ev["business_code"] == 4003));
 }

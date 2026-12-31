@@ -106,16 +106,47 @@ pub(in crate::bridge) async fn run_start(
             obj.remove("sync_before_export");
         }
         // Stage 1: fetch missing/unfetched lessons automatically when online.
-        let need_fetch = {
+        let batch = {
             let db = shared.store.lock().unwrap();
             batch_state(&db, &owner, &id)
-                .map(|b| {
-                    b["total"].as_u64().unwrap_or(0) == 0
-                        || b["pending"].as_u64().unwrap_or(0) > 0
-                        || b["failed"].as_u64().unwrap_or(0) > 0
-                })
-                .unwrap_or(false)
         };
+        let Ok(batch) = batch else {
+            set_run(
+                &shared,
+                &owner,
+                &id,
+                json!({"run_id":run_id,"status":"failed","stage":"error","label":"读取材料失败","done":0,"total":0,"percent":0,"error":"无法读取批量获取进度"}),
+            );
+            return;
+        };
+        let need_fetch = batch["total"] == 0
+            || rows(&batch["lessons"])
+                .iter()
+                .any(|l| matches!(text(&l["status"]), "pending" | "failed" | "fetching"));
+        let has_material = rows(&batch["lessons"]).iter().any(|l| {
+            [
+                "has_transcript",
+                "has_slides",
+                "has_summary",
+                "has_chapters",
+            ]
+            .iter()
+            .any(|k| l[*k] == true)
+        });
+        if force_sync
+            && need_fetch
+            && !can_fetch
+            && !has_material
+            && shared.auth.status()["logged_in"] == true
+        {
+            set_run(
+                &shared,
+                &owner,
+                &id,
+                json!({"run_id":run_id,"status":"failed","stage":"error","label":"获取材料失败","done":0,"total":0,"percent":0,"error":"录播授权不可用，请重新登录"}),
+            );
+            return;
+        }
         if force_sync && can_fetch && need_fetch {
             set_run(
                 &shared,
@@ -233,22 +264,6 @@ pub(in crate::bridge) async fn run_start(
                 "error": null
             }),
         );
-        // Ensure custom lesson_ids covers newly fetched lessons when empty.
-        if export_payload["preset"] == "custom"
-            && export_payload["custom"]["lesson_ids"]
-                .as_array()
-                .is_some_and(|a| a.is_empty())
-        {
-            let db = shared.store.lock().unwrap();
-            if let Ok(lessons) = db.list(&owner, Kind::Lesson) {
-                let ids: Vec<Value> = lessons
-                    .into_iter()
-                    .filter(|l| l["course_id"] == id)
-                    .map(|l| l["id"].clone())
-                    .collect();
-                export_payload["custom"]["lesson_ids"] = Value::Array(ids);
-            }
-        }
         let outcome = export_pack_with_store(
             &shared.store,
             &owner,

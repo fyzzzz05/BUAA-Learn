@@ -270,6 +270,7 @@ fn load(data: Snapshot, o: &str, id: &str, root: &FilePath) -> Result<Pack, ApiE
                 .map_err(|_| bad("摘要格式无效"))?,
             ..Default::default()
         };
+        lesson.summary = lesson.summary.filter(|v| v != &Default::default());
         lesson.chapters = material_list(&m["platform_chapters"])?;
         lesson.transcript = material_list(&m["segments"])?;
         for clue in buaa_core::clues::extract(id, lid, &lesson.transcript) {
@@ -470,30 +471,42 @@ fn export_pack_with_store(
             _ => cfg.preset = PackPreset::Full,
         }
     }
-    // The API's incremental baseline is course-wide, even after changing output format.
-    if let Some(old) = &mut previous {
-        old.config = cfg.clone()
+    // Resolve "all lessons" against this snapshot without saving a fixed selection.
+    // Keep the full catalogue in the manifest, but never publish empty lesson files.
+    let mut options = cfg.preset.options();
+    let mut candidates = 0;
+    let mut included = 0;
+    let mut ids = Vec::new();
+    for (entry, row) in canonical.lessons.iter().zip(rows(&view["lessons"])) {
+        let lid = &entry.lesson.lesson_id;
+        if !options.lesson_ids.is_empty() && !options.lesson_ids.contains(lid) {
+            continue;
+        }
+        let changed = mode == IncrementalMode::Full
+            || row["status"] == "new"
+            || (mode == IncrementalMode::NewAndUpdated && row["status"] == "updated");
+        candidates += usize::from(changed);
+        if entry.has_export_content(&options, cfg.format) {
+            ids.push(lid.clone());
+            included += usize::from(changed);
+        }
     }
-    let included = rows(&view["lessons"])
-        .iter()
-        .filter(|l| {
-            if let PackPreset::Custom(opt) = &cfg.preset {
-                if !opt.lesson_ids.iter().any(|i| l["lesson_id"] == *i) {
-                    return false;
-                }
-            }
-            mode == IncrementalMode::Full
-                || l["status"] == "new"
-                || (mode == IncrementalMode::NewAndUpdated && l["status"] == "updated")
-        })
-        .count();
     if included == 0 {
-        if mode == IncrementalMode::Full {
-            return Err(bad("没有可导出的课次"));
+        if mode == IncrementalMode::Full || candidates > 0 {
+            return Err(if cfg.format == PackFormat::Pdf {
+                error(PackError::NoSlides)
+            } else {
+                bad("所选课次暂无可导出的材料，请重新获取或调整导出内容")
+            });
         }
         return Ok(
             json!({"empty_diff":true,"message":"自上次导出以来没有新增或变更课次","included_lessons":0,"volume_count":0,"artifact_id":null,"filename":null,"download_url":null,"prompts_markdown":render_review_prompts()}),
         );
+    }
+    options.lesson_ids = ids;
+    cfg.preset = PackPreset::Custom(options);
+    if let Some(old) = &mut previous {
+        old.config = cfg.clone()
     }
     let aid = token();
     let dir = directory(root, o, id, &aid, true)?;
