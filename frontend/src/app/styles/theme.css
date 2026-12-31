@@ -4425,9 +4425,7 @@ details[open] > summary .wb-tl-chevron {
   gap: 10px;
   max-height: 200px;
   overflow-y: auto;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--wb-subtle);
+  padding: 2px 0;
 }
 
 .wb-update-card-section {
