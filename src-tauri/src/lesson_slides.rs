@@ -58,7 +58,7 @@ fn render(s: &Bridge, owner: &str, id: &str, material: Value) -> Result<usize, A
     let mut missing = std::collections::HashSet::new();
     for slide in slides {
         let url = text(&slide["url"]);
-        if !url.starts_with("https://resource.msa.buaa.edu.cn/") {
+        if !buaa_core::materials::is_trusted_school_url(url) {
             return Err(bad("课件图片地址无效，请刷新材料"));
         }
         if !slide_path(root, owner, url).is_file() {

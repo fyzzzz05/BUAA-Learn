@@ -60,9 +60,7 @@ pub(super) fn cache_slides_with_progress(
     let mut seen = std::collections::HashSet::new();
     let urls: Vec<_> = urls
         .into_iter()
-        .filter(|url| {
-            url.starts_with("https://resource.msa.buaa.edu.cn/") && seen.insert(url.clone())
-        })
+        .filter(|url| buaa_core::materials::is_trusted_school_url(url) && seen.insert(url.clone()))
         .collect();
     let total = urls.len();
     if !safe(owner) || total == 0 {

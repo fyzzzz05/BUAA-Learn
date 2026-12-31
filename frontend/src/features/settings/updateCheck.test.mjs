@@ -8,6 +8,7 @@ const {code} = transformSync(source, {loader: 'ts', format: 'esm', target: 'es20
 const {
   UPDATE_CHECK_INTERVAL_MS,
   extractReleaseHighlights,
+  extractReleaseSections,
   isUpdateDismissed,
   readCachedUpdate,
   shouldRunSilentUpdateCheck,
@@ -64,14 +65,14 @@ test('corrupted cache and empty current version fail safely', () => {
   assert.equal(shouldRunSilentUpdateCheck(null, '', 1_000_000), false)
 })
 
-test('extractReleaseHighlights parses markdown bullets and skips boilerplate', () => {
+test('extractReleaseHighlights parses concise markdown bullets and skips boilerplate', () => {
   const notes = [
     '## v0.5.0',
     '### 新增',
-    '- **外部 AI 接入**：新增 `buaa-learn-cli` 与 MCP 服务配置向导',
+    '- **外部 AI 接入**（#126、#128）：新增 `buaa-learn-cli` 与 MCP 服务配置向导，支持一键复制提示词',
     '- 轻量自动同步近 14 天课堂数据，[查看说明](https://example.com)',
     '### 修复',
-    '* 区分未开通录播与接口异常状态',
+    '* 区分未开通录播与接口异常状态 (#127)',
     '- SHA256SUMS.txt 校验说明',
     '```bash',
     'shasum -a 256 BUAA-Learn.dmg',
@@ -81,14 +82,28 @@ test('extractReleaseHighlights parses markdown bullets and skips boilerplate', (
     'Full Changelog: https://github.com/fyzzzz05/BUAA-Learn/compare/v0.4.4...v0.5.0',
   ].join('\n')
 
-  assert.deepEqual(extractReleaseHighlights(notes, 4), [
-    '外部 AI 接入：新增 buaa-learn-cli 与 MCP 服务配置向导',
+  assert.deepEqual(extractReleaseHighlights(notes, 3), [
+    '外部 AI 接入',
     '轻量自动同步近 14 天课堂数据，查看说明',
     '区分未开通录播与接口异常状态',
-    '第 4 条核心改进',
   ])
-  assert.deepEqual(extractReleaseHighlights('修复了若干稳定性问题。', 4), ['修复了若干稳定性问题。'])
-  assert.deepEqual(extractReleaseHighlights('', 4), [])
+  assert.deepEqual(extractReleaseHighlights('修复了若干稳定性问题。', 3), ['修复了若干稳定性问题。'])
+  assert.deepEqual(extractReleaseHighlights('', 3), [])
+
+  // Plain-text notes (e.g. from Atom fallback) still group sections and strip PR details.
+  const plainNotes = [
+    '修复与优化',
+    '保留学校接口真实报错与录播入口识别（#137）：修复 get-sub-info 非成功业务码等一堆详细说明。',
+    '升级设置页「复制诊断信息」（#137）：新增内存脱敏异常记录。',
+    '安装包',
+    'macOS arm64 BUAA-Learn-0.5.1-mac-arm64.dmg',
+  ].join('\n')
+  assert.deepEqual(extractReleaseSections(plainNotes, 4), [
+    {
+      heading: '修复与优化',
+      items: ['保留学校接口真实报错与录播入口识别', '升级设置页「复制诊断信息」'],
+    },
+  ])
 })
 
 test('isUpdateDismissed only matches the exact dismissed version', () => {

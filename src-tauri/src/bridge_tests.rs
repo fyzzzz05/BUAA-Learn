@@ -657,7 +657,8 @@ fn security(response: &reqwest::Response) {
     // WebKit checks both same-origin subtitle tracks and remote video against media-src.
     assert!(CSP
         .split("; ")
-        .any(|rule| rule == "media-src 'self' https://resource.msa.buaa.edu.cn"));
+        .any(|rule| rule
+            == "media-src 'self' https://resource.msa.buaa.edu.cn https://*.buaa.edu.cn"));
 }
 
 #[tokio::test]

@@ -213,7 +213,7 @@ pub(in crate::bridge) async fn run_start(
                         if let Ok(Some(m)) = db.get(&owner, Kind::Material, lid) {
                             for slide in rows(&m["slides"]) {
                                 let u = text(&slide["url"]);
-                                if u.starts_with("https://resource.msa.buaa.edu.cn/")
+                                if buaa_core::materials::is_trusted_school_url(u)
                                     && !slide_path(&root, &owner, u).exists()
                                     && seen.insert(u.to_owned())
                                 {

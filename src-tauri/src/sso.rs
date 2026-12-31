@@ -29,17 +29,11 @@ pub fn upgrade_recording_url(u: &Url) -> Option<Url> {
     Some(u)
 }
 pub fn extract_recording_bearer(name: &str, domain: &str, value: &str) -> Option<String> {
+    let host = domain.trim_start_matches('.').to_ascii_lowercase();
     if name != "_token"
-        || !matches!(
-            domain.trim_start_matches('.').to_ascii_lowercase().as_str(),
-            "buaa.edu.cn"
-                | "msa.buaa.edu.cn"
-                | "classroom.msa.buaa.edu.cn"
-                | "yjapi.msa.buaa.edu.cn"
-                | "portal.msa.buaa.edu.cn"
-                | "www.msa.buaa.edu.cn"
-                | "resource.msa.buaa.edu.cn"
-        )
+        || !(host == "buaa.edu.cn"
+            || host == "msa.buaa.edu.cn"
+            || host.ends_with(".msa.buaa.edu.cn"))
     {
         return None;
     }

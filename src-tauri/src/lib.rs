@@ -412,9 +412,146 @@ impl bridge::SaveFileHost for NativeSaveHost {
 #[cfg(desktop)]
 struct NativeUpdateHost(tauri::AppHandle);
 
+#[cfg(target_os = "macos")]
+struct DmgMountGuard(std::path::PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Drop for DmgMountGuard {
+    fn drop(&mut self) {
+        let detached = std::process::Command::new("/usr/bin/hdiutil")
+            .args(["detach", "-quiet"])
+            .arg(&self.0)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !detached {
+            let _ = std::process::Command::new("/usr/bin/hdiutil")
+                .args(["detach", "-force", "-quiet"])
+                .arg(&self.0)
+                .status();
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn find_app_bundle_in_mount(mount_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let preferred = mount_dir.join("BUAA Learn.app");
+    if preferred.is_dir() {
+        return Some(preferred);
+    }
+    let mut bundles = Vec::new();
+    for entry in std::fs::read_dir(mount_dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() && path.extension().and_then(|s| s.to_str()) == Some("app") {
+            bundles.push(path);
+        }
+    }
+    (bundles.len() == 1).then(|| bundles.remove(0))
+}
+
+#[cfg(target_os = "macos")]
+fn install_macos_dmg_in_place(
+    app: &tauri::AppHandle,
+    dmg_path: &std::path::Path,
+) -> Result<&'static str, &'static str> {
+    use std::process::{Command, Stdio};
+
+    let Some(target_app) = updates::current_macos_app_bundle() else {
+        tauri_plugin_opener::open_path(dmg_path, None::<&str>).map_err(|_| "无法打开安装包镜像")?;
+        return Ok("dmg");
+    };
+    let parent = target_app
+        .parent()
+        .ok_or("无法定位应用所在目录，请改用浏览器下载")?;
+    let pid = std::process::id();
+    let nonce = bridge::token();
+    let mount_dir = std::env::temp_dir().join(format!("buaa-learn-mount-{pid}-{nonce}"));
+    std::fs::create_dir_all(&mount_dir).map_err(|_| "无法创建临时挂载目录")?;
+
+    let attach_ok = Command::new("/usr/bin/hdiutil")
+        .args(["attach", "-nobrowse", "-readonly", "-quiet", "-mountpoint"])
+        .arg(&mount_dir)
+        .arg(dmg_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !attach_ok {
+        let _ = std::fs::remove_dir_all(&mount_dir);
+        return Err("挂载安装包镜像失败，请稍后重试或改用浏览器下载");
+    }
+    let mount_guard = DmgMountGuard(mount_dir.clone());
+
+    let source_app = find_app_bundle_in_mount(&mount_dir).ok_or("安装包内未找到 BUAA Learn.app")?;
+    if !source_app.join("Contents").join("Info.plist").is_file()
+        || !source_app.join("Contents").join("MacOS").is_dir()
+    {
+        return Err("安装包应用结构异常，请改用浏览器下载");
+    }
+
+    let staged_app = parent.join(format!(".buaa-learn-update-{pid}-{nonce}.app"));
+    let copy_ok = Command::new("/usr/bin/ditto")
+        .arg(&source_app)
+        .arg(&staged_app)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    drop(mount_guard);
+    if !copy_ok {
+        let _ = std::fs::remove_dir_all(&staged_app);
+        return Err("复制新版本应用失败，请确认「应用程序」目录可写");
+    }
+
+    let _ = Command::new("/usr/bin/xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(&staged_app)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    let backup_app = parent.join(format!(".buaa-learn-backup-{pid}-{nonce}.app"));
+    if std::fs::rename(&target_app, &backup_app).is_err() {
+        let _ = std::fs::remove_dir_all(&staged_app);
+        return Err("无法替换当前应用，请确认应用位于可写目录后重试");
+    }
+    if std::fs::rename(&staged_app, &target_app).is_err() {
+        let _ = std::fs::rename(&backup_app, &target_app);
+        let _ = std::fs::remove_dir_all(&staged_app);
+        return Err("切换新版本应用失败，已自动保留原版本");
+    }
+
+    // Wait for current PID to exit, remove backup bundle, then relaunch the updated app.
+    let helper = r#"pid="$1"; app="$2"; bak="$3"; i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done; rm -rf "$bak"; open "$app""#;
+    if Command::new("/bin/sh")
+        .args(["-c", helper, "_"])
+        .arg(pid.to_string())
+        .arg(&target_app)
+        .arg(&backup_app)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_err()
+    {
+        let _ = std::fs::remove_dir_all(&backup_app);
+        return Err("新版本已就绪，请手动重新打开 BUAA Learn");
+    }
+
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        handle.exit(0);
+    });
+    Ok("auto_restart")
+}
+
 #[cfg(desktop)]
 impl bridge::UpdateInstallHost for NativeUpdateHost {
-    fn launch_installer(&self, path: &std::path::Path) -> Result<(), String> {
+    fn launch_installer(&self, path: &std::path::Path) -> Result<&'static str, &'static str> {
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
@@ -423,19 +560,23 @@ impl bridge::UpdateInstallHost for NativeUpdateHost {
             std::process::Command::new(path)
                 .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
                 .spawn()
-                .map_err(|_| "无法启动 Windows 安装向导".to_owned())?;
+                .map_err(|_| "无法启动 Windows 安装向导")?;
             let app = self.0.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(400));
                 app.exit(0);
             });
-            Ok(())
+            Ok("installer")
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            install_macos_dmg_in_place(&self.0, path)
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             let _ = &self.0;
-            tauri_plugin_opener::open_path(path, None::<&str>)
-                .map_err(|_| "无法打开安装包镜像".to_owned())
+            tauri_plugin_opener::open_path(path, None::<&str>).map_err(|_| "无法打开安装包镜像")?;
+            Ok("dmg")
         }
     }
 }
