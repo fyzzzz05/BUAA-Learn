@@ -68,7 +68,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::{fs, net::TcpListener, sync::oneshot};
 
-const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://resource.msa.buaa.edu.cn; media-src 'self' https://resource.msa.buaa.edu.cn; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://resource.msa.buaa.edu.cn https://*.buaa.edu.cn; media-src 'self' https://resource.msa.buaa.edu.cn https://*.buaa.edu.cn; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const SESSION: &str = "buaa_local_session";
 
 pub enum StaticAssets {

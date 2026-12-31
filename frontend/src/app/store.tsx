@@ -131,10 +131,11 @@ export function AppProvider({children}: {children: ReactNode}) {
     void refresh()
   }, [refresh])
 
-  // Silent startup update check (24h throttled per installed version) for Tauri builds.
+  // Silent startup + periodic update check (1h throttled per installed version) for Tauri builds.
   useEffect(() => {
     let active = true
     let timer: number | undefined
+    let interval: number | undefined
     void api<AppInfo>('/app/info')
       .then(info => {
         if (!active || info?.runtime !== 'tauri') return
@@ -148,11 +149,19 @@ export function AppProvider({children}: {children: ReactNode}) {
             void checkAppUpdate().catch(() => undefined)
           }, 1500)
         }
+        interval = window.setInterval(() => {
+          if (!active) return
+          const latestCache = readStorage<unknown>(UPDATE_CHECK_STORAGE_KEY, null)
+          if (shouldRunSilentUpdateCheck(latestCache, info.version)) {
+            void checkAppUpdate().catch(() => undefined)
+          }
+        }, 30 * 60 * 1000)
       })
       .catch(() => undefined)
     return () => {
       active = false
       if (timer !== undefined) window.clearTimeout(timer)
+      if (interval !== undefined) window.clearInterval(interval)
     }
   }, [checkAppUpdate])
 

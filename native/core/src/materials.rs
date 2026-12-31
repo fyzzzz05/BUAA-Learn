@@ -205,26 +205,66 @@ pub fn parse_platform_summary(body: &str) -> Option<PlatformSummary> {
     (result != PlatformSummary::default()).then_some(result)
 }
 
-/// Keep only known school HTTPS sources and strip temporary query parameters.
-pub(crate) fn clean_school_url(value: &str) -> Option<String> {
-    const HOSTS: &[&str] = &[
-        "spoc.buaa.edu.cn",
-        "classroom.msa.buaa.edu.cn",
-        "yjapi.msa.buaa.edu.cn",
-        "resource.msa.buaa.edu.cn",
-        "portal.msa.buaa.edu.cn",
-        "www.msa.buaa.edu.cn",
-    ];
-    let (scheme, rest) = value.split_once("://")?;
-    if !scheme.eq_ignore_ascii_case("https") {
-        return None;
+fn valid_school_host(authority: &str) -> bool {
+    let host = authority.to_ascii_lowercase();
+    if host.is_empty()
+        || host.contains('@')
+        || host.contains(':')
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    {
+        return false;
+    }
+    host == "buaa.edu.cn" || host.ends_with(".buaa.edu.cn")
+}
+
+/// Sanitized `scheme://host` label for diagnostics only (never path, query, or credentials).
+pub(crate) fn extract_url_origin(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("//") {
+        ("protocol-rel", rest)
+    } else {
+        trimmed.split_once("://")?
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https" | "protocol-rel") {
+        return Some(format!(
+            "other-scheme:{}",
+            scheme.chars().take(12).collect::<String>()
+        ));
     }
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = rest[..end].rsplit('@').next().unwrap_or("");
+    let safe_auth: String = authority
+        .to_ascii_lowercase()
+        .chars()
+        .take(64)
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+        .collect();
+    if safe_auth.is_empty() {
+        None
+    } else {
+        Some(format!("{scheme}://{safe_auth}"))
+    }
+}
+
+/// Keep only known BUAA school URLs (upgrading http/protocol-relative to HTTPS)
+/// and strip temporary query parameters.
+pub(crate) fn clean_school_url(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let rest = if let Some(rest) = trimmed.strip_prefix("//") {
+        rest
+    } else {
+        let (scheme, rest) = trimmed.split_once("://")?;
+        if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+            return None;
+        }
+        rest
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..end];
-    if !HOSTS
-        .iter()
-        .any(|host| authority.eq_ignore_ascii_case(host))
-    {
+    if !valid_school_host(authority) {
         return None;
     }
     let path = &rest[end..];
@@ -236,10 +276,22 @@ pub(crate) fn clean_school_url(value: &str) -> Option<String> {
     ))
 }
 
+pub fn is_trusted_school_url(value: &str) -> bool {
+    clean_school_url(value).as_deref() == Some(value)
+}
+
 /// Parse PPT rows from all pages, keeping only unique trusted image URLs.
 pub fn parse_slides(rows: &[Value]) -> Result<Vec<Slide>, MaterialError> {
+    let (slides, _) = parse_slides_with_dropped(rows)?;
+    Ok(slides)
+}
+
+pub(crate) fn parse_slides_with_dropped(
+    rows: &[Value],
+) -> Result<(Vec<Slide>, Vec<String>), MaterialError> {
     let mut result = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut dropped_hosts = Vec::new();
     for row in rows {
         let item: Value = match row.get("content") {
             Some(Value::String(body)) => match serde_json::from_str(body) {
@@ -249,11 +301,20 @@ pub fn parse_slides(rows: &[Value]) -> Result<Vec<Slide>, MaterialError> {
             Some(value @ Value::Object(_)) => value.clone(),
             _ => continue,
         };
-        let Some(url) = item
-            .get("pptimgurl")
-            .and_then(Value::as_str)
-            .and_then(clean_school_url)
-        else {
+        let raw_url = ["pptimgurl", "ppt_img_url", "img_url", "url"]
+            .iter()
+            .find_map(|key| item.get(*key).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(raw_url) = raw_url else {
+            continue;
+        };
+        let Some(url) = clean_school_url(raw_url) else {
+            if let Some(origin) = extract_url_origin(raw_url) {
+                if !dropped_hosts.contains(&origin) && dropped_hosts.len() < 4 {
+                    dropped_hosts.push(origin);
+                }
+            }
             continue;
         };
         let Ok(start) = number(row.get("created_sec"), 0.0) else {
@@ -268,7 +329,7 @@ pub fn parse_slides(rows: &[Value]) -> Result<Vec<Slide>, MaterialError> {
             url,
         });
     }
-    Ok(result)
+    Ok((result, dropped_hosts))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -594,10 +655,21 @@ mod tests {
             serde_json::json!({"content":{"pptimgurl":"https://resource.msa.buaa.edu.cn/a.png?secret=2"},"created_sec":11}),
             serde_json::json!({"content":{"pptimgurl":"https://resource.msa.buaa.edu.cn.evil.test/a.png"}}),
             serde_json::json!({"content":{"pptimgurl":"http://resource.msa.buaa.edu.cn/a.png"}}),
+            serde_json::json!({"content":{"pptimgurl":"http://vod.hz.buaa.edu.cn/b.png?token=xyz"},"created_sec":20}),
+            serde_json::json!({"content":{"pptimgurl":"http://evil.test/c.png"},"created_sec":30}),
         ];
-        let result = parse_slides(&rows).unwrap();
-        assert_eq!(result.len(), 1);
+        let (result, dropped) = parse_slides_with_dropped(&rows).unwrap();
+        assert_eq!(result.len(), 2);
         assert_eq!(result[0].url, "https://resource.msa.buaa.edu.cn/a.png");
         assert_eq!(result[0].start, 10.0);
+        assert_eq!(result[1].url, "https://vod.hz.buaa.edu.cn/b.png");
+        assert_eq!(result[1].start, 20.0);
+        assert_eq!(
+            dropped,
+            vec![
+                "https://resource.msa.buaa.edu.cn.evil.test",
+                "http://evil.test"
+            ]
+        );
     }
 }

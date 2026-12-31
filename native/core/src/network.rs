@@ -354,6 +354,99 @@ fn error_kind_label(error: &NetworkError) -> &'static str {
     }
 }
 
+fn extract_video_url_from_row(row: &Value) -> Option<&str> {
+    [
+        "preview_url",
+        "url",
+        "play_url",
+        "video_url",
+        "file_url",
+        "src",
+    ]
+    .iter()
+    .find_map(|key| row.get(*key).and_then(Value::as_str))
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+}
+
+fn push_dropped_origin(dropped: &mut Vec<String>, raw_url: &str) {
+    if let Some(origin) = materials::extract_url_origin(raw_url) {
+        if !dropped.contains(&origin) && dropped.len() < 4 {
+            dropped.push(origin);
+        }
+    }
+}
+
+fn collect_fallback_video_urls<'a>(value: &'a Value, out: &mut Vec<(&'static str, &'a str)>) {
+    match value {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.contains("://") || trimmed.starts_with("//") {
+                out.push(("教师", trimmed));
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_fallback_video_urls(item, out);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(url) = extract_video_url_from_row(value) {
+                let kind = if value.get("type").is_some_and(|v| v == "2" || v == 2) {
+                    "PPT"
+                } else {
+                    "教师"
+                };
+                out.push((kind, url));
+                return;
+            }
+            for (k, v) in map {
+                let kind = if k.to_ascii_lowercase().contains("ppt") {
+                    "PPT"
+                } else {
+                    "教师"
+                };
+                match v {
+                    Value::String(s) => {
+                        let trimmed = s.trim();
+                        if trimmed.contains("://") || trimmed.starts_with("//") {
+                            out.push((kind, trimmed));
+                        }
+                    }
+                    Value::Array(_) | Value::Object(_) => collect_fallback_video_urls(v, out),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn summarize_empty_materials_shape(
+    info: &serde_json::Map<String, Value>,
+    has_guid: bool,
+    video_row_count: usize,
+    dropped_video_hosts: &[String],
+    ppt_raw_count: usize,
+    dropped_ppt_hosts: &[String],
+) -> String {
+    let mut parts = vec![
+        format!("guid={}", if has_guid { "yes" } else { "no" }),
+        format!("vrows={video_row_count}"),
+        format!("ppt_rows={ppt_raw_count}"),
+    ];
+    if let Some(content) = info.get("content") {
+        parts.push(format!("content={}", summarize_json_node(content, 1)));
+    }
+    if !dropped_video_hosts.is_empty() {
+        parts.push(format!("v_drop=[{}]", dropped_video_hosts.join(",")));
+    }
+    if !dropped_ppt_hosts.is_empty() {
+        parts.push(format!("ppt_drop=[{}]", dropped_ppt_hosts.join(",")));
+    }
+    parts.join(",")
+}
+
 /// Contains sensitive session headers: never format, persist, or log this type.
 pub struct Request {
     pub url: String,
@@ -1308,35 +1401,79 @@ impl<T: Transport> SchoolSession<T> {
                 });
             }
         };
-        let videos: Vec<Video> = video_rows
-            .iter()
-            .filter_map(|row| {
-                let url = row
-                    .get("preview_url")
-                    .and_then(Value::as_str)
-                    .and_then(materials::clean_school_url)?;
-                let duration = row
-                    .get("duration")
-                    .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()))
-                    .filter(|value| value.is_finite() && *value >= 0.0)
-                    .unwrap_or(0.0);
-                let kind = if row.get("type").map(|v| v == "2" || v == 2).unwrap_or(false) {
-                    "PPT"
-                } else {
-                    "教师"
+        let mut videos: Vec<Video> = Vec::new();
+        let mut seen_video_urls = std::collections::HashSet::new();
+        let mut dropped_video_hosts = Vec::new();
+        for row in &video_rows {
+            let Some(raw_url) = extract_video_url_from_row(row) else {
+                continue;
+            };
+            let Some(url) = materials::clean_school_url(raw_url) else {
+                push_dropped_origin(&mut dropped_video_hosts, raw_url);
+                continue;
+            };
+            if !seen_video_urls.insert(url.clone()) {
+                continue;
+            }
+            let duration = row
+                .get("duration")
+                .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()))
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .unwrap_or(0.0);
+            let kind = if row.get("type").map(|v| v == "2" || v == 2).unwrap_or(false) {
+                "PPT"
+            } else {
+                "教师"
+            };
+            videos.push(Video {
+                kind: kind.into(),
+                url,
+                duration,
+            });
+        }
+        if videos.is_empty() {
+            let mut fallback_candidates = Vec::new();
+            let parsed_content: Option<Value> = match info.get("content") {
+                Some(Value::String(s)) if !s.trim().is_empty() => serde_json::from_str(s).ok(),
+                Some(v @ Value::Object(_)) => Some(v.clone()),
+                _ => None,
+            };
+            if let Some(ref content) = parsed_content {
+                if let Some(spb) = content.get("save_playback") {
+                    if let Some(c) = spb.get("contents") {
+                        collect_fallback_video_urls(c, &mut fallback_candidates);
+                    }
+                    if let Some(arr) = spb.get("play_addres_arr") {
+                        collect_fallback_video_urls(arr, &mut fallback_candidates);
+                    }
+                }
+                if let Some(pb) = content.get("playback").and_then(|v| v.get("url")) {
+                    collect_fallback_video_urls(pb, &mut fallback_candidates);
+                }
+            }
+            if let Some(playurl) = info.get("playurl") {
+                collect_fallback_video_urls(playurl, &mut fallback_candidates);
+            }
+            for (kind, raw_url) in fallback_candidates {
+                let Some(url) = materials::clean_school_url(raw_url) else {
+                    push_dropped_origin(&mut dropped_video_hosts, raw_url);
+                    continue;
                 };
-                Some(Video {
-                    kind: kind.into(),
-                    url,
-                    duration,
-                })
-            })
-            .collect();
+                if seen_video_urls.insert(url.clone()) {
+                    videos.push(Video {
+                        kind: kind.into(),
+                        url,
+                        duration: lesson_duration,
+                    });
+                }
+            }
+        }
         let guid = non_empty_id(info.get("resource_guid")).or_else(|| {
             video_rows
                 .iter()
                 .find_map(|row| non_empty_id(row.get("resource_guid")))
         });
+        let has_guid = guid.is_some();
         let duration = info
             .get("duration")
             .and_then(|value| match value {
@@ -1355,6 +1492,8 @@ impl<T: Transport> SchoolSession<T> {
             })
             .unwrap_or(lesson_duration);
         let mut warning = None;
+        let mut ppt_raw_count = 0usize;
+        let mut dropped_ppt_hosts = Vec::new();
         let (segments, slides, platform_chapters, platform_summary) = if let Some(guid) = guid {
             let segments = match self.recording(
                 "yjapi.msa.buaa.edu.cn",
@@ -1437,10 +1576,15 @@ impl<T: Transport> SchoolSession<T> {
                     });
                 }
             }
-            let slides = materials::parse_slides(&rows).map_err(|_| NetworkError::ParseError {
-                endpoint: "search-ppt",
-                stage: "PPT 条目解析失败",
-            })?;
+            ppt_raw_count = rows.len();
+            let (slides, dropped_ppt) =
+                materials::parse_slides_with_dropped(&rows).map_err(|_| {
+                    NetworkError::ParseError {
+                        endpoint: "search-ppt",
+                        stage: "PPT 条目解析失败",
+                    }
+                })?;
+            dropped_ppt_hosts = dropped_ppt;
             // Some recordings never receive an intelligent summary.
             let summary_result = self
                 .recording(
@@ -1487,7 +1631,14 @@ impl<T: Transport> SchoolSession<T> {
                 Some(200),
                 info_code,
                 "missing_materials",
-                summarize_json_shape(&info_root),
+                summarize_empty_materials_shape(
+                    info,
+                    has_guid,
+                    video_rows.len(),
+                    &dropped_video_hosts,
+                    0,
+                    &[],
+                ),
                 info_msg
                     .as_deref()
                     .or(Some("缺少 resource_guid 与可用视频")),
@@ -1508,7 +1659,14 @@ impl<T: Transport> SchoolSession<T> {
                 Some(200),
                 info_code,
                 "missing_materials",
-                summarize_json_shape(&info_root),
+                summarize_empty_materials_shape(
+                    info,
+                    has_guid,
+                    video_rows.len(),
+                    &dropped_video_hosts,
+                    ppt_raw_count,
+                    &dropped_ppt_hosts,
+                ),
                 Some("字幕、课件、视频与摘要均为空"),
             );
             return Err(NetworkError::MissingMaterials);
@@ -2422,5 +2580,60 @@ mod tests {
         assert_eq!(hit.detail.as_deref(), Some("当前课程未开放学生回放"));
         assert!(hit.shape.contains("video_list:arr[0]"));
         assert!(!hit.shape.contains("r-secret"));
+    }
+
+    #[test]
+    fn hangzhou_campus_hzresource_videos_and_slides_survive_empty_transcript() {
+        let stub = Stub {
+            requests: RefCell::new(vec![]),
+            responses: RefCell::new(vec![
+                response(
+                    r#"{"code":0,"msg":"success","data":{"resource_guid":"98acbd9f2fdf46e6a5d346f7937abe13","duration":"5967","video_list":{"0":{"type":"2","duration":"5964","preview_url":"https://hzresource.msa.buaa.edu.cn/play/ppt.mp4?t=1"},"1":{"type":"3","duration":"5967","preview_url":"https://hzresource.msa.buaa.edu.cn/play/teacher.mp4?t=2"}}}}"#,
+                ),
+                response(r#"{"code":10002,"msg":"未查询到语音数据","list":[],"total":0}"#),
+                response(
+                    r#"{"code":0,"msg":"success","total":2,"list":[{"created_sec":0,"content":"{\"pptimgurl\":\"https://hzresource.msa.buaa.edu.cn/play/ai3/ppt/0.jpg\"}"},{"created_sec":56,"content":"{\"pptimgurl\":\"https://hzresource.msa.buaa.edu.cn/play/ai3/ppt/1.jpg\"}"}]}"#,
+                ),
+                response(
+                    r#"{"success":true,"result":{"code":200,"msg":"没有相应数据","data":[]}}"#,
+                ),
+            ]),
+        };
+        let mut s = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        s.set_recording_token("r".into()).unwrap();
+        let data = s.materials("144922", "5928794").unwrap();
+        assert_eq!(data.videos.len(), 2);
+        assert!(data.videos.iter().any(|v| {
+            v.kind == "PPT" && v.url == "https://hzresource.msa.buaa.edu.cn/play/ppt.mp4"
+        }));
+        assert!(data.videos.iter().any(|v| {
+            v.kind == "教师" && v.url == "https://hzresource.msa.buaa.edu.cn/play/teacher.mp4"
+        }));
+        assert_eq!(data.slides.len(), 2);
+        assert_eq!(
+            data.slides[0].url,
+            "https://hzresource.msa.buaa.edu.cn/play/ai3/ppt/0.jpg"
+        );
+        assert!(data.segments.is_empty());
+    }
+
+    #[test]
+    fn content_save_playback_fallback_recovers_video_when_video_list_is_empty() {
+        let stub = Stub {
+            requests: RefCell::new(vec![]),
+            responses: RefCell::new(vec![response(
+                r#"{"code":0,"msg":"success","data":{"resource_guid":"","video_list":[],"content":{"save_playback":{"contents":"http://hzresource.msa.buaa.edu.cn/play/fallback.mp4?sign=abc","contents_duration":3600}}}}"#,
+            )]),
+        };
+        let mut s = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        s.set_recording_token("r".into()).unwrap();
+        let data = s
+            .materials_with_duration("144922", "5928794", 3600.0)
+            .unwrap();
+        assert_eq!(data.videos.len(), 1);
+        assert_eq!(
+            data.videos[0].url,
+            "https://hzresource.msa.buaa.edu.cn/play/fallback.mp4"
+        );
     }
 }
