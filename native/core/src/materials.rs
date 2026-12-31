@@ -303,9 +303,12 @@ pub(crate) fn parse_slides_with_dropped(
         };
         let raw_url = ["pptimgurl", "ppt_img_url", "img_url", "url"]
             .iter()
-            .find_map(|key| item.get(*key).and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+            .find_map(|key| {
+                item.get(*key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
         let Some(raw_url) = raw_url else {
             continue;
         };

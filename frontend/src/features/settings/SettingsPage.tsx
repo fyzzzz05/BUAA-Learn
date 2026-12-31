@@ -13,7 +13,7 @@ import {
 import {api} from '@/app/api'
 import {replaceHash, settingsHref} from '@/app/router'
 import {useApp} from '@/app/store'
-import type {AppInfo, AppUpdateDownloadState, DailyPreferences, NotificationCategories} from '@/app/types'
+import type {AppInfo, DailyPreferences, NotificationCategories} from '@/app/types'
 import {cn} from '@/shared/lib/utils'
 import {Switch} from '@/shared/ui/switch'
 import {SkeletonBlock} from '@/shared/ui/workbench'
@@ -212,59 +212,29 @@ function CopyButton({
 }
 
 function UpdateSection({info}: {info: AppInfo}) {
-  const {appUpdate, checkAppUpdate, notify} = useApp()
+  const {
+    appUpdate,
+    updateDownloadState: downloadState,
+    updateInstalling: installing,
+    updateInstallHint: installHint,
+    updateInstallError: installError,
+    checkAppUpdate,
+    startUpdateDownload,
+    cancelUpdateDownload,
+    installDownloadedUpdate,
+  } = useApp()
   const [checking, setChecking] = useState(false)
   const [checkedManually, setCheckedManually] = useState(false)
   const [checkError, setCheckError] = useState('')
-  const [downloadState, setDownloadState] = useState<AppUpdateDownloadState | null>(
-    appUpdate?.download_state ?? null,
-  )
-  const [installing, setInstalling] = useState(false)
-  const [installHint, setInstallHint] = useState('')
-  const autoInstallAfterDownloadRef = useRef(false)
-
-  useEffect(() => {
-    if (appUpdate?.download_state) {
-      setDownloadState(appUpdate.download_state)
-    }
-  }, [appUpdate?.download_state])
-
-  useEffect(() => {
-    if (!appUpdate?.update_available) return
-    let active = true
-    void api<AppUpdateDownloadState>('/app/update/status')
-      .then(st => {
-        if (active) setDownloadState(st)
-      })
-      .catch(() => undefined)
-    return () => {
-      active = false
-    }
-  }, [appUpdate?.update_available, appUpdate?.latest_version])
 
   const downloading =
     downloadState?.status === 'downloading' || downloadState?.status === 'verifying'
 
-  useEffect(() => {
-    if (!downloading) return
-    const timer = window.setInterval(async () => {
-      try {
-        const st = await api<AppUpdateDownloadState>('/app/update/status')
-        setDownloadState(st)
-      } catch {
-        // Ignore transient poll errors.
-      }
-    }, 400)
-    return () => window.clearInterval(timer)
-  }, [downloading])
-
   async function checkUpdate() {
     setChecking(true)
     setCheckError('')
-    setInstallHint('')
     try {
-      const res = await checkAppUpdate()
-      if (res.download_state) setDownloadState(res.download_state)
+      await checkAppUpdate()
       setCheckedManually(true)
     } catch (error) {
       setCheckError(error instanceof Error ? error.message : '检查更新失败，请稍后重试。')
@@ -273,66 +243,10 @@ function UpdateSection({info}: {info: AppInfo}) {
     }
   }
 
-  const launchInstall = useCallback(async () => {
-    setInstalling(true)
-    setCheckError('')
-    try {
-      const res = await api<{ok: boolean; install_mode: string}>('/app/update/install', {
-        method: 'POST',
-      })
-      if (res.install_mode === 'auto_restart') {
-        setInstallHint('新版本已就绪，正在自动替换并重启应用，本地数据与登录态会自动保留…')
-        notify('正在自动更新并重启…', 'success')
-      } else if (res.install_mode === 'dmg') {
-        setInstallHint('当前目录不支持原地覆盖，已打开安装包，将 BUAA Learn 拖入「应用程序」覆盖即可。')
-        notify('已打开安装包镜像', 'success')
-      } else {
-        setInstallHint('正在启动安装向导并退出当前版本，安装完成后本地数据与登录态会自动保留。')
-        notify('已启动更新安装程序', 'success')
-      }
-    } catch (error) {
-      setCheckError(error instanceof Error ? error.message : '无法启动安装程序，请尝试在浏览器下载。')
-    } finally {
-      setInstalling(false)
-    }
-  }, [notify])
-
-  async function startInAppDownload() {
-    setCheckError('')
-    setInstallHint('')
-    autoInstallAfterDownloadRef.current = true
-    try {
-      const st = await api<AppUpdateDownloadState>('/app/update/download', {method: 'POST'})
-      setDownloadState(st)
-      if (st.status === 'ready') {
-        autoInstallAfterDownloadRef.current = false
-        await launchInstall()
-      }
-    } catch (error) {
-      autoInstallAfterDownloadRef.current = false
-      setCheckError(error instanceof Error ? error.message : '无法开始下载更新，请改用浏览器下载。')
-    }
-  }
-
-  async function cancelInAppDownload() {
-    autoInstallAfterDownloadRef.current = false
-    try {
-      const st = await api<AppUpdateDownloadState>('/app/update/cancel', {method: 'POST'})
-      setDownloadState(st)
-    } catch {
-      // Ignore cancel error.
-    }
-  }
-
-  useEffect(() => {
-    if (!autoInstallAfterDownloadRef.current) return
-    if (downloadState?.status === 'ready') {
-      autoInstallAfterDownloadRef.current = false
-      void launchInstall()
-    } else if (downloadState?.status === 'error' || downloadState?.status === 'idle') {
-      autoInstallAfterDownloadRef.current = false
-    }
-  }, [downloadState?.status, launchInstall])
+  const launchInstall = installDownloadedUpdate
+  const startInAppDownload = startUpdateDownload
+  const cancelInAppDownload = cancelUpdateDownload
+  const displayedError = checkError || installError
 
   const installMode =
     appUpdate?.install_mode ??
@@ -375,9 +289,9 @@ function UpdateSection({info}: {info: AppInfo}) {
         }
       />
 
-      {checkError && (
+      {displayedError && (
         <div className="wb-setting-row is-stacked" role="alert">
-          <div className="wb-alert wb-alert-danger">{checkError}</div>
+          <div className="wb-alert wb-alert-danger">{displayedError}</div>
         </div>
       )}
 

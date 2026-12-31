@@ -2,7 +2,7 @@ import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useS
 import {api} from './api'
 import {visibleTasks} from '@/shared/lib/findings'
 import {isActive, sameJobs} from './jobPolling'
-import type {AppInfo, AppStatePayload, AppUpdate, JobItem} from './types'
+import type {AppInfo, AppStatePayload, AppUpdate, AppUpdateDownloadState, JobItem} from './types'
 import {readStorage, writeStorage} from '@/shared/lib/format'
 import {
   UPDATE_BACKGROUND_CHECK_INTERVAL_MS,
@@ -22,7 +22,14 @@ interface AppContextValue {
   state: AppStatePayload | null
   appInfo: AppInfo | null
   appUpdate: AppUpdate | null
+  updateDownloadState: AppUpdateDownloadState | null
+  updateInstalling: boolean
+  updateInstallHint: string
+  updateInstallError: string
   checkAppUpdate: () => Promise<AppUpdate>
+  startUpdateDownload: () => Promise<void>
+  cancelUpdateDownload: () => Promise<void>
+  installDownloadedUpdate: () => Promise<void>
   loading: boolean
   error: string
   recentCourseIds: string[]
@@ -54,6 +61,11 @@ export function AppProvider({children}: {children: ReactNode}) {
   const [state, setState] = useState<AppStatePayload | null>(null)
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
   const [appUpdate, setAppUpdate] = useState<AppUpdate | null>(null)
+  const [updateDownloadState, setUpdateDownloadState] = useState<AppUpdateDownloadState | null>(null)
+  const [updateInstalling, setUpdateInstalling] = useState(false)
+  const [updateInstallHint, setUpdateInstallHint] = useState('')
+  const [updateInstallError, setUpdateInstallError] = useState('')
+  const autoInstallAfterDownloadRef = useRef(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [recentCourseIds, setRecentCourseIds] = useState<string[]>(() =>
@@ -119,6 +131,9 @@ export function AppProvider({children}: {children: ReactNode}) {
   const checkAppUpdate = useCallback(async () => {
     const res = await api<AppUpdate>('/app/check-update', {method: 'POST'})
     setAppUpdate(res)
+    if (res.download_state) {
+      setUpdateDownloadState(res.download_state)
+    }
     const entry: CachedUpdateCheck = {
       checkedAt: Date.now(),
       currentVersion: res.current_version,
@@ -127,6 +142,98 @@ export function AppProvider({children}: {children: ReactNode}) {
     writeStorage(UPDATE_CHECK_STORAGE_KEY, entry)
     return res
   }, [])
+
+  const installDownloadedUpdate = useCallback(async () => {
+    setUpdateInstalling(true)
+    setUpdateInstallError('')
+    try {
+      const res = await api<{ok: boolean; install_mode: string}>('/app/update/install', {
+        method: 'POST',
+      })
+      if (res.install_mode === 'auto_restart') {
+        setUpdateInstallHint('新版本已就绪，正在自动替换并重启应用，本地数据与登录态会自动保留…')
+        notify('正在自动更新并重启…', 'success')
+      } else if (res.install_mode === 'dmg') {
+        setUpdateInstallHint('当前目录不支持原地覆盖，已打开安装包，将 BUAA Learn 拖入「应用程序」覆盖即可。')
+        notify('已打开安装包镜像', 'success')
+      } else {
+        setUpdateInstallHint('正在启动安装向导并退出当前版本，安装完成后本地数据与登录态会自动保留。')
+        notify('已启动更新安装程序', 'success')
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '无法启动安装程序，请尝试在浏览器下载。'
+      setUpdateInstallError(msg)
+      notify(msg, 'danger')
+    } finally {
+      setUpdateInstalling(false)
+    }
+  }, [notify])
+
+  const startUpdateDownload = useCallback(async () => {
+    setUpdateInstallError('')
+    setUpdateInstallHint('')
+    autoInstallAfterDownloadRef.current = true
+    try {
+      const st = await api<AppUpdateDownloadState>('/app/update/download', {method: 'POST'})
+      setUpdateDownloadState(st)
+      if (st.status === 'ready') {
+        autoInstallAfterDownloadRef.current = false
+        await installDownloadedUpdate()
+      }
+    } catch (err) {
+      autoInstallAfterDownloadRef.current = false
+      setUpdateInstallError(err instanceof Error ? err.message : '无法开始下载更新，请改用浏览器下载。')
+    }
+  }, [installDownloadedUpdate])
+
+  const cancelUpdateDownload = useCallback(async () => {
+    autoInstallAfterDownloadRef.current = false
+    try {
+      const st = await api<AppUpdateDownloadState>('/app/update/cancel', {method: 'POST'})
+      setUpdateDownloadState(st)
+    } catch {
+      // Ignore cancel error.
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!appUpdate?.update_available) return
+    let active = true
+    void api<AppUpdateDownloadState>('/app/update/status')
+      .then(st => {
+        if (active) setUpdateDownloadState(st)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [appUpdate?.update_available, appUpdate?.latest_version])
+
+  const updateDownloading =
+    updateDownloadState?.status === 'downloading' || updateDownloadState?.status === 'verifying'
+
+  useEffect(() => {
+    if (!updateDownloading) return
+    const timer = window.setInterval(async () => {
+      try {
+        const st = await api<AppUpdateDownloadState>('/app/update/status')
+        setUpdateDownloadState(st)
+      } catch {
+        // Ignore transient poll errors.
+      }
+    }, 400)
+    return () => window.clearInterval(timer)
+  }, [updateDownloading])
+
+  useEffect(() => {
+    if (!autoInstallAfterDownloadRef.current) return
+    if (updateDownloadState?.status === 'ready') {
+      autoInstallAfterDownloadRef.current = false
+      void installDownloadedUpdate()
+    } else if (updateDownloadState?.status === 'error' || updateDownloadState?.status === 'idle') {
+      autoInstallAfterDownloadRef.current = false
+    }
+  }, [updateDownloadState?.status, installDownloadedUpdate])
 
   useEffect(() => {
     void refresh()
@@ -303,7 +410,14 @@ export function AppProvider({children}: {children: ReactNode}) {
       state,
       appInfo,
       appUpdate,
+      updateDownloadState,
+      updateInstalling,
+      updateInstallHint,
+      updateInstallError,
       checkAppUpdate,
+      startUpdateDownload,
+      cancelUpdateDownload,
+      installDownloadedUpdate,
       loading,
       error,
       recentCourseIds,
@@ -328,7 +442,14 @@ export function AppProvider({children}: {children: ReactNode}) {
       state,
       appInfo,
       appUpdate,
+      updateDownloadState,
+      updateInstalling,
+      updateInstallHint,
+      updateInstallError,
       checkAppUpdate,
+      startUpdateDownload,
+      cancelUpdateDownload,
+      installDownloadedUpdate,
       loading,
       error,
       recentCourseIds,

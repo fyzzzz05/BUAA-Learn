@@ -364,9 +364,12 @@ fn extract_video_url_from_row(row: &Value) -> Option<&str> {
         "src",
     ]
     .iter()
-    .find_map(|key| row.get(*key).and_then(Value::as_str))
-    .map(str::trim)
-    .filter(|s| !s.is_empty())
+    .find_map(|key| {
+        row.get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
 }
 
 fn push_dropped_origin(dropped: &mut Vec<String>, raw_url: &str) {
@@ -2634,6 +2637,24 @@ mod tests {
         assert_eq!(
             data.videos[0].url,
             "https://hzresource.msa.buaa.edu.cn/play/fallback.mp4"
+        );
+    }
+
+    #[test]
+    fn video_row_skips_blank_preview_url_to_use_alternate_url_field() {
+        let stub = Stub {
+            requests: RefCell::new(vec![]),
+            responses: RefCell::new(vec![response(
+                r#"{"code":0,"msg":"success","data":{"resource_guid":"","video_list":[{"type":"2","preview_url":"   ","play_url":"https://hzresource.msa.buaa.edu.cn/play/alt.mp4?t=1","duration":120}]}}"#,
+            )]),
+        };
+        let mut s = SchoolSession::new(stub, "p".into(), "".into(), "01".into()).unwrap();
+        s.set_recording_token("r".into()).unwrap();
+        let data = s.materials("144922", "5928794").unwrap();
+        assert_eq!(data.videos.len(), 1);
+        assert_eq!(
+            data.videos[0].url,
+            "https://hzresource.msa.buaa.edu.cn/play/alt.mp4"
         );
     }
 }

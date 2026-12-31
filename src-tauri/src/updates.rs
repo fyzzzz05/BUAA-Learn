@@ -102,7 +102,7 @@ pub(crate) fn find_macos_app_bundle(exe: &Path) -> Option<PathBuf> {
     Some(app_bundle.to_path_buf())
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 pub(crate) fn is_writable_app_bundle(bundle: &Path) -> bool {
     let Some(parent) = bundle.parent() else {
         return false;
