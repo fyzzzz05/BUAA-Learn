@@ -3721,3 +3721,69 @@ async fn retry_empty_pack_pipeline_after_school_materials_arrive() {
         }
     }
 }
+
+#[tokio::test]
+async fn school_diagnostics_endpoint_exposes_sanitized_auth_jobs_and_events() {
+    let s = Server::start(false).await;
+    s.connect("abc").await;
+    let owner = derive_owner_id("abc");
+    {
+        let mut db = s.auth.db.lock().unwrap();
+        db.put(
+            &owner,
+            Kind::Job,
+            "job-fail-1",
+            &json!({
+                "id": "job-fail-1",
+                "kind": "materials",
+                "target": "l1",
+                "target_label": "Operations Research · 第16周",
+                "status": "failed",
+                "message": "获取课次资源失败：当前课程未开放回放（错误码 4003）",
+                "updated_at": "2026-12-31T04:00:00Z"
+            }),
+        )
+        .unwrap();
+        db.put(
+            &owner,
+            Kind::Job,
+            "job-ok-1",
+            &json!({
+                "id": "job-ok-1",
+                "kind": "sync",
+                "status": "completed",
+                "message": "同步完成",
+                "updated_at": "2026-12-31T04:01:00Z"
+            }),
+        )
+        .unwrap();
+    }
+    buaa_core::network::record_school_diagnostic(
+        "get-sub-info",
+        Some(200),
+        Some(4003),
+        "business",
+        "obj{code:num,data:null,msg:str}".into(),
+        Some("当前课程未开放回放"),
+    );
+    let diag = s.get("/api/diagnostics/school").await;
+    assert_eq!(diag["auth"]["logged_in"], true);
+    assert_eq!(diag["auth"]["recording_authorized"], true);
+    assert!(diag["auth"].get("profile").is_none());
+    let serialized = diag.to_string();
+    assert!(!serialized.contains(&owner));
+    assert!(!serialized.contains("portal-token"));
+    assert!(!serialized.contains("recording-token"));
+    let failed_jobs = diag["failed_jobs"].as_array().unwrap();
+    assert_eq!(failed_jobs.len(), 1);
+    assert_eq!(failed_jobs[0]["kind"], "materials");
+    assert_eq!(
+        failed_jobs[0]["target_label"],
+        "Operations Research · 第16周"
+    );
+    assert!(diag["school_events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|ev| ev["endpoint"] == "get-sub-info" && ev["business_code"] == 4003));
+}

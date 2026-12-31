@@ -84,7 +84,10 @@ fn login_url(url: &url::Url) -> bool {
 }
 
 fn entry_body(raw: &str, status: u16) -> Result<String, NetworkError> {
-    use buaa_core::network::{check_recording_response, recording_login_page};
+    use buaa_core::network::{
+        check_recording_response, record_school_diagnostic, recording_login_page,
+        summarize_json_shape, summarize_raw_shape,
+    };
     use NetworkError::*;
     let endpoint = "recording-entry";
     let unavailable = |s: &str| {
@@ -101,18 +104,62 @@ fn entry_body(raw: &str, status: u16) -> Result<String, NetworkError> {
     if let Ok(body) = serde_json::from_str::<serde_json::Value>(raw) {
         match check_recording_response(&body, endpoint) {
             Err(ApiBusinessError {
+                code,
                 detail: Some(ref text),
                 ..
-            }) if unavailable(text) => return Err(NoRecordingEntry),
-            result => result?,
+            }) if unavailable(text) => {
+                record_school_diagnostic(
+                    endpoint,
+                    Some(status),
+                    code,
+                    "no_recording_entry",
+                    summarize_json_shape(&body),
+                    Some(text),
+                );
+                return Err(NoRecordingEntry);
+            }
+            Err(err) => {
+                let (code, kind, detail) = match &err {
+                    RecordingAuth => (None, "auth", None),
+                    ApiBusinessError { code, detail, .. } => (*code, "business", detail.as_deref()),
+                    ParseError { stage, .. } => (None, "parse", Some(*stage)),
+                    _ => (None, "invalid", None),
+                };
+                record_school_diagnostic(
+                    endpoint,
+                    Some(status),
+                    code,
+                    kind,
+                    summarize_json_shape(&body),
+                    detail,
+                );
+                return Err(err);
+            }
+            Ok(()) => {}
         }
         return find_id(&body).ok_or_else(|| {
             if ["msg", "message", "errMsg"]
                 .iter()
                 .any(|k| body[*k].as_str().is_some_and(unavailable))
             {
+                record_school_diagnostic(
+                    endpoint,
+                    Some(status),
+                    None,
+                    "no_recording_entry",
+                    summarize_json_shape(&body),
+                    Some("这门课程未开通课堂录播"),
+                );
                 NoRecordingEntry
             } else {
+                record_school_diagnostic(
+                    endpoint,
+                    Some(status),
+                    None,
+                    "parse",
+                    summarize_json_shape(&body),
+                    Some("录播入口缺少课程标识"),
+                );
                 ParseError {
                     endpoint,
                     stage: "录播入口缺少课程标识",
@@ -121,9 +168,25 @@ fn entry_body(raw: &str, status: u16) -> Result<String, NetworkError> {
         });
     }
     if recording_login_page(raw) {
+        record_school_diagnostic(
+            endpoint,
+            Some(status),
+            None,
+            "auth",
+            summarize_raw_shape(raw),
+            Some("录播入口返回登录页"),
+        );
         return Err(RecordingAuth);
     }
     if unavailable(raw) {
+        record_school_diagnostic(
+            endpoint,
+            Some(status),
+            None,
+            "no_recording_entry",
+            summarize_raw_shape(raw),
+            Some("这门课程未开通课堂录播"),
+        );
         return Err(NoRecordingEntry);
     }
     // Read only literal numeric identifiers, never execute scripts or follow embedded URLs.
@@ -138,19 +201,44 @@ fn entry_body(raw: &str, status: u16) -> Result<String, NetworkError> {
             }
         }
     }
+    record_school_diagnostic(
+        endpoint,
+        Some(status),
+        None,
+        "non_json",
+        summarize_raw_shape(raw),
+        None,
+    );
     Err(NonJsonResponse { endpoint, status })
 }
 impl SchoolTransport for ReqwestTransport {
     fn recording_id(&self, mut entry: url::Url) -> Result<String, NetworkError> {
+        use buaa_core::network::record_school_diagnostic;
         use NetworkError::{NonJsonResponse, ParseError, RecordingAuth, Transport};
         for _ in 0..10 {
             if !crate::sso::valid_entry(&entry) {
+                record_school_diagnostic(
+                    "recording-entry",
+                    None,
+                    None,
+                    "parse",
+                    "redirect_host".into(),
+                    Some("录播跳转地址不受信任"),
+                );
                 return Err(ParseError {
                     endpoint: "recording-entry",
                     stage: "录播跳转地址不受信任",
                 });
             }
             if login_url(&entry) {
+                record_school_diagnostic(
+                    "recording-entry",
+                    None,
+                    None,
+                    "auth",
+                    "redirect_login".into(),
+                    Some("录播跳转至登录页"),
+                );
                 return Err(RecordingAuth);
             }
             if let Some((_, id)) = entry
@@ -159,20 +247,50 @@ impl SchoolTransport for ReqwestTransport {
             {
                 return Ok(id.into_owned());
             }
-            let r = self
-                .client
-                .get(entry.clone())
-                .send()
-                .map_err(|_| Transport)?;
+            let r = self.client.get(entry.clone()).send().map_err(|_| {
+                record_school_diagnostic(
+                    "recording-entry",
+                    None,
+                    None,
+                    "transport",
+                    "transport_error".into(),
+                    None,
+                );
+                Transport
+            })?;
             let status = r.status().as_u16();
             if matches!(status, 401 | 403 | 419 | 440) {
+                record_school_diagnostic(
+                    "recording-entry",
+                    Some(status),
+                    None,
+                    "auth",
+                    "http_auth".into(),
+                    None,
+                );
                 return Err(RecordingAuth);
             }
             if status >= 500 {
+                record_school_diagnostic(
+                    "recording-entry",
+                    Some(status),
+                    None,
+                    "transport",
+                    "http_5xx".into(),
+                    None,
+                );
                 return Err(Transport);
             }
             if !r.status().is_redirection() {
                 if !r.status().is_success() {
+                    record_school_diagnostic(
+                        "recording-entry",
+                        Some(status),
+                        None,
+                        "non_json",
+                        "http_error".into(),
+                        None,
+                    );
                     return Err(NonJsonResponse {
                         endpoint: "recording-entry",
                         status,
@@ -185,17 +303,45 @@ impl SchoolTransport for ReqwestTransport {
                     r.headers()
                         .get("location")
                         .and_then(|s| s.to_str().ok())
-                        .ok_or(ParseError {
-                            endpoint: "recording-entry",
-                            stage: "录播入口缺少跳转地址",
+                        .ok_or_else(|| {
+                            record_school_diagnostic(
+                                "recording-entry",
+                                Some(status),
+                                None,
+                                "parse",
+                                "redirect_missing_location".into(),
+                                Some("录播入口缺少跳转地址"),
+                            );
+                            ParseError {
+                                endpoint: "recording-entry",
+                                stage: "录播入口缺少跳转地址",
+                            }
                         })?,
                 )
-                .map_err(|_| ParseError {
-                    endpoint: "recording-entry",
-                    stage: "录播入口跳转地址格式异常",
+                .map_err(|_| {
+                    record_school_diagnostic(
+                        "recording-entry",
+                        Some(status),
+                        None,
+                        "parse",
+                        "redirect_bad_location".into(),
+                        Some("录播入口跳转地址格式异常"),
+                    );
+                    ParseError {
+                        endpoint: "recording-entry",
+                        stage: "录播入口跳转地址格式异常",
+                    }
                 })?;
             entry = crate::sso::upgrade_recording_url(&next).unwrap_or(next);
         }
+        record_school_diagnostic(
+            "recording-entry",
+            None,
+            None,
+            "parse",
+            "redirect_limit".into(),
+            Some("录播入口重定向次数过多"),
+        );
         Err(ParseError {
             endpoint: "recording-entry",
             stage: "录播入口重定向次数过多",
