@@ -7609,3 +7609,26 @@ details[open] > summary .wb-tl-chevron {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.wb-assistant-bar:has(.wb-study-note) { position: relative; z-index: 12; }
+.wb-study-note {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 16px;
+  width: min(440px, calc(100% - 32px));
+  max-height: 70vh;
+  overflow: auto;
+  white-space: normal;
+  display: grid;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid var(--wb-border);
+  border-radius: 14px;
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  font-size: 14px;
+  box-shadow: 0 12px 40px #17202a1a;
+}
+.wb-study-note textarea { width: 100%; font: inherit; line-height: 1.65; border: 1px solid var(--wb-border-strong); border-radius: 8px; padding: 10px; resize: vertical; }
+.wb-study-note p, .wb-study-note [role=status] { color: var(--wb-muted); font-size: 12px; line-height: 1.6; }
+.wb-study-note [role=status]:empty { display:none; }

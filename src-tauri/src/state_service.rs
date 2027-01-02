@@ -39,6 +39,7 @@ fn snapshot(
     if owner.is_empty() {
         return Ok(result);
     }
+    result["model"]["local_provider"] = local_providers::source(store, owner)?["provider"].clone();
     result["auth"]["profile"] = json!({"owner":owner,"name":name});
     let semester = store
         .get(owner, Kind::Meta, "semester")?

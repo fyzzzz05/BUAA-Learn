@@ -184,6 +184,15 @@ impl BridgeClient {
         }
     }
 
+    pub(crate) fn study_memory(&self, append: Option<&Value>) -> Result<Value, BridgeError> {
+        let body = append.map(Value::to_string);
+        self.request(
+            if body.is_some() { "POST" } else { "GET" },
+            "/api/study-memory/shared",
+            body.as_deref(),
+            IO_TIMEOUT,
+        )
+    }
     pub fn sync_courses(&self, wait: bool, timeout_secs: u64) -> Result<SyncOutcome, BridgeError> {
         self.sync("courses", None, "/api/sync", None, wait, timeout_secs)
     }

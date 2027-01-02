@@ -7,10 +7,15 @@ use std::{
 };
 
 pub fn run(args: &[String], mut data_dir: Option<PathBuf>) -> i32 {
+    let mut memory_only = false;
     let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
+        if arg == "--study-memory" {
+            memory_only = true;
+            continue;
+        }
         if matches!(arg, "-h" | "--help") {
-            eprintln!("用法: buaa-learn-cli mcp [--data-dir <PATH>]");
+            eprintln!("用法: buaa-learn-cli mcp [--study-memory] [--data-dir <PATH>]");
             return 0;
         }
         let path = if arg == "--data-dir" {
@@ -24,15 +29,19 @@ pub fn run(args: &[String], mut data_dir: Option<PathBuf>) -> i32 {
         };
         data_dir = Some(path.into());
     }
-    if let Err(e) = serve(data_dir.as_deref()) {
+    if let Err(e) = serve(data_dir.as_deref(), memory_only) {
         eprintln!("MCP 标准流错误: {e}");
         return 1;
     }
     0
 }
 
-fn serve(dir: Option<&Path>) -> io::Result<()> {
-    let catalog = tools::catalog();
+fn serve(dir: Option<&Path>, memory_only: bool) -> io::Result<()> {
+    let catalog = if memory_only {
+        tools::memory_catalog()
+    } else {
+        tools::catalog()
+    };
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().split(b'\n') {
         let line = line?;
