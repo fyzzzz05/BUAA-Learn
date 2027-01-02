@@ -17,7 +17,10 @@ const CATALOG: [(&str, &str); 4] = [
 ];
 const OLLAMA: &str = "http://127.0.0.1:11434/v1";
 fn executable(id: &str) -> Option<PathBuf> {
-    let mut dirs = vec![];
+    let mut dirs = vec![
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ];
     if id == "codex" {
         dirs.push(PathBuf::from(
             "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS",
@@ -38,13 +41,25 @@ fn executable(id: &str) -> Option<PathBuf> {
             dirs.extend(versions.flatten().map(|v| v.path().join("bin")));
         }
     }
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    if id == "ollama" {
+        dirs.push(PathBuf::from("/Applications/Ollama.app/Contents/Resources"));
+    }
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join("npm"));
+    }
     dirs.extend(
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .filter(|p| p.is_absolute()),
     );
     dirs.into_iter()
-        .map(|p| p.join(format!("{id}{}", std::env::consts::EXE_SUFFIX)))
+        .flat_map(|p| {
+            let mut names = vec![p.join(format!("{id}{}", std::env::consts::EXE_SUFFIX))];
+            if cfg!(windows) && matches!(id, "claude" | "gemini") {
+                names.push(p.join(format!("{id}.cmd")));
+            }
+            names
+        })
         .find(|p| {
             #[cfg(unix)]
             {
@@ -143,7 +158,7 @@ fn codex_models() -> Reply {
         rpc(
             1,
             "initialize",
-            json!({"clientInfo":{"name":"buaa_learn","version":"0.4.4"}}),
+            json!({"clientInfo":{"name":"buaa_learn","version":env!("CARGO_PKG_VERSION")}}),
         )?;
         let account = rpc(2, "account/read", json!({"refreshToken":false}))?;
         if account["account"].is_null() {
@@ -190,7 +205,8 @@ fn probe(id: &str) -> Reply {
 }
 fn discover() -> Vec<Value> {
     CATALOG.iter().map(|&(id,label)|{
-        let installed=executable(id).is_some();
+        let found=executable(id);
+        let installed=found.is_some();
         let result=if installed||id=="ollama"{probe(id)}else{Err("未检测到")};
         let status=match &result{
             Ok(ids) if rows(ids).is_empty()=>"未找到可用模型",
@@ -199,7 +215,7 @@ fn discover() -> Vec<Value> {
             Err(_) if !installed && id=="ollama"=>"未检测到运行中的服务",
             Err(e)=>*e,
         };
-        json!({"id":id,"label":label,"installed":installed,"status":status,"models":result.unwrap_or(json!([]))})
+        json!({"id":id,"label":label,"installed":installed,"binary":found.and_then(|p|p.file_name().map(|v|v.to_string_lossy().into_owned())),"status":status,"models":result.unwrap_or(json!([]))})
     }).collect()
 }
 
@@ -335,6 +351,10 @@ fn translate(body: &Value, answer: &str) -> Reply {
         .trim();
     let v: Value = serde_json::from_str(raw).map_err(|_| invalid)?;
     let mut calls = vec![];
+    if body.get("tools").is_none() && !rows(&v["calls"]).is_empty() {
+        // Preserve the retrieved cards even if the CLI requests more tools on its final turn.
+        return Ok(json!({"choices":[{"message":{"role":"assistant","content":v.to_string()}}]}));
+    }
     for c in rows(&v["calls"]) {
         if !c["arguments"].is_object()
             || !rows(&body["tools"])
@@ -365,7 +385,7 @@ mod tests {
     fn translate_tools_and_answer() {
         let b = json!({"tools":[{"function":{"name":"search"}}]});
         let c = r#"{"calls":[{"name":"search","arguments":{"text":"重点"}}]}"#;
-        assert!(translate(&json!({}), c).is_err());
+        assert!(translate(&json!({"tools":[]}), c).is_err());
         assert_eq!(
             translate(&b, c).unwrap()["choices"][0]["message"]["tool_calls"][0]["function"]
                 ["arguments"],
@@ -397,5 +417,31 @@ mod tests {
         let second = ask(next, &stop).unwrap();
         let text = second["choices"][0]["message"]["content"].as_str().unwrap();
         assert!(text.contains("三角函数") && text.contains("E1"), "{text}");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_course_map() {
+        let ids = codex_models().unwrap();
+        let stop = AtomicBool::new(false);
+        let client = LocalClient {
+            provider: "codex",
+            stop: &stop,
+        };
+        let lessons: Vec<_> = (1..=16)
+            .map(|n| json!({"id":n.to_string(),"title":format!("第{n}讲")}))
+            .collect();
+        let input = json!({"model":ids[0],"prompt":{"scope":{"id":"course:demo","lessons":lessons},"question":"请按上课顺序整理知识地图与核心主线，每讲用简洁要点概括。"}});
+        let result=buaa_core::assistant::run(&client,&input,&stop,|name,_|{
+            assert_eq!(name,"get_course_digest");
+            Ok((1..=16).map(|n|json!({"lesson_id":n.to_string(),"title":format!("第{n}讲"),"text":format!("用正方形拼图演示 {n} 的平方等于 {}",n*n)})).collect())
+        },|_|{}).unwrap();
+        assert_eq!(result["progress"]["model_requests"], 1);
+        assert!(!rows(&result["answer"]["sections"]).is_empty());
+        let card = rows(&result["ui_blocks"])
+            .iter()
+            .find(|b| b["type"] == "course_map")
+            .unwrap();
+        assert_eq!(rows(&card["items"]).len(), 16);
     }
 }

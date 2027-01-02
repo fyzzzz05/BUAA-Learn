@@ -3901,3 +3901,36 @@ async fn live_codex_fixture_qa() {
         "{last}"
     );
 }
+
+#[tokio::test]
+async fn study_memory_requires_opt_in_and_rejects_stale_writes() {
+    let s = Server::start(true).await;
+    let url = "/api/study-memory/c";
+    let shared = "/api/study-memory/shared";
+    let mut note = s.get(url).await;
+    note["text"] = json!("先讲物理直觉");
+    let mut saved = s.write_json(Method::PUT, url, note, 200).await;
+    assert_eq!(s.get(shared).await["notes"], json!([]));
+    saved["shared"] = json!(true);
+    let enabled = s.write_json(Method::PUT, url, saved, 200).await;
+    assert_eq!(s.get(shared).await["notes"][0]["text"], "先讲物理直觉");
+    let add = json!({"text":"复习速度瞬心","revision":enabled["revision"]});
+    let mut next = s.write_json(Method::POST, shared, add.clone(), 200).await;
+    s.write_json(Method::POST, shared, add, 409).await;
+    s.write_json(Method::PUT, url, enabled, 409).await;
+    {
+        let db = s.auth.db.lock().unwrap();
+        assert_eq!(
+            study_memory::context(&db, "a", "c").ok(),
+            Some(json!("先讲物理直觉\n复习速度瞬心"))
+        );
+        assert_eq!(
+            study_memory::context(&db, "b", "private").ok(),
+            Some(json!(""))
+        );
+    }
+    next["shared"] = json!(false);
+    s.write_json(Method::PUT, url, next.clone(), 200).await;
+    s.write_json(Method::POST, shared, next, 409).await;
+    assert_eq!(s.get(shared).await["notes"], json!([]));
+}

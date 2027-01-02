@@ -4,7 +4,7 @@ import {api} from '@/app/api'
 import {useApp} from '@/app/store'
 import {SearchSelect} from '@/shared/ui/search-select'
 
-type Provider = {id: string; label: string; status: string; models: string[]}
+type Provider = {id: string; label: string; binary?: string; status: string; models: string[]}
 type Selection = {provider?: string; model?: string}
 type Scan = {providers: Provider[]; selected: Selection | null}
 
@@ -67,7 +67,7 @@ export function LocalProviders() {
         return <div key={p.id} className="wb-setting-row flex-wrap">
           <div className="wb-setting-label">
             <span className="wb-setting-label-title">{p.label}{selected && ' · 使用中'}</span>
-            <span className="wb-setting-label-hint">{p.status}{p.models.length > 0 && ' · ' + p.models.length + ' 个模型'}</span>
+            <span className="wb-setting-label-hint">{p.binary && p.binary + " · "}{p.status}{p.models.length > 0 && ' · ' + p.models.length + ' 个模型'}</span>
           </div>
           {p.models.length > 0 && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <div className="w-56 max-w-full">

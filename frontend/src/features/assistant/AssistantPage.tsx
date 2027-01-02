@@ -26,6 +26,7 @@ import {
 import {api} from '@/app/api'
 import {useApp} from '@/app/store'
 import {courseHref, settingsHref} from '@/app/router'
+import {StudyMemory} from './StudyMemory'
 import {AssistantBlocks} from './AssistantBlocks'
 import type {
   AssistantCitation,
@@ -606,6 +607,8 @@ export function AssistantPage({
             )}
           </div>
           <div className="wb-assistant-bar-right">
+            {owner && currentScopeObj?.course_id && <StudyMemory key={owner + ':' + currentScopeObj.course_id}
+              courseId={currentScopeObj.course_id} course={currentScopeObj.course} />}
             <button type="button" className="wb-btn wb-btn-ghost wb-btn-sm" onClick={startNewChat}>
               <Plus size={14} aria-hidden="true" />
               <span>新对话</span>

@@ -210,10 +210,11 @@ async fn launch(state: Shared, o: String, request: Value) -> ApiResult {
             .map(|v| json!({"question":v["question"],"answer":v["answer"]}))
             .collect();
         previous.reverse();
+        let memory = study_memory::context(db,&o,s(&scope["course_id"]))?;
         let input = json!({
             "id":id, "model":model, "practice_answers_hidden":request["practice_answers_hidden"],
             "prompt":{
-                "scope":scope, "history":previous, "question":request["question"],
+                "study_memory":memory, "scope":scope, "history":previous, "question":request["question"],
                 "entry_lesson":request["entry_lesson"], "replay_range":request["replay_range"],
                 "attachments":attachments
             }

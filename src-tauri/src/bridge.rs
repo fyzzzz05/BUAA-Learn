@@ -24,6 +24,8 @@ mod lesson_slides;
 mod model_service;
 #[path = "local_providers.rs"]
 mod local_providers;
+#[path = "study_memory.rs"]
+mod study_memory;
 pub(crate) use catalogue_service::teaching_calendar;
 use catalogue_service::{apply_lesson_counts, timetable, with_teaching_calendar};
 #[path = "assistant_service.rs"]
@@ -337,6 +339,7 @@ async fn start_with_refinements(
         .merge(assistant_service::routes())
         .merge(model_service::routes())
         .merge(local_providers::routes())
+        .merge(study_memory::routes())
         .merge(lesson_service::routes())
         .merge(file_service::routes())
         .route("/api/jobs", get(jobs))
