@@ -20,10 +20,10 @@ mod file_service;
 mod lesson_service;
 #[path = "lesson_slides.rs"]
 mod lesson_slides;
-#[path = "model_service.rs"]
-mod model_service;
 #[path = "local_providers.rs"]
 mod local_providers;
+#[path = "model_service.rs"]
+mod model_service;
 #[path = "study_memory.rs"]
 mod study_memory;
 pub(crate) use catalogue_service::teaching_calendar;
