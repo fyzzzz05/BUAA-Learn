@@ -17,6 +17,7 @@ import type {AppInfo, DailyPreferences, NotificationCategories} from '@/app/type
 import {cn} from '@/shared/lib/utils'
 import {Switch} from '@/shared/ui/switch'
 import {SkeletonBlock} from '@/shared/ui/workbench'
+import {LocalProviders} from './LocalProviders'
 import {ModelSetupWorkspace} from './ModelSetupWorkspace'
 import {
   formatSanitizedDiagnostics,
@@ -513,7 +514,7 @@ export function SettingsPage({initialTab}: {initialTab?: string}) {
 
   const tabs = useMemo(() => {
     const list: {id: SettingsTabId; label: string; dot?: boolean}[] = [
-      {id: 'model', label: '模型服务', dot: Boolean(state && !state.model.ready)},
+      {id: 'model', label: '模型服务', dot: Boolean(state && !state.model.ready && !state.model.local_provider)},
       {id: 'general', label: '常规与通知'},
     ]
     if (appInfo?.can_open_data_dir) {
@@ -695,6 +696,7 @@ export function SettingsPage({initialTab}: {initialTab?: string}) {
             id="settings-panel-model"
             aria-labelledby="settings-tab-model"
           >
+            {appInfo?.can_open_data_dir && <LocalProviders key={state?.auth.profile.owner} />}
             <ModelSetupWorkspace />
           </div>
         )}

@@ -1,4 +1,5 @@
-use super::model_service::{client_config, settings, Client, ClientConfig};
+use super::local_providers::{settings, LocalClient};
+use super::model_service::client_config;
 use super::*;
 use axum::{
     extract::Query,
@@ -79,7 +80,10 @@ fn history(db: &Store, o: &str) -> Result<Vec<Value>, ApiError> {
     Ok(h)
 }
 async fn context(State(state): State<Shared>) -> ApiResult {
-    account(state, |db, o| Ok(json!({"scopes":scopes(db,o)?,"models":models(&settings(db,o)?),"history":history(db,o)?}))).await
+    account(state, |db, o| {
+        let m=settings(db,o)?;
+        Ok(json!({"local_provider":m["provider"],"scopes":scopes(db,o)?,"models":models(&m),"history":history(db,o)?}))
+    }).await
 }
 pub(super) type Runs = Mutex<HashMap<(String, String), Arc<Run>>>;
 pub(super) struct Run {
@@ -184,10 +188,14 @@ async fn launch(state: Shared, o: String, request: Value) -> ApiResult {
         if current != o {
             return Err(MISSING);
         }
-        let ClientConfig { client, model: default_model } = client_config(&service.data_directory,db,&o)?
-            .ok_or(ApiError(StatusCode::BAD_REQUEST, "请先在设置中配置模型和 API Key"))?;
         let m = settings(db, &o)?;
-        let model = request["model"].as_str().filter(|v| !v.is_empty()).unwrap_or(&default_model);
+        let provider = s(&m["provider"]).to_owned();
+        let client = if provider.is_empty() {
+            Some(client_config(&service.data_directory,db,&o)?
+                .ok_or(ApiError(StatusCode::BAD_REQUEST, "请先在设置中配置模型服务"))?.client)
+        } else { None };
+        let default_model = s(&m["model"]);
+        let model = request["model"].as_str().filter(|v| !v.is_empty()).unwrap_or(default_model);
         if !models(&m).iter().any(|v| v["id"] == model) || s(&request["question"]).trim().is_empty() {
             return Err(INVALID);
         }
@@ -222,7 +230,12 @@ async fn launch(state: Shared, o: String, request: Value) -> ApiResult {
         runs.insert((o.clone(), id), run.clone());
         drop(runs);
         tokio::task::spawn_blocking(move || {
-            if let Err(e) = execute(&service, &o, &run, &client, input) {
+            let local = LocalClient { provider: &provider, stop: &run.stop };
+            let transport: &dyn assistant::ChatCompletionClient = match &client {
+                Some(api) => api,
+                None => &local,
+            };
+            if let Err(e) = execute(&service, &o, &run, transport, input) {
                 run.tx.send_modify(|v| {
                     if live(v) {
                         v["status"] = json!("failed");
@@ -239,7 +252,7 @@ fn execute(
     state: &Bridge,
     o: &str,
     run: &Run,
-    client: &Client,
+    client: &dyn assistant::ChatCompletionClient,
     input: Value,
 ) -> Result<(), &'static str> {
     let scope = &input["prompt"]["scope"];

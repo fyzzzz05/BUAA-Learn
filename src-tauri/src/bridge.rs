@@ -22,6 +22,8 @@ mod lesson_service;
 mod lesson_slides;
 #[path = "model_service.rs"]
 mod model_service;
+#[path = "local_providers.rs"]
+mod local_providers;
 pub(crate) use catalogue_service::teaching_calendar;
 use catalogue_service::{apply_lesson_counts, timetable, with_teaching_calendar};
 #[path = "assistant_service.rs"]
@@ -334,6 +336,7 @@ async fn start_with_refinements(
         .route("/api/courses/{course_id}/automation", put(automation_rule))
         .merge(assistant_service::routes())
         .merge(model_service::routes())
+        .merge(local_providers::routes())
         .merge(lesson_service::routes())
         .merge(file_service::routes())
         .route("/api/jobs", get(jobs))
